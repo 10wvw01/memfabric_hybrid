@@ -58,6 +58,7 @@ rtIpcSetMemoryNameFunc DlAclApi::pRtIpcSetMemoryName = nullptr;
 rtIpcOpenMemoryFunc DlAclApi::pRtIpcOpenMemory = nullptr;
 rtIpcCloseMemoryFunc DlAclApi::pRtIpcCloseMemory = nullptr;
 aclrtGetSocNameFunc DlAclApi::pAclrtGetSocName = nullptr;
+aclsysGetVersionStrFunc DlAclApi::pAclsysGetVersionStr = nullptr;
 rtEnableP2PFunc DlAclApi::pRtEnableP2P = nullptr;
 rtDisableP2PFunc DlAclApi::pRtDisableP2P = nullptr;
 rtMemcpyAsyncFunc DlAclApi::pRtMemcpyAsync = nullptr;
@@ -124,6 +125,7 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pRtIpcOpenMemory, rtIpcOpenMemoryFunc, rtHandle, "rtIpcOpenMemory");
     DL_LOAD_SYM(pRtIpcCloseMemory, rtIpcCloseMemoryFunc, rtHandle, "rtIpcCloseMemory");
     DL_LOAD_SYM(pAclrtGetSocName, aclrtGetSocNameFunc, rtHandle, "aclrtGetSocName");
+    DL_LOAD_SYM_OPTIONAL(pAclsysGetVersionStr, aclsysGetVersionStrFunc, rtHandle, "aclsysGetVersionStr");
     DL_LOAD_SYM(pRtEnableP2P, rtEnableP2PFunc, rtHandle, "rtEnableP2P");
     DL_LOAD_SYM(pRtDisableP2P, rtDisableP2PFunc, rtHandle, "rtDisableP2P");
     DL_LOAD_SYM(pRtGetLogicDevIdByUserDevId, rtGetLogicDevIdByUserDevIdFunc, rtHandle, "rtGetLogicDevIdByUserDevId");
@@ -133,6 +135,23 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
 
     gLoaded = true;
     return BM_OK;
+}
+
+bool DlAclApi::AclsysGetVersionStr(const std::string &pkgName, std::string &versionStr)
+{
+    if (pAclsysGetVersionStr == nullptr) {
+        BM_LOG_INFO("pAclsysGetVersionStr is nullptr, acl under api unload");
+        return false;
+    }
+    char buf[128] = {0};
+    std::vector<char> pkg(pkgName.begin(), pkgName.end());
+    pkg.push_back('\0');
+    if (pAclsysGetVersionStr(pkg.data(), buf) != ACL_SUCCESS) {
+        BM_LOG_WARN("aclsysGetVersionStr failed, pkgName: " << pkgName);
+        return false;
+    }
+    versionStr = buf;
+    return true;
 }
 
 AscendSocType DlAclApi::GetAscendSocType()
@@ -204,6 +223,7 @@ void DlAclApi::CleanupLibrary()
     pAclrtGetCurrentContext = nullptr;
     pAclrtSetStreamAttribute = nullptr;
     pAclrtGetPhyDevIdByLogicDevId = nullptr;
+    pAclsysGetVersionStr = nullptr;
 
     if (rtHandle != nullptr) {
         dlclose(rtHandle);

@@ -170,6 +170,7 @@ using rtIpcOpenMemoryFunc = int32_t (*)(void **, const char *);
 using rtIpcCloseMemoryFunc = int32_t (*)(const void *);
 using rtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
 using aclrtGetSocNameFunc = const char *(*)();
+using aclsysGetVersionStrFunc = int32_t (*)(char *, char *); // (pkgName, versionStr)
 using aclrtMemcpyBatchFunc = int32_t (*)(void **, size_t *, void **, size_t *, size_t, aclrtMemcpyBatchAttr *, size_t *,
                                          size_t, size_t *);
 using aclrtBinaryLoadFromFileFunc = int32_t (*)(const char *, aclrtBinaryLoadOptions *, aclrtBinHandle *);
@@ -185,6 +186,7 @@ public:
     static Result LoadLibrary(const std::string &libDirPath);
     static void CleanupLibrary();
     static AscendSocType GetAscendSocType();
+    static bool AclsysGetVersionStr(const std::string &pkgName, std::string &versionStr);
 
     static inline Result AclrtSetDevice(int32_t deviceId, bool force = false)
     {
@@ -597,6 +599,7 @@ private:
     static rtIpcOpenMemoryFunc pRtIpcOpenMemory;
     static rtIpcCloseMemoryFunc pRtIpcCloseMemory;
     static aclrtGetSocNameFunc pAclrtGetSocName;
+    static aclsysGetVersionStrFunc pAclsysGetVersionStr;
     static rtEnableP2PFunc pRtEnableP2P;
     static rtDisableP2PFunc pRtDisableP2P;
     static rtMemcpyAsyncFunc pRtMemcpyAsync;
