@@ -179,3 +179,5 @@ MemCache 的全 miss 基准、50% 命中和 100% 命中三项 TTFT 用例在每�
 | 混合命中 | >0 | >0 |
 
 TTFT 以首个实际 token 的 SSE 响应计时，支持仅有 token ID 的特殊 token；HTTP 错误、SSE error 和空流均失败。当前完整测试结果及限制见 [迁移报告](docs/vllm_024_migration_results.md)。
+
+共享前缀比例测试（Qwen 35B、4K 输入、TP=1/2）的数据构造、运行方式和缓存来源检查见 [测试说明](docs/prefix_cache_ratio_35b.md)。
