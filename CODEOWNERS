@@ -1,12 +1,27 @@
-# tooling, docs
-*.md  @shilinlee_com
-*.yml  @shilinlee_com
+# The leading slash scopes the Markdown pattern to the repository root.
+/.*  @shilinlee_com @nbbb24
+/.*/  @shilinlee_com @nbbb24
+/*.md  @shilinlee_com @nbbb24
+/CODEOWNERS  @shilinlee_com @nbbb24
+/LICENSE  @shilinlee_com @nbbb24
+/VERSION  @shilinlee_com @nbbb24
+/mkdocs.yml  @shilinlee_com @nbbb24
+/docs/  @shilinlee_com @nbbb24
+/examples/  @shilinlee_com @nbbb24
+/pre-commit/  @shilinlee_com @nbbb24
+/requirements/  @shilinlee_com @nbbb24
 
-# zbal
-/app/zbal @victor7wang
+/WORKSPACE  @mrh1024 @nbbb24
+/BUILD.bazel @mrh1024 @nbbb24
+/CMakeLists.txt  @mrh1024 @nbbb24
+/bazel/  @mrh1024 @nbbb24
+/cmake/  @mrh1024 @nbbb24
+/script/  @mrh1024 @nbbb24
+/src/util/  @mrh1024 @nbbb24
+/test/ut/  @mrh1024 @nbbb24
 
-# tensorRTL
-/app/tensorRTL @victor7wang
+# app zbal etc.
+/app/ @victor7wang
 
 # offload
 /src/acc_offload/  @james88liu @wlwen
@@ -24,5 +39,6 @@
 /src/acc_links/  @gcw_M5Xrk6cX @han-sanyue
 /test/ut/testcase/acc_links/  @gcw_M5Xrk6cX  @han-sanyue
 
-# integration tests
-/test/integration/  @shilinlee_com
+# python and integration tests
+/test/python/  @nbbb24 @han-sanyue
+/test/integration/  @shilinlee_com @nbbb24
