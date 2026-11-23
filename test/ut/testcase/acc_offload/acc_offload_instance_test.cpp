@@ -171,6 +171,22 @@ TEST_F(AccOffloadInstanceTest, DefaultAndExplicitPoolsRemainIndependent)
     EXPECT_NE(second.MallocHost(BLOCK_SIZE), nullptr);
 }
 
+TEST_F(AccOffloadInstanceTest, MappedPoolQueryRejectsInvalidStateAndClearsUnsupportedOutputs)
+{
+    AccOffloadEntryManager pool;
+    uint64_t base = POOL_SIZE;
+    uint64_t stride = POOL_SIZE;
+    EXPECT_NE(pool.GetMappedPool(&base, &stride), OFFLOAD_OK);
+    ASSERT_EQ(pool.Initialize(config_), OFFLOAD_OK);
+    EXPECT_NE(pool.GetMappedPool(nullptr, &stride), OFFLOAD_OK);
+    EXPECT_NE(pool.GetMappedPool(&base, nullptr), OFFLOAD_OK);
+    ASSERT_EQ(pool.GetMappedPool(&base, &stride), OFFLOAD_OK);
+    EXPECT_EQ(base, 0U);
+    EXPECT_EQ(stride, 0U);
+    pool.UnInitialize();
+    EXPECT_NE(pool.GetMappedPool(&base, &stride), OFFLOAD_OK);
+}
+
 TEST_F(AccOffloadInstanceTest, FailedDeviceInitializationDoesNotReleaseLiveRuntime)
 {
     AccOffloadEntryManager active;

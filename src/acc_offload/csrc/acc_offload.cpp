@@ -47,6 +47,11 @@ OFFLOAD_API void offload_free(uint64_t ptr, uint64_t flags)
     AccOffloadEntryManager::Instance().FreeHost(reinterpret_cast<void *>(ptr));
 }
 
+OFFLOAD_API int32_t offload_get_mapped_pool(uint64_t *base, uint64_t *rankStride)
+{
+    return AccOffloadEntryManager::Instance().GetMappedPool(base, rankStride);
+}
+
 OFFLOAD_API int32_t offload_get_dva(uint64_t hostPtr, uint64_t *dvaPtr)
 {
     return AccOffloadEntryManager::Instance().GetDva(hostPtr, dvaPtr);

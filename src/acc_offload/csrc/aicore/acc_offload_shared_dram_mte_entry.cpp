@@ -101,6 +101,17 @@ int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &con
     return ExchangeAndValidatePoolFingerprint(config);
 }
 
+void AccOffloadSharedDramMteEntry::GetMappedPool(uint64_t &base, uint64_t &rankStride)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    base = 0;
+    rankStride = 0;
+    if (mf::VendorApi::Api()->GetSocName() == mf::ASCEND_910C) {
+        base = reinterpret_cast<uint64_t>(hostGva_);
+        rankStride = options_.maxDRAMSize;
+    }
+}
+
 int32_t AccOffloadSharedDramMteEntry::GetDva(uint64_t hostPtr, uint64_t *dvaPtr)
 {
     std::lock_guard<std::mutex> lock(mutex_);

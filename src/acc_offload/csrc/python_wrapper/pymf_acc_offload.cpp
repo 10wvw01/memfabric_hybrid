@@ -78,6 +78,15 @@ void DefineAccOffloadConfig(py::module_ &m)
 
 void DefineAccOffloadApi(py::module_ &m)
 {
+    m.def("get_mapped_pool", []() {
+        uint64_t base = 0;
+        uint64_t rankStride = 0;
+        if (offload_get_mapped_pool(&base, &rankStride) != 0) {
+            throw std::runtime_error("query mapped offload pool failed");
+        }
+        return py::make_tuple(base, rankStride);
+    });
+
     m.def("initialize", &offload_init, py::call_guard<py::gil_scoped_release>(), py::arg("config"));
 
     m.def("uninitialize", &offload_uninit, py::call_guard<py::gil_scoped_release>());
@@ -170,6 +179,14 @@ void DefineAccOffloadInstanceApi(py::module_ &m)
 {
     auto cls = py::class_<AccOffloadEntryManager>(m, "_Offload");
     cls.def(py::init<>());
+    cls.def("get_mapped_pool", [](AccOffloadEntryManager &self) {
+        uint64_t base = 0;
+        uint64_t rankStride = 0;
+        if (self.GetMappedPool(&base, &rankStride) != 0) {
+            throw std::runtime_error("query mapped offload pool failed");
+        }
+        return py::make_tuple(base, rankStride);
+    });
     cls.def("initialize", &AccOffloadEntryManager::Initialize, py::call_guard<py::gil_scoped_release>(),
             py::arg("config"));
     cls.def("uninitialize", &AccOffloadEntryManager::UnInitialize, py::call_guard<py::gil_scoped_release>());

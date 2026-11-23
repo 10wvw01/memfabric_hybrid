@@ -133,6 +133,18 @@ void AccOffloadEntryManager::FreeHost(void *ptr)
     entry_->FreeHost(ptr);
 }
 
+int32_t AccOffloadEntryManager::GetMappedPool(uint64_t *base, uint64_t *rankStride)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!inited_ || base == nullptr || rankStride == nullptr) {
+        OFFLOAD_LOG_ERROR("cannot query mapped pool, initialized: " << inited_ << ", base output: " << base
+                                                                    << ", stride output: " << rankStride);
+        return OFFLOAD_ERROR;
+    }
+    entry_->GetMappedPool(*base, *rankStride);
+    return OFFLOAD_OK;
+}
+
 int32_t AccOffloadEntryManager::GetDva(uint64_t hostPtr, uint64_t *dvaPtr)
 {
     std::lock_guard<std::mutex> lock(mutex_);

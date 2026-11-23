@@ -34,6 +34,12 @@ public:
 
     virtual int32_t GetDva(uint64_t hostPtr, uint64_t *dvaPtr) = 0;
 
+    virtual void GetMappedPool(uint64_t &base, uint64_t &rankStride)
+    {
+        base = 0;
+        rankStride = 0;
+    }
+
     virtual uint64_t HostMalloc(uint64_t size, uint64_t flags)
     {
         (void)flags;

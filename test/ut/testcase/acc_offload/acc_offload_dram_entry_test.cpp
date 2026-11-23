@@ -335,6 +335,11 @@ TEST_F(AccOffloadDramEntryTest, SharedA5MteInitializesWithoutCustomAicpuWarmup)
     gSocType = ASCEND_950;
     ASSERT_EQ(entry.Initialize(config_), OFFLOAD_OK);
     EXPECT_EQ(gAicpuInitCount, 0U);
+    uint64_t mappedBase = POOL_SIZE;
+    uint64_t rankStride = POOL_SIZE;
+    entry.GetMappedPool(mappedBase, rankStride);
+    EXPECT_EQ(mappedBase, 0U);
+    EXPECT_EQ(rankStride, 0U);
     EXPECT_EQ(gMmapCount, 1U);
     entry.UnInitialize();
 }
@@ -746,6 +751,11 @@ TEST_F(AccOffloadDramEntryTest, InitializeSharedSingleRankRegistersWholePoolOnce
     EXPECT_EQ(gReserveAtCount, 1U);
     EXPECT_EQ(gReservedVa, QUERY_VA);
     EXPECT_EQ(entry.hostGva_, gPools.front().data());
+    uint64_t mappedBase = 0;
+    uint64_t rankStride = 0;
+    entry.GetMappedPool(mappedBase, rankStride);
+    EXPECT_EQ(mappedBase, reinterpret_cast<uint64_t>(gPools.front().data()));
+    EXPECT_EQ(rankStride, POOL_SIZE);
     auto ptr = entry.HostMalloc(BLOCK_BYTES, 0);
     ASSERT_NE(ptr, 0U);
     uint64_t dva = 0;
@@ -770,10 +780,17 @@ TEST_F(AccOffloadDramEntryTest, SharedMteEntryTableUsesReservedSpanForZeroCapaci
     entry.inited_ = true;
     entry.options_.maxDRAMSize = POOL_SIZE;
     entry.size_ = 0;
+    entry.hostGva_ = reinterpret_cast<void *>(QUERY_VA);
+    uint64_t mappedBase = 0;
+    uint64_t rankStride = 0;
+    entry.GetMappedPool(mappedBase, rankStride);
+    EXPECT_EQ(mappedBase, QUERY_VA);
+    EXPECT_EQ(rankStride, POOL_SIZE);
     EXPECT_NE(entry.RegisterEntryTable(64U, POOL_SIZE / 64U + 1U), OFFLOAD_OK);
     ASSERT_EQ(entry.RegisterEntryTable(64U, 1024U), OFFLOAD_OK);
 
     entry.entryTableRegistered_ = false;
+    entry.hostGva_ = nullptr;
     entry.inited_ = false;
 }
 

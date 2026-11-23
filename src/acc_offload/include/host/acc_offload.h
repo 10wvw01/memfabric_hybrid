@@ -150,6 +150,15 @@ void offload_free(uint64_t ptr, uint64_t flags);
 int32_t offload_get_dva(uint64_t hostPtr, uint64_t *dvaPtr);
 
 /**
+ * Query the device-readable shared pool base and byte stride between rank slots.
+ * Currently supported for A3 SHARED MTE pools. Unsupported backends and devices
+ * return success with both outputs zero. Only allocated
+ * slices may be accessed. Addresses remain valid until offload_uninit(); callers
+ * must complete all device work, including graph replay, before uninitializing.
+ */
+int32_t offload_get_mapped_pool(uint64_t *base, uint64_t *rankStride);
+
+/**
  * @brief Batch copy sparse data from host to device or from device to host.
  *
  * Submits a batch of h2d or d2h copy requests. Each request copies
