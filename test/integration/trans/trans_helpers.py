@@ -9,12 +9,15 @@
 
 """Mechanical buffer preparation and verification for TRANS cases."""
 
+import time
 from dataclasses import dataclass
 
 GUARD_BYTES = 64
 REGISTER_ALIGNMENT = 2 * 1024 * 1024
 POISON = 0x3C
 GUARD = 0xA5
+BATCH_POLL_INTERVAL_SECONDS = 0.001
+BATCH_POLL_TIMEOUT_SECONDS = 60.0
 
 
 def checked(name, result, allow_none=False):
@@ -22,6 +25,20 @@ def checked(name, result, allow_none=False):
     if result == 0 or (allow_none and result is None):
         return result
     raise RuntimeError(f"{name} failed, ret={result}")
+
+
+def wait_batch_copy(ctx, batch_id):
+    """Poll one batch_transfer_copy task until it reports a final copy result; raise on failure."""
+    deadline = time.monotonic() + BATCH_POLL_TIMEOUT_SECONDS
+    while True:
+        query_rc, copy_rc = ctx.engine.batch_transfer_status_query(batch_id)
+        checked("batch_transfer_status_query", query_rc)
+        if copy_rc is not None:
+            checked("batch_transfer_copy", copy_rc)
+            return
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"batch_transfer_status_query timeout, batch_id={batch_id}")
+        time.sleep(BATCH_POLL_INTERVAL_SECONDS)
 
 
 @dataclass(frozen=True)

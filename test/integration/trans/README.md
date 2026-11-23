@@ -12,7 +12,7 @@ trans/
 ├── conftest.py           # 选项、延迟启动 fixture、失败状态及阶段结果
 ├── trans_runtime.py      # 双 worker、引擎生命周期、控制消息与原生日志审计
 ├── trans_helpers.py      # 对齐 buffer、注册、数据校验和 ACL stream 操作
-├── batch_transfer/       # 批量同步/异步传输与批量注册，001–010
+├── batch_transfer/       # 批量同步/异步传输与批量注册，001–013
 └── transfer/             # 非批量传输、单块注册及引擎生命周期，001–011
 ```
 
@@ -51,7 +51,7 @@ python3 -m pytest test/integration/trans/batch_transfer/test_batch_transfer_001.
 
 ## 用例编号与 API 覆盖
 
-共 21 个 case。`APIS` 声明实际调用的方法，`PROTOCOLS` 声明适用协议。
+共 24 个 case。`APIS` 声明实际调用的方法，`PROTOCOLS` 声明适用协议。
 单块注册、注销、初始化、RPC 端口、销毁和 unInitialize 均纳入 `transfer/`，不会因非传输接口而遗漏。
 
 | 目录 | 编号 | 接口与验证场景 |
@@ -66,6 +66,9 @@ python3 -m pytest test/integration/trans/batch_transfer/test_batch_transfer_001.
 | batch_transfer | [008](batch_transfer/test_batch_transfer_008.py) | 批量异步写向量长度不等拒绝，stream 完成同步及数据不变 |
 | batch_transfer | [009](batch_transfer/test_batch_transfer_009.py) | 批量异步读向量长度不等拒绝，stream 完成同步及数据不变 |
 | batch_transfer | [010](batch_transfer/test_batch_transfer_010.py) | 批量注册的地址/容量向量长度不等拒绝，buffer 不变 |
+| batch_transfer | [011](batch_transfer/test_batch_transfer_011.py) | batch_transfer_copy 异步批量写，SDMA HBM，轮询到完成后校验 |
+| batch_transfer | [012](batch_transfer/test_batch_transfer_012.py) | batch_transfer_copy 异步批量读，混合 HBM/HOST，轮询到完成后校验 |
+| batch_transfer | [013](batch_transfer/test_batch_transfer_013.py) | 异步批量拷贝向量长度不等拒绝，未知 batch id 查询拒绝，源和目标不变 |
 | transfer | [001](transfer/test_transfer_001.py) | transfer_sync_write，HBM→远端 HBM |
 | transfer | [002](transfer/test_transfer_002.py) | transfer_sync_write，HBM→远端 HOST |
 | transfer | [003](transfer/test_transfer_003.py) | transfer_sync_read，远端 HBM→本地 HBM |

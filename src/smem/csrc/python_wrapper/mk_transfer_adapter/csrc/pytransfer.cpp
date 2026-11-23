@@ -20,6 +20,7 @@
 #include "mf_env_define.h"
 #include "transfer_util.h"
 #include "smem_ptracer.h"
+#include "smem_types.h"
 #include "adapter_logger.h"
 
 using namespace ock::adapter;
@@ -323,6 +324,66 @@ int TransferAdapterPy::BatchTransferAsyncReadSubmit(const char *destUniqueId, st
     return ret;
 }
 
+int64_t TransferAdapterPy::BatchTransferCopy(const char *destUniqueId, std::vector<uintptr_t> buffers,
+                                             std::vector<uintptr_t> peer_buffer_addresses, std::vector<size_t> lengths,
+                                             TransferOpcode opcode, uint32_t flags)
+{
+    ADAPTER_ASSERT_RETURN(handle_ != nullptr, "handle_ is null", -1);
+
+    if (buffers.size() != peer_buffer_addresses.size() || buffers.size() != lengths.size() ||
+        buffers.size() > UINT32_MAX) {
+        ADAPTER_LOG_ERROR("Buffers, peer_buffer_addresses and lengths is not equal or too long.");
+        return -1;
+    }
+
+    const size_t batchSize = buffers.size();
+    std::vector<void *> srcAddresses(batchSize);
+    std::vector<void *> destAddresses(batchSize);
+    for (size_t i = 0; i < batchSize; ++i) {
+        srcAddresses[i] = reinterpret_cast<void *>(buffers[i]);
+        destAddresses[i] = reinterpret_cast<void *>(peer_buffer_addresses[i]);
+    }
+
+    smem_trans_batch_params_t param{};
+    param.destUrl = destUniqueId;
+    param.srcList = srcAddresses.data();
+    param.destList = destAddresses.data();
+    param.sizeList = lengths.data();
+    param.batchSize = static_cast<uint32_t>(batchSize);
+    param.opcode = static_cast<smem_trans_opcode_t>(static_cast<int32_t>(opcode));
+    param.stream = nullptr;
+    param.flags = flags;
+
+    uint64_t batchId = 0;
+    int ret = smem_trans_batch_copy(handle_, &param, &batchId);
+    if (ret != 0) {
+        ADAPTER_LOG_ERROR("SMEM API smem_trans_batch_copy error, ret=" << ret << " dest=" << destUniqueId
+                                                                       << " batchSize=" << batchSize);
+        return ret;
+    }
+    return static_cast<int64_t>(batchId);
+}
+
+std::tuple<int32_t, std::optional<int32_t>> TransferAdapterPy::BatchTransferStatusQuery(uint64_t batchId,
+                                                                                        uint32_t flags)
+{
+    if (handle_ == nullptr) {
+        ADAPTER_LOG_ERROR("handle_ is null");
+        return {static_cast<int32_t>(ock::smem::SM_ERROR), std::nullopt};
+    }
+
+    int32_t result = 0;
+    const int32_t ret = smem_trans_batch_status_query(handle_, batchId, &result, flags);
+    if (ret == static_cast<int32_t>(ock::smem::SM_NEED_RETRY)) {
+        return {static_cast<int32_t>(ock::smem::SM_OK), std::nullopt};
+    }
+    if (ret != 0) {
+        ADAPTER_LOG_ERROR("SMEM API smem_trans_batch_status_query error, ret=" << ret << " batchId=" << batchId);
+        return {ret, std::nullopt};
+    }
+    return {static_cast<int32_t>(ock::smem::SM_OK), result};
+}
+
 int TransferAdapterPy::RegisterMemory(uintptr_t buffer_addr, size_t capacity)
 {
     ADAPTER_ASSERT_RETURN(handle_ != nullptr, "handle_ is null", -1);
@@ -452,6 +513,11 @@ PYBIND11_MODULE(_pymf_transfer, m)
             .def("batch_transfer_async_read_submit", &TransferAdapterPy::BatchTransferAsyncReadSubmit,
                  py::call_guard<py::gil_scoped_release>(), py::arg("dest_session"), py::arg("buffers"),
                  py::arg("peer_buffers"), py::arg("lengths"), py::arg("stream"), py::arg("flags") = 0)
+            .def("batch_transfer_copy", &TransferAdapterPy::BatchTransferCopy, py::call_guard<py::gil_scoped_release>(),
+                 py::arg("dest_session"), py::arg("buffers"), py::arg("peer_buffers"), py::arg("lengths"),
+                 py::arg("opcode"), py::arg("flags") = 0)
+            .def("batch_transfer_status_query", &TransferAdapterPy::BatchTransferStatusQuery,
+                 py::call_guard<py::gil_scoped_release>(), py::arg("batch_id"), py::arg("flags") = 0)
             .def("register_memory", &TransferAdapterPy::RegisterMemory, py::call_guard<py::gil_scoped_release>(),
                  py::arg("buffer_addr"), py::arg("capacity"))
             .def("unregister_memory", &TransferAdapterPy::UnregisterMemory, py::call_guard<py::gil_scoped_release>(),

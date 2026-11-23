@@ -13,7 +13,10 @@
 #define PYTRANSFER_H
 
 #include <pybind11/pybind11.h>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "smem_bm_def.h"
 #include "smem_trans.h"
@@ -79,6 +82,12 @@ public:
     int BatchTransferAsyncReadSubmit(const char *destUniqueId, std::vector<uintptr_t> buffers,
                                      std::vector<uintptr_t> peer_buffer_addresses, std::vector<size_t> lengths,
                                      uintptr_t stream, uint32_t flags);
+
+    int64_t BatchTransferCopy(const char *destUniqueId, std::vector<uintptr_t> buffers,
+                              std::vector<uintptr_t> peer_buffer_addresses, std::vector<size_t> lengths,
+                              TransferOpcode opcode, uint32_t flags);
+
+    std::tuple<int32_t, std::optional<int32_t>> BatchTransferStatusQuery(uint64_t batchId, uint32_t flags);
 
     int RegisterMemory(uintptr_t buffer_addr, size_t capacity);
 

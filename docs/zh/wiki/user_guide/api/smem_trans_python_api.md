@@ -149,6 +149,8 @@ class TransferEngine:
     def batch_transfer_sync_read(dest_session: str, buffers, peer_buffers, lengths, flags = 0) -> int:
     def batch_transfer_async_write_submit(dest_session: str, buffers, peer_buffers, lengths, stream, flags = 0) -> int:
     def batch_transfer_async_read_submit(dest_session: str, buffers, peer_buffers, lengths, stream, flags = 0) -> int:
+    def batch_transfer_copy(dest_session: str, buffers, peer_buffers, lengths, opcode, flags = 0) -> int:
+    def batch_transfer_status_query(batch_id, flags = 0):
     def destroy() -> None:
     def unInitialize() -> None:
 ```
@@ -216,6 +218,25 @@ class TransferEngine:
 |batch_transfer_async_read_submit参数lengths|传输数据大小列表|
 |batch_transfer_async_read_submit参数stream|需要提交到的acl.rt.stream|
 |batch_transfer_async_read_submit参数flags|标记位，默认0|
+|batch_transfer_copy方法|提交异步批量拷贝任务，读/写由`opcode`区分。提交成功返回大于0的batch id，失败返回负错误码；任务由内部后台线程执行，完成状态用`batch_transfer_status_query`查询|
+|batch_transfer_copy参数dest_session|目的TRANS实例对应的标识|
+|batch_transfer_copy参数buffers|写时为源地址指针列表；读时为本地接收数据指针列表|
+|batch_transfer_copy参数peer_buffers|写时为目的地址指针列表；读时为远端数据指针列表|
+|batch_transfer_copy参数lengths|传输数据大小列表|
+|batch_transfer_copy参数opcode|拷贝方向，取值`TransferOpcode.Read`或`TransferOpcode.Write`|
+|batch_transfer_copy参数flags|标记位，默认0|
+|batch_transfer_status_query方法|查询异步批量拷贝任务状态，返回`(query_rc, copy_rc)`：`query_rc`为本次查询的返回码，`copy_rc`为拷贝任务的最终结果，仅在查到任务已结束时才有值（`None`表示仍在执行）。任务完成后即从内部状态表移除，同一个batch id只能查询到一次完成结果|
+|batch_transfer_status_query参数batch_id|batch_transfer_copy返回的任务标识|
+|batch_transfer_status_query参数flags|标记位，默认0|
+
+`batch_transfer_status_query`的几种返回情况：
+
+|返回值|含义|
+|-|-|
+|`(0, None)`|查询成功，拷贝仍在运行，可继续轮询|
+|`(0, 0)`|查询成功，拷贝已完成且成功|
+|`(0, copy_error)`|查询成功，拷贝任务已失败，`copy_error`为错误码|
+|`(query_error, None)`|查询失败，例如batch id不存在或已被查询过|
 
 #### TransDataOpType枚举类
 
@@ -228,6 +249,8 @@ class TransDataOpType(Enum):
 ```
 
 #### TransferOpcode枚举类
+
+`batch_transfer_copy`的拷贝方向，`Read`表示从对端读取到本地，`Write`表示将本地数据写入对端。
 
 ```python
 class TransferOpcode(Enum):
