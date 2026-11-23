@@ -761,21 +761,22 @@ Result SdmaOrchestrator::ValidateProducerMask(uint32_t producerMask) const
     if ((producerMask & ~SMEM_SHM_SDMA_DEFAULT_PRODUCER_MASK) == 0) {
         return BM_OK;
     }
-    constexpr int32_t kAiCoreCountAttr = 101; // aclrtDevAttr::ACL_DEV_ATTR_AICORE_CORE_NUM
+    constexpr int32_t kAiCoreCountAttr = 101;     // aclrtDevAttr::ACL_DEV_ATTR_AICORE_CORE_NUM
     constexpr int32_t kVectorCoreCountAttr = 201; // aclrtDevAttr::ACL_DEV_ATTR_VECTOR_CORE_NUM
     int64_t aiCores = 0;
     int64_t vectorCores = 0;
     const auto aiRet = DlAclApi::AclrtGetDeviceInfo(devId_, kAiCoreCountAttr, &aiCores);
     const auto vectorRet = DlAclApi::AclrtGetDeviceInfo(devId_, kVectorCoreCountAttr, &vectorCores);
     if (aiRet != BM_OK || vectorRet != BM_OK || aiCores != 8 || vectorCores < 1 || vectorCores > 7) {
-        BM_LOG_ERROR("SDMA Vector configuration unsupported, devId: " << devId_ << " aiCores: " << aiCores
-                     << " vectorCores: " << vectorCores << " aiRet: " << aiRet << " vectorRet: " << vectorRet);
+        BM_LOG_ERROR("SDMA Vector configuration unsupported, devId: "
+                     << devId_ << " aiCores: " << aiCores << " vectorCores: " << vectorCores << " aiRet: " << aiRet
+                     << " vectorRet: " << vectorRet);
         return BM_INVALID_PARAM;
     }
     const uint32_t availableMask = (1U << (8 + static_cast<uint32_t>(vectorCores))) - 1;
     if ((producerMask & ~availableMask) != 0) {
-        BM_LOG_ERROR("SDMA producerMask exceeds available cores, mask: " << producerMask
-                     << " availableMask: " << availableMask << " devId: " << devId_);
+        BM_LOG_ERROR("SDMA producerMask exceeds available cores, mask: " << producerMask << " availableMask: "
+                                                                         << availableMask << " devId: " << devId_);
         return BM_INVALID_PARAM;
     }
     return BM_OK;
@@ -820,14 +821,6 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
                                                           << " size: " << SMEM_SHM_SDMA_RESERVED);
         return ret;
     }
-    const uint64_t deviceMask = producerMask;
-    ret = DlAclApi::AclrtMemcpy(reinterpret_cast<void *>(resBase + SMEM_SHM_SDMA_RS_PRODUCER_MASK),
-                                sizeof(deviceMask), &deviceMask, sizeof(deviceMask), ACL_MEMCPY_HOST_TO_DEVICE);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("write SDMA producerMask failed, ret: " << ret << " mask: " << producerMask
-                     << " devId: " << devId_);
-        return ret;
-    }
     ret = DlAclApi::AclrtMemset(reinterpret_cast<void *>(workspace_.load()), HYBM_SDMA_ORCH_WS_SIZE, 0,
                                 HYBM_SDMA_ORCH_WS_SIZE);
     if (ret != BM_OK) {
@@ -837,6 +830,14 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     {
         std::lock_guard<std::mutex> lock(workerMutex_);
         cachedResult_ = {};
+    }
+    const uint64_t deviceMask = producerMask;
+    ret = DlAclApi::AclrtMemcpy(reinterpret_cast<void *>(resBase + SMEM_SHM_SDMA_RS_PRODUCER_MASK), sizeof(deviceMask),
+                                &deviceMask, sizeof(deviceMask), ACL_MEMCPY_HOST_TO_DEVICE);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("write SDMA producerMask failed, ret: " << ret << " mask: " << producerMask
+                                                             << " devId: " << devId_);
+        return ret;
     }
     epochParam_ = HybmSdmaOrchParam{};
     epochParam_.devId = dieId_; /* CP1 内 HAL/SMMU 均用 die 号(A.3); dev0/dev1 下与 host 设备号同值 */
@@ -856,7 +857,7 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     epochParam_.resultAddr = wsBase + HYBM_SDMA_ORCH_WS_RESULT_OFF;
     epochParam_.symSize = symSize;
     epochParam_.physSize = physSize;
-    epochParam_.rank = ownRank;             /* v29: 请求环/到达环路由(本端视角) */
+    epochParam_.rank = ownRank; /* v29: 请求环/到达环路由(本端视角) */
     epochParam_.rankCount = rankCount;
     epochParam_.producerMask = producerMask;
     epochParam_.poolBaseGva = poolBaseGva; /* v29: dstSeg → 目的 rank 的换算原点(路由复核) */

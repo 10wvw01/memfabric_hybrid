@@ -24,7 +24,7 @@ bit15对应的队列槽继续预留，初始化和设备提交都拒绝使用该
 扩大掩码只改变提交权限和扫描集合，不会自动启动更多核。开放高编号队列时校验设备核数。
 
 配置使用原结构体的对齐空间，大小仍为20字节，flags仍位于偏移16。
-Host/AICPU参数增加生产者掩码后为88字节，协议标识为0x5D0A000A。
+Host/AICPU参数同时包含生产者掩码和服务生命周期字段，大小为104字节，协议标识为0x5D0A000B。
 Host库、AICPU内核与设备头文件使用同一次构建产物。加载CANN环境后构建：
 
 ```bash
@@ -50,9 +50,9 @@ rank0的允许队列重复提交put、get、携带通知的put和独立通知，
 需要检查epoch重启时，使用1秒epoch预算并启用测试侧的观察：
 
 ```bash
-export MF_SDMA_ORCH_EPOCH_BUDGET_S=1 CHECK_EPOCH=1
+export MF_SDMA_ORCH_MODE=1 CHECK_EPOCH=1
 mpirun --allow-run-as-root --stdin none -np 2 build-vector-queues/vector_queue_test 0x7FFF 30000
 ```
 
-测试在Event完成前采样工作区心跳，检查生产请求期间观察到epoch重启，
+测试在Event完成前采样工作区的每轮已处理请求数，检查生产请求期间观察到epoch重启，
 随后仍检查所有队列的最终游标、完成序号和数据。

@@ -8,6 +8,8 @@
 #include "smem.h"
 #include "smem_shm.h"
 #include "smem_shm_sdma_layout.h"
+#include "../../../src/hybm/ops/hybm_kernel/hybm_sdma_contract.h"
+#include <cstddef>
 #include "aclrtlaunch_vectorQueues.h"
 
 constexpr size_t kPoolBytes = 128 * 1024 * 1024;
@@ -75,8 +77,8 @@ static void CheckStatus(uint32_t *status, uint32_t mask)
     Check("read status", aclrtMemcpy(host.data(), kStatusBytes, status, kStatusBytes, ACL_MEMCPY_DEVICE_TO_HOST));
     for (uint32_t block = 0; block < 15; ++block) {
         auto *row = host.data() + block * 32;
-        printf("BLOCK rank=%d block=%u ran=%x ctxblock=%u vector=%u mask=%x result=%u stage=%u\n",
-               rankId, block, row[0], row[1], row[2], row[3], row[4], row[5]);
+        printf("BLOCK rank=%d block=%u ran=%x ctxblock=%u vector=%u mask=%x result=%u stage=%u\n", rankId, block,
+               row[0], row[1], row[2], row[3], row[4], row[5]);
         Check("block ran", row[0] == 0xC04E1234 && row[1] == block ? 0 : -1);
         Check("core type", row[2] == (block >= 8) ? 0 : -1);
         Check("metadata and operations", row[3] == mask && row[4] == 0 ? 0 : -1);
@@ -123,7 +125,7 @@ static void ObserveEpoch(aclrtStream stream, uint8_t *workspace)
     aclrtEventRecordedStatus state = ACL_EVENT_RECORDED_STATUS_NOT_READY;
     while (state != ACL_EVENT_RECORDED_STATUS_COMPLETE) {
         Check("query finish", aclrtQueryEventStatus(finish, &state));
-        const uint64_t current = ReadCell(workspace, 136);
+        const uint64_t current = ReadCell(workspace, offsetof(ock::mf::HybmSdmaOrchResult, consumed)) & UINT32_MAX;
         if (current < previous) {
             ++resets;
         }
@@ -146,8 +148,8 @@ static void WaitForKernel(aclrtStream stream, uint32_t *status, uint8_t *res)
         aclrtMemcpy(partial.data(), kStatusBytes, status, kStatusBytes, ACL_MEMCPY_DEVICE_TO_HOST);
         for (unsigned b = 0; b < 15; ++b) {
             auto *r = partial.data() + b * 32;
-            printf("PARTIAL rank=%d block=%u ran=%x ctxblock=%u vector=%u mask=%x code=%u stage=%u\n",
-                   rankId, b, r[0], r[1], r[2], r[3], r[4], r[5]);
+            printf("PARTIAL rank=%d block=%u ran=%x ctxblock=%u vector=%u mask=%x code=%u stage=%u\n", rankId, b, r[0],
+                   r[1], r[2], r[3], r[4], r[5]);
         }
         for (unsigned q = 0; q < 15; ++q) {
             printf("PARTIAL_QUEUE rank=%d q=%u tail=%lu head=%lu\n", rankId, q,
