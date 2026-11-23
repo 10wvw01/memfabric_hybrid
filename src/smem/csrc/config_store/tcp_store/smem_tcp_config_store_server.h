@@ -44,6 +44,9 @@ namespace ock::smem {
  * 修改需走文档变更。 */
 inline constexpr uint32_t kUnstableLinksMaxEntries = 256U;
 
+// AccConnReq.userData bit0 置位表示这条控制链路是服务端（leader）对自身的自连
+inline constexpr int8_t kUserDataSelfConnect = 0x01;
+
 class StoreWaitContext {
 public:
     StoreWaitContext(int64_t tmMs, std::string key, const ock::acc::AccTcpRequestContext &reqCtx) noexcept

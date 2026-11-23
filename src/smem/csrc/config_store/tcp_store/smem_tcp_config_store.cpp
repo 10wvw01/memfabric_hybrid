@@ -366,6 +366,7 @@ Result TcpConfigStore::ClientStart(const smem_tls_config &tlsConfig, int reconne
 
     ock::acc::AccConnReq connReq;
     connReq.reconnect = 0;
+    connReq.userData = userData_.load(std::memory_order_acquire);
     connReq.rankId =
         rankId_ >= 0 ? ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | static_cast<uint64_t>(rankId_))
                      : ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | std::numeric_limits<uint32_t>::max());
@@ -916,6 +917,7 @@ Result TcpConfigStore::ReConnectAfterBroken(int reconnectRetryTimes) noexcept
     auto retryMaxTimes = reconnectRetryTimes < 0 ? CONNECT_RETRY_MAX_TIMES : reconnectRetryTimes;
     ock::acc::AccConnReq connReq;
     connReq.reconnect = 1; // reconnection
+    connReq.userData = userData_.load(std::memory_order_acquire);
     connReq.rankId =
         rankId_ >= 0 ? ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | static_cast<uint64_t>(rankId_))
                      : ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | std::numeric_limits<uint32_t>::max());

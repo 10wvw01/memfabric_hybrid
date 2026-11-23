@@ -47,7 +47,9 @@ struct AccConnReq {
     int16_t magic = 0;
     int16_t version = 0;
     int8_t reconnect = 0;
-    int8_t reserved[3] = {0};
+    // 上层业务透传字段：acc_links 只负责原样转发，不解释其语义。
+    int8_t userData = 0;
+    int8_t reserved[2] = {0};
     uint64_t rankId = 0;
 };
 

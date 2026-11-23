@@ -148,7 +148,8 @@ private:
     void ConnectToLeaderAsFollower() noexcept;
     void StartServer() noexcept;
     void StopServer() noexcept;
-    Result ConnectClient(const std::string &ip, uint16_t port, int reconnectRetryTimes = -1) noexcept;
+    Result ConnectClient(const std::string &ip, uint16_t port, int reconnectRetryTimes = -1,
+                         int8_t userData = 0) noexcept;
     void HealthCheckThreadFunc() noexcept;
     // etcd 健康检查连续失败后，本轮是否可容忍（跳过 StopServer/重选）。纯判定，便于 UT 覆盖：
     // clientOnly      : 本进程是否 CSM_CLIENT（链路指向远端 leader，链路存活即数据面可用）；

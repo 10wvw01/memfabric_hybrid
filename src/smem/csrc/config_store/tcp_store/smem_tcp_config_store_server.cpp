@@ -332,7 +332,8 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
 {
     uint32_t worldSize = static_cast<uint32_t>(req.rankId >> 32);
     uint32_t rankId = static_cast<uint32_t>(req.rankId & 0xFFFFFFFF);
-    STORE_LOG_TRACE("l:" << link->Id() << " ws:" << worldSize << " r:" << rankId << " rec:" << (int)req.reconnect);
+    STORE_LOG_TRACE("l:" << link->Id() << " ws:" << worldSize << " r:" << rankId << " rec:" << (int)req.reconnect
+                         << " ud:" << (int)req.userData);
     if (worldSize_ == std::numeric_limits<uint32_t>::max()) {
         // UINT32_MAX 表示未指定（如 follower），保持 worldSize_ 未固定，等待携带 world size 的 rank 连接。
         if (worldSize != std::numeric_limits<uint32_t>::max()) {
@@ -350,8 +351,13 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
 
     std::unique_lock<std::mutex> lockGuard{storeMutex_};
 
-    if (!CanReceiveNewLink() && req.reconnect == 0) {
-        STORE_LOG_ERROR("[RECOVER] id:" << link->Id() << " s:" << state_.load() << " re:" << (int)req.reconnect);
+    const bool canReceive = CanReceiveNewLink();
+    // 服务端自连（leader 连自己）不占 rank、不属于新 rank join，不受恢复门禁限制，
+    // 否则 leader 会在恢复期内被自己的门禁拒掉，选举永远无法完成。
+    // 自连标识通过 AccConnReq.userData 透传
+    if (!canReceive && req.reconnect == 0 && (req.userData & kUserDataSelfConnect) == 0) {
+        STORE_LOG_ERROR("[RECOVER] id:" << link->Id() << " s:" << state_.load() << " re:" << (int)req.reconnect
+                                        << " ud:" << (int)req.userData);
         return SM_RECONNECT;
     }
 

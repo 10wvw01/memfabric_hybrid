@@ -99,6 +99,11 @@ public:
 
     void SetRankId(const int32_t &rankId) noexcept override;
 
+    void SetUserData(int8_t userData) noexcept
+    {
+        userData_.store(userData, std::memory_order_release);
+    }
+
     Result ReConnectAfterBroken(int reconnectRetryTimes) noexcept override;
     bool GetConnectStatus() noexcept override;
     // 通过现有 leader 链路发一条轻量 GET 探测链路端到端是否存活。
@@ -218,6 +223,7 @@ private:
     const uint16_t startupModel_;
     bool skipRecover_;
     int32_t rankId_;
+    std::atomic<int8_t> userData_{0};
     const uint32_t worldSize_;
     std::atomic<bool> isConnect_{false};
     // True once ClientStart/ServerStart has initialized accClient_/accServer_.

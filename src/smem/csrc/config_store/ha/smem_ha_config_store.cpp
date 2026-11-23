@@ -256,7 +256,7 @@ Result HaConfigStore::TryBecomeLeader() noexcept
     NotifyLeaderChange();
 
     // Connect client delegate to self
-    auto clientRet = ConnectClient(leaderBindIp_, leaderBindPort_);
+    auto clientRet = ConnectClient(leaderBindIp_, leaderBindPort_, -1, kUserDataSelfConnect);
     if (clientRet != SM_OK) {
         StopServer();
         (void)backend_->Delete(KEY_LEADER);
@@ -565,7 +565,7 @@ void HaConfigStore::ConnectToLeaderAsFollower() noexcept
             uint16_t port = 0;
             const bool addrOk = NetworkEndpointUtil::ExtractIpAndPort("tcp://" + leaderAddr, ip, port) && port != 0;
             if (addrOk) {
-                const auto connectRet = ConnectClient(ip, port, kClientConnectRetryTimes);
+                const auto connectRet = ConnectClient(ip, port, kClientConnectRetryTimes, 0);
                 if (connectRet == SM_OK) {
                     SM_LOG_INFO("Client-only HaConfigStore connected to leader: " << leaderAddr);
                     {
@@ -591,10 +591,12 @@ void HaConfigStore::ConnectToLeaderAsFollower() noexcept
     // clang-format on
 }
 
-Result HaConfigStore::ConnectClient(const std::string &ip, uint16_t port, int reconnectRetryTimes) noexcept
+Result HaConfigStore::ConnectClient(const std::string &ip, uint16_t port, int reconnectRetryTimes,
+                                    int8_t userData) noexcept
 {
     SM_ASSERT_RETURN(clientDelegate_ != nullptr, SM_ERROR);
-    SM_LOG_TRACE("Target: " << ip << ":" << port);
+    clientDelegate_->SetUserData(userData);
+    SM_LOG_TRACE("Target: " << ip << ":" << port << ", userData: " << static_cast<int>(userData));
 
     auto parser =
         SocketAddressParserMgr::getInstance().CreateParser(NetworkEndpointUtil::BuildEndpoint("tcp", ip, port));
@@ -660,7 +662,7 @@ Result HaConfigStore::BecomeFollower(const std::string &leaderIpPort) noexcept
     // is not blocked by a long retry loop: fail fast, return to the election loop, and let
     // the etcd lease expiry drive the next election attempt.
     constexpr int kFollowerConnectRetryTimes = 3;
-    auto connectRet = ConnectClient(ip, port, kFollowerConnectRetryTimes);
+    auto connectRet = ConnectClient(ip, port, kFollowerConnectRetryTimes, 0);
     if (connectRet != SM_OK) {
         SM_LOG_ERROR("Connect to leader failed, ret: " << connectRet << ", leader: " << leaderIpPort
                                                        << ", demoting local server to avoid dual master");
