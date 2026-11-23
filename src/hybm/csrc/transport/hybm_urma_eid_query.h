@@ -22,11 +22,12 @@ namespace ock {
 namespace mf {
 
 /**
- * Query the Host URMA EID associated with an A5 physical NPU.
+ * Query the Host or Device URMA EID associated with an A5 physical NPU.
  *
  * The output is updated only after all discovery and selection steps succeed.
  */
 Result QueryHostUrmaEid(uint32_t phyDeviceId, std::string &hostEid);
+Result QueryDeviceUrmaEid(uint32_t phyDeviceId, std::string &deviceEid);
 
 } // namespace mf
 } // namespace ock

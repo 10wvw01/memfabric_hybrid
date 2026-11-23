@@ -17,7 +17,6 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -34,6 +33,7 @@
 #include <unistd.h>
 
 #include "hybm_logger.h"
+#include "vendor/ascend/dl_hal_api_def.h"
 
 namespace ock {
 namespace mf {
@@ -46,6 +46,8 @@ constexpr const char *DSMI_LIBRARY_NAME = "libdrvdsmi_host.so";
 constexpr const char *UBCORE_SYSFS_ROOT = "/sys/class/ubcore";
 constexpr const char *UBURMA_SYSFS_ROOT = "/sys/class/uburma";
 constexpr size_t MAX_UDMA_NAME = 32U;
+constexpr size_t MAX_EIDS_PER_DEVICE = 32U;
+constexpr size_t MAX_URMA_DEVICES = 128U;
 constexpr uint32_t MAX_HOST_EIDS = 1024U;
 constexpr size_t EID_HEX_LENGTH = 32U;
 constexpr size_t EID_BYTE_LENGTH = 16U;
@@ -55,17 +57,29 @@ constexpr size_t IPV4_MAPPED_PREFIX_OFFSET = 10U;
 constexpr size_t IPV4_MAPPED_PREFIX_LENGTH = 2U;
 constexpr size_t IPV4_MAPPED_ADDRESS_OFFSET = IPV4_MAPPED_PREFIX_OFFSET + IPV4_MAPPED_PREFIX_LENGTH;
 constexpr unsigned char IPV4_MAPPED_PREFIX_VALUE = 0xFFU;
+constexpr uint32_t SUPER_POD_NPU_GROUP_SIZE = 8U;
+constexpr uint32_t SUPER_POD_FIRST_MESH_DIE_LAST_NPU = 3U;
+constexpr uint32_t SUPER_POD_MAINBOARD_1 = 0x3U;
+constexpr uint32_t SUPER_POD_MAINBOARD_2 = 0x5U;
+constexpr uint32_t SUPER_POD_MAINBOARD_3 = 0x7U;
+constexpr uint32_t SERVER_MAINBOARD_MIN_1 = 0x21U;
+constexpr uint32_t SERVER_MAINBOARD_MAX_1 = 0x2BU;
+constexpr uint32_t SERVER_MAINBOARD_MIN_2 = 0x40U;
+constexpr uint32_t SERVER_MAINBOARD_MAX_2 = 0x46U;
 
 struct EidByteInfo {
+    uint8_t dieId = 0;
     bool isPg = false;
     uint8_t port = 0;
 };
 
-struct UrmaEidQueryResult {
-    uint32_t logicalDeviceId = 0;
-    std::string udma;
-    std::string hostEid;
+struct UrmaDevice {
+    std::vector<std::string> eids;
 };
+
+static_assert(sizeof(unsigned long) == 8U, "DCMI ABI requires a 64-bit Linux host");
+static_assert(sizeof(dcmi_urma_eid) == 16U, "unexpected DCMI EID ABI size");
+static_assert(sizeof(dcmi_urma_eid_info) == 24U, "unexpected DCMI EID info ABI size");
 
 bool Fail(uint32_t phyDeviceId, int32_t logicalDeviceId, Result &error, const char *stage, Result code,
           int32_t nativeCode, const std::string &detail)
@@ -169,6 +183,7 @@ bool ParseEidByte(const std::string &eid, EidByteInfo &info)
         return false;
     }
     const uint8_t byte6 = static_cast<uint8_t>((HexValue(normalized[10]) << 4U) | HexValue(normalized[11]));
+    info.dieId = static_cast<uint8_t>(byte6 >> 6U);
     info.port = static_cast<uint8_t>(byte6 & 0x3FU);
     info.isPg = info.port == 0x3FU;
     return true;
@@ -184,6 +199,9 @@ class DcmiApi {
 public:
     using InitFn = int32_t (*)();
     using GetLogicalFn = int32_t (*)(uint32_t, uint32_t *);
+    using GetCountFn = int32_t (*)(int32_t, uint32_t *);
+    using GetEidListFn = int32_t (*)(int32_t, int32_t, dcmi_urma_eid_info *, int32_t *);
+    using GetMainboardFn = int32_t (*)(int32_t, uint32_t *);
 
     ~DcmiApi()
     {
@@ -209,6 +227,9 @@ public:
             return Fail(phyDeviceId, -1, error, "dcmi_symbol", BM_DL_FUNCTION_FAILED, 0,
                         "required DCMI symbol is missing from " + path);
         }
+        getMainboard_ = LoadSymbol<GetMainboardFn>("dcmiv2_get_mainboard_id");
+        getCount_ = LoadSymbol<GetCountFn>("dcmiv2_get_urma_device_cnt");
+        getEidList_ = LoadSymbol<GetEidListFn>("dcmiv2_get_eid_list_by_urma_dev_index");
         Info(phyDeviceId, -1, "dcmi_load", "loaded " + path);
         return true;
     }
@@ -239,6 +260,61 @@ public:
         return true;
     }
 
+    bool GetMainboard(uint32_t phyDeviceId, int32_t logicalDeviceId, uint32_t &mainboardId, Result &error) const
+    {
+        if (getMainboard_ == nullptr) {
+            return Fail(phyDeviceId, logicalDeviceId, error, "dcmi_symbol", BM_DL_FUNCTION_FAILED, 0,
+                        "dcmiv2_get_mainboard_id is missing from " + std::string(DCMI_LIBRARY_NAME));
+        }
+        const auto ret = getMainboard_(logicalDeviceId, &mainboardId);
+        if (ret != 0) {
+            return Fail(phyDeviceId, logicalDeviceId, error, "topology", BM_ERROR, ret, "DCMI mainboard query failed");
+        }
+        return true;
+    }
+
+    bool GetDevices(uint32_t phyDeviceId, int32_t logicalDeviceId, std::vector<UrmaDevice> &devices,
+                    Result &error) const
+    {
+        if (getCount_ == nullptr || getEidList_ == nullptr) {
+            return Fail(phyDeviceId, logicalDeviceId, error, "dcmi_symbol", BM_DL_FUNCTION_FAILED, 0,
+                        "dcmiv2_get_urma_device_cnt or dcmiv2_get_eid_list_by_urma_dev_index is missing from " +
+                            std::string(DCMI_LIBRARY_NAME));
+        }
+        uint32_t deviceCount = 0;
+        auto ret = getCount_(logicalDeviceId, &deviceCount);
+        if (ret != 0 || deviceCount == 0U || deviceCount > MAX_URMA_DEVICES) {
+            return Fail(phyDeviceId, logicalDeviceId, error, "dcmi_eid_list", BM_ERROR, ret,
+                        "invalid URMA device count=" + std::to_string(deviceCount));
+        }
+        devices.clear();
+        for (uint32_t deviceIndex = 0; deviceIndex < deviceCount; ++deviceIndex) {
+            dcmi_urma_eid_info buffer[MAX_EIDS_PER_DEVICE] = {};
+            int32_t eidCount = static_cast<int32_t>(MAX_EIDS_PER_DEVICE);
+            ret = getEidList_(logicalDeviceId, static_cast<int32_t>(deviceIndex), buffer, &eidCount);
+            if (ret != 0 || eidCount < 0 || eidCount > static_cast<int32_t>(MAX_EIDS_PER_DEVICE)) {
+                return Fail(phyDeviceId, logicalDeviceId, error, "dcmi_eid_list", BM_ERROR, ret,
+                            "invalid EID list for URMA device index=" + std::to_string(deviceIndex) +
+                                " eid_count=" + std::to_string(eidCount));
+            }
+            UrmaDevice device;
+            for (int32_t index = 0; index < eidCount; ++index) {
+                std::string eid;
+                if (NormalizeEid(FormatBytes(buffer[index].eid.raw, sizeof(buffer[index].eid.raw)), eid)) {
+                    device.eids.push_back(std::move(eid));
+                }
+            }
+            if (!device.eids.empty()) {
+                devices.push_back(std::move(device));
+            }
+        }
+        if (devices.empty()) {
+            return Fail(phyDeviceId, logicalDeviceId, error, "dcmi_eid_list", BM_ERROR, 0,
+                        "DCMI returned no non-zero URMA EIDs");
+        }
+        return true;
+    }
+
 private:
     template<typename Function>
     Function LoadSymbol(const char *name) const
@@ -249,6 +325,9 @@ private:
     void *handle_ = nullptr;
     InitFn init_ = nullptr;
     GetLogicalFn getLogical_ = nullptr;
+    GetMainboardFn getMainboard_ = nullptr;
+    GetCountFn getCount_ = nullptr;
+    GetEidListFn getEidList_ = nullptr;
 };
 
 class DsmiApi {
@@ -497,26 +576,40 @@ bool FindHostEid(uint32_t phyDeviceId, int32_t logicalDeviceId, const std::vecto
     return true;
 }
 
-bool Discover(uint32_t phyDeviceId, UrmaEidQueryResult &result, Result &error)
+bool FindDeviceEid(uint32_t phyDeviceId, int32_t logicalDeviceId, uint32_t mainboardId,
+                   const std::vector<UrmaDevice> &devices, std::string &deviceEid, Result &error)
 {
-    DcmiApi dcmi;
-    if (!dcmi.Load(phyDeviceId, error) || !dcmi.Initialize(phyDeviceId, error)) {
-        return false;
+    const bool isSuperPod = mainboardId == SUPER_POD_MAINBOARD_1 || mainboardId == SUPER_POD_MAINBOARD_2 ||
+                            mainboardId == SUPER_POD_MAINBOARD_3;
+    const bool isServer =
+        (mainboardId >= SERVER_MAINBOARD_MIN_1 && mainboardId <= SERVER_MAINBOARD_MAX_1 && mainboardId % 2U == 1U) ||
+        (mainboardId >= SERVER_MAINBOARD_MIN_2 && mainboardId <= SERVER_MAINBOARD_MAX_2 && mainboardId % 2U == 0U);
+    if (!isSuperPod && !isServer) {
+        return Fail(phyDeviceId, logicalDeviceId, error, "topology", BM_ERROR, 0,
+                    "unsupported mainboard id=" + std::to_string(mainboardId));
     }
-    if (!dcmi.MapPhysicalToLogical(phyDeviceId, result.logicalDeviceId, error)) {
-        return false;
+    const uint8_t nonMeshDie =
+        isSuperPod && phyDeviceId % SUPER_POD_NPU_GROUP_SIZE <= SUPER_POD_FIRST_MESH_DIE_LAST_NPU ? 1U : 0U;
+    const size_t expectedEidCount = isSuperPod ? 3U : 1U;
+    std::vector<std::string> candidates;
+    for (const auto &device : devices) {
+        if (device.eids.size() != expectedEidCount) {
+            continue;
+        }
+        for (const auto &eid : device.eids) {
+            EidByteInfo info;
+            if (ParseEidByte(eid, info) && info.isPg == isSuperPod && info.dieId == nonMeshDie) {
+                candidates.push_back(eid);
+            }
+        }
     }
-    DsmiApi dsmi;
-    if (!dsmi.Load(phyDeviceId, static_cast<int32_t>(result.logicalDeviceId), error) ||
-        !dsmi.GetUdmaName(phyDeviceId, result.logicalDeviceId, result.udma, error)) {
-        return false;
+    if (candidates.size() != 1U) {
+        return Fail(phyDeviceId, logicalDeviceId, error, "device_eid_select", BM_ERROR, 0,
+                    "expected one Device EID for mainboard id=" + std::to_string(mainboardId) + ", non_mesh_die=" +
+                        std::to_string(nonMeshDie) + ", candidate_count=" + std::to_string(candidates.size()));
     }
-    std::vector<std::string> hostEids;
-    if (!ReadHostEids(phyDeviceId, static_cast<int32_t>(result.logicalDeviceId), result.udma, hostEids, error)) {
-        return false;
-    }
-    return FindHostEid(phyDeviceId, static_cast<int32_t>(result.logicalDeviceId), hostEids, result.udma, result.hostEid,
-                       error);
+    deviceEid = candidates.front();
+    return true;
 }
 
 std::mutex &QueryMutex()
@@ -525,23 +618,50 @@ std::mutex &QueryMutex()
     return mutex;
 }
 
-Result QueryHostUrmaEidImpl(uint32_t phyDeviceId, std::string &hostEid)
-{
-    std::lock_guard<std::mutex> lock(QueryMutex());
-    UrmaEidQueryResult localResult;
-    Result error = 0;
-    if (!Discover(phyDeviceId, localResult, error)) {
-        return error;
-    }
-    hostEid = std::move(localResult.hostEid);
-    return BM_OK;
-}
-
 } // namespace
 
 Result QueryHostUrmaEid(uint32_t phyDeviceId, std::string &hostEid)
 {
-    return QueryHostUrmaEidImpl(phyDeviceId, hostEid);
+    std::lock_guard<std::mutex> lock(QueryMutex());
+    DcmiApi dcmi;
+    Result error = BM_OK;
+    uint32_t logicalDeviceId = 0;
+    if (!dcmi.Load(phyDeviceId, error) || !dcmi.Initialize(phyDeviceId, error) ||
+        !dcmi.MapPhysicalToLogical(phyDeviceId, logicalDeviceId, error)) {
+        return error;
+    }
+    DsmiApi dsmi;
+    std::string udma;
+    if (!dsmi.Load(phyDeviceId, static_cast<int32_t>(logicalDeviceId), error) ||
+        !dsmi.GetUdmaName(phyDeviceId, logicalDeviceId, udma, error)) {
+        return error;
+    }
+    std::vector<std::string> hostEids;
+    if (!ReadHostEids(phyDeviceId, static_cast<int32_t>(logicalDeviceId), udma, hostEids, error) ||
+        !FindHostEid(phyDeviceId, static_cast<int32_t>(logicalDeviceId), hostEids, udma, hostEid, error)) {
+        return error;
+    }
+    return BM_OK;
+}
+
+Result QueryDeviceUrmaEid(uint32_t phyDeviceId, std::string &deviceEid)
+{
+    std::lock_guard<std::mutex> lock(QueryMutex());
+    DcmiApi dcmi;
+    Result error = BM_OK;
+    uint32_t logicalDeviceId = 0;
+    if (!dcmi.Load(phyDeviceId, error) || !dcmi.Initialize(phyDeviceId, error) ||
+        !dcmi.MapPhysicalToLogical(phyDeviceId, logicalDeviceId, error)) {
+        return error;
+    }
+    uint32_t mainboardId = 0;
+    std::vector<UrmaDevice> devices;
+    if (!dcmi.GetMainboard(phyDeviceId, static_cast<int32_t>(logicalDeviceId), mainboardId, error) ||
+        !dcmi.GetDevices(phyDeviceId, static_cast<int32_t>(logicalDeviceId), devices, error) ||
+        !FindDeviceEid(phyDeviceId, static_cast<int32_t>(logicalDeviceId), mainboardId, devices, deviceEid, error)) {
+        return error;
+    }
+    return BM_OK;
 }
 
 } // namespace mf

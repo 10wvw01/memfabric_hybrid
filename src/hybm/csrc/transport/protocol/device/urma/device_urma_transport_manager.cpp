@@ -40,8 +40,10 @@
 #include "hybm_logger.h"
 #include "hybm_ptracer.h"
 #include "hybm_stream_manager.h"
+#include "hybm_urma_eid_query.h"
 #include "mf_env_define.h"
 #include "mf_env_util.h"
+#include "urma_topo_common.h"
 #include "urma_topo_helper.h"
 #include "hybm_va_manager.h"
 #include "device_kernel_helper.h"
@@ -583,10 +585,17 @@ Result DeviceUrmaTransportManager::BuildLocalEndpointDescLocked(UrmaProtocol pro
 
     if (protocol == UrmaProtocol::UBC_CTP || protocol == UrmaProtocol::UB_RTP) {
         std::array<uint8_t, COMM_ADDR_EID_LEN> eidData{};
-        const auto ret = topoManager_.GetPeer2NetEid(ToHcommProtocol(protocol), eidData);
+        Result ret;
+        if (options_.scene == HYBM_SCENE_OFFLOAD) {
+            std::string deviceEid;
+            ret = QueryDeviceUrmaEid(phyDeviceId_, deviceEid);
+            HexStrToEid(deviceEid, eidData);
+        } else {
+            ret = topoManager_.GetPeer2NetEid(ToHcommProtocol(protocol), eidData);
+        }
         if (ret != BM_OK) {
-            BM_LOG_ERROR("device_urma get peer2net EID failed, protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
-                                                                          << " rankId=" << rankId_ << " ret=" << ret);
+            BM_LOG_ERROR("device_urma get local EID failed, protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
+                                                                       << " rankId=" << rankId_ << " ret=" << ret);
             return ret;
         }
         localDesc.type = COMM_ADDR_TYPE_EID;
