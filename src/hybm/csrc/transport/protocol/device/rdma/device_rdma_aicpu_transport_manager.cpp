@@ -330,15 +330,19 @@ Result RdmaAicpuTransportManager::DeviceCopy(const hybm_device_copy_params &para
         if (ret != BM_OK) {
             return ret;
         }
-        graphStream_ = stream;
-        ret = LaunchAicpuKernel(aicpuRdmaPostSend_.rdmaPostSend, stream, &args, sizeof(args));
-        if (ret == BM_OK) {
-            ret = graphNotify_->WaitAsync(stream);
-        }
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("sparse copy launch/wait failed, rank=" << rank << " ret=" << ret);
-            return ret;
-        }
+        args.peers[args.peerCount++] = {args.param, rank};
+    }
+    args.completionAddress = notifyInfo_.srcAddr + aicpu::HYBM_RDMA_SPARSE_COMPLETION_STRIDE;
+    args.completionLkey = notifyInfo_.srcLkey;
+    graphStream_ = stream;
+    ret = LaunchAicpuKernel(aicpuRdmaPostSend_.rdmaPostSend, stream, &args, sizeof(args));
+    if (ret == BM_OK) {
+        ret = graphNotify_->WaitAsync(stream);
+    }
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("sparse copy launch/wait failed, rank=" << rankId_ << " peers=" << args.peerCount
+                                                             << " ret=" << ret);
+        return ret;
     }
     return BM_OK;
 }

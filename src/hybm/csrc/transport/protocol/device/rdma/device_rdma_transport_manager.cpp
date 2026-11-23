@@ -1038,6 +1038,7 @@ int32_t RdmaTransportManager::InitStreamNotifyBuf()
     notifyInfo_.notifyLkey = info.lkey;
     notifyInfo_.srcAddr = reinterpret_cast<uint64_t>(ptr);
     notifyInfo_.srcRkey = info2.rkey;
+    notifyInfo_.srcLkey = info2.lkey;
 
     notifyRemoteInfo_.resize(rankCount_);
     for (uint32_t i = 0; i < rankCount_; i++) {

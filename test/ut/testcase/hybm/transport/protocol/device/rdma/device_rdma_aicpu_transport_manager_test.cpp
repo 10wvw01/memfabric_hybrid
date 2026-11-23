@@ -941,18 +941,21 @@ TEST_F(RdmaAicpuMockTest, BuildSparseCopyParamPreservesNotifyAndQueueCapacity)
     EXPECT_EQ(args.capacity, aicpu::HYBM_RDMA_SPARSE_CAPACITY);
 }
 
-TEST_F(RdmaAicpuMockTest, DeviceCopyLaunchesOneTaskPerPeer)
+TEST_F(RdmaAicpuMockTest, DeviceCopyLaunchesOneTaskForMultiplePeers)
 {
     AclFnGuard aclGuard;
     constexpr uint32_t peerRank = 1U;
     RdmaAicpuTransportManager mgr;
     mgr.rankId_ = 0U;
-    mgr.rankCount_ = 2U;
+    mgr.rankCount_ = 3U;
     mgr.rankMutex_ = std::vector<std::mutex>(mgr.rankCount_);
     mgr.ranksMRs_.resize(mgr.rankCount_);
+    mgr.notifyInfo_.srcAddr = TEST_LOCAL_ADDR;
+    mgr.notifyInfo_.srcLkey = TEST_LOCAL_LKEY;
     mgr.registerMRS_[TEST_LOCAL_ADDR] = {TEST_LOCAL_ADDR, TEST_BATCH_BYTES, nullptr, TEST_LOCAL_LKEY, 0U};
-    for (auto address : {TEST_REMOTE_ADDR, TEST_REMOTE_ADDR + TEST_BATCH_BYTES}) {
-        mgr.ranksMRs_[peerRank][address] = {address, TEST_BATCH_BYTES, nullptr, 0U, TEST_REMOTE_RKEY};
+    for (uint32_t rank = peerRank; rank < mgr.rankCount_; ++rank) {
+        auto address = TEST_REMOTE_ADDR + rank * TEST_BATCH_BYTES;
+        mgr.ranksMRs_[rank][address] = {address, TEST_BATCH_BYTES, nullptr, 0U, TEST_REMOTE_RKEY};
     }
     SetAicpuNotifyReady();
     mgr.graphNotify_ = RdmaAicpuTransportManager::aicpuNotify_;
@@ -960,9 +963,20 @@ TEST_F(RdmaAicpuMockTest, DeviceCopyLaunchesOneTaskPerPeer)
     params.stream = &params;
     MOCKER_CPP(&RdmaAicpuTransportManager::BuildSparseCopyParam,
                int (*)(RdmaAicpuTransportManager *, uint32_t, void *, aicpu::RdmaSparseCopyArgs &))
-        .expects(once())
+        .expects(exactly(2))
         .will(returnValue(BM_OK));
-    MOCKER(&LaunchAicpuKernel).expects(once()).will(returnValue(BM_OK));
+    MOCKER(&LaunchAicpuKernel)
+        .expects(once())
+        .will(invoke(+[](aclrtFuncHandle, void *, const void *parameters, size_t bytes) -> int32_t {
+            EXPECT_EQ(bytes, sizeof(aicpu::RdmaSparseCopyArgs));
+            const auto &args = *static_cast<const aicpu::RdmaSparseCopyArgs *>(parameters);
+            EXPECT_EQ(args.peerCount, 2U);
+            EXPECT_EQ(args.peers[0].rank, 1U);
+            EXPECT_EQ(args.peers[1].rank, 2U);
+            EXPECT_EQ(args.completionAddress, TEST_LOCAL_ADDR + aicpu::HYBM_RDMA_SPARSE_COMPLETION_STRIDE);
+            EXPECT_EQ(args.completionLkey, TEST_LOCAL_LKEY);
+            return BM_OK;
+        }));
     MOCKER_CPP(&HybmAclNotify::WaitAsync, int32_t(*)(HybmAclNotify *, void *)).expects(once()).will(returnValue(BM_OK));
     EXPECT_EQ(mgr.DeviceCopy(params), BM_OK);
     EXPECT_EQ(mgr.graphStream_, params.stream);

@@ -16,6 +16,7 @@
 #include "hybm_rdma_aicpu.h"
 
 #include <cstdint>
+#include <chrono>
 #include <initializer_list>
 #include <dlfcn.h>
 
@@ -43,6 +44,7 @@ using ock::mf::aicpu::RdmaAicpuOut;
 using ock::mf::aicpu::RdmaAicpuParam;
 using ock::mf::aicpu::RdmaSegment;
 using ock::mf::aicpu::RdmaSparseCopyArgs;
+using ock::mf::aicpu::RdmaMemoryRegionCache;
 using ock::mf::aicpu::HYBM_RDMA_SPARSE_FLAG;
 using ock::mf::aicpu::HYBM_RDMA_SPARSE_CAPACITY;
 
@@ -301,11 +303,11 @@ int32_t QuerySqBase(uint32_t localDevId, const RdmaAicpuParam &param, uint64_t &
 }
 
 struct WqeSeg {
-    uint64_t localAddr = 0U;
-    uint64_t remoteAddr = 0U;
-    uint64_t len = 0U;
-    uint32_t localLkey = 0U;
-    uint32_t remoteRkey = 0U;
+    uint64_t localAddr;
+    uint64_t remoteAddr;
+    uint64_t len;
+    uint32_t localLkey;
+    uint32_t remoteRkey;
 };
 
 struct WqeCtx {
@@ -320,11 +322,11 @@ struct WqeBuf {
 
 // 本批 WQE 的提交进度 + 中途敲铃要用的 host 侧参数（SQ 三要素由 PushDoorbell 现查）。
 struct RingCtx {
-    const RdmaAicpuParam *param = nullptr;
-    uint64_t lastDbInfo = 0U;      // 最后一个已提交 WQE 的 doorbell 值
-    uint64_t postedBytes = 0U;     // 自上次敲铃以来已提交的数据字节数
-    uint32_t postedSinceRing = 0U; // 自上次敲铃以来已提交的 WQE 数
-    uint32_t posted = 0U;          // 已提交的 WQE 数（数据段 + notify 尾段）
+    const RdmaAicpuParam *param;
+    uint64_t lastDbInfo;      // 最后一个已提交 WQE 的 doorbell 值
+    uint64_t postedBytes;     // 自上次敲铃以来已提交的数据字节数
+    uint32_t postedSinceRing; // 自上次敲铃以来已提交的 WQE 数
+    uint32_t posted;          // 已提交的 WQE 数（数据段 + notify 尾段）
 };
 
 int32_t PostRdmaWqe(const WqeCtx &ctx, const WqeSeg &seg, uint64_t wrId, uint32_t sendFlags, WqeBuf &buf,
@@ -344,7 +346,6 @@ int32_t PostRdmaWqe(const WqeCtx &ctx, const WqeSeg &seg, uint64_t wrId, uint32_
 
     struct ibv_send_wr *badWr = nullptr;
     int32_t ret = g_ibvExpPostSend(reinterpret_cast<struct ibv_qp *>(ctx.qpHandle), &buf.wr, &badWr, &expRsp);
-    __asm__ __volatile__("dsb sy" ::: "memory");
     if (ret == ROCE_ENOMEM) {
         return ROCE_ENOMEM; // SQ 满，交由调用方退避后重试
     }
@@ -484,6 +485,8 @@ int32_t PushDoorbell(const RdmaAicpuParam &param, uint64_t dbInfo, DoorbellInfo 
         HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid doorbell addr, wrId=%lu", param.wrId);
         return BM_INVALID_PARAM;
     }
+    // Publish queued RDMA WQEs before publishing their doorbell SQE.
+    __asm__ __volatile__("dsb sy" ::: "memory");
     int32_t ret = ResolveSq(param, di);
     if (ret != BM_OK) {
         return ret;
@@ -682,22 +685,18 @@ int32_t PostBatchTask(const RdmaAicpuParam &param)
     return FinishBatchTask(param, ctx, ring);
 }
 
-const ock::mf::aicpu::RdmaMemoryRegion *FindMemoryRegion(const RdmaSparseCopyArgs &args, uint64_t address,
-                                                         uint32_t size)
-{
-    for (uint32_t i = 0; i < args.mrCount; ++i) {
-        const auto &mr = args.regions[i];
-        if (address >= mr.address && address - mr.address < mr.size && size <= mr.size - (address - mr.address)) {
-            return &mr;
-        }
-    }
-    return nullptr;
-}
+struct SparseCopySegment {
+    WqeSeg wqe;
+    uint32_t peer;
+};
 
-int32_t BuildSparseCopyBatch(const RdmaSparseCopyArgs &args, uint32_t opcode, uint32_t start, uint32_t end,
-                             RdmaSegment *segments, uint32_t &segmentCount, bool &hasWrites)
+int32_t BuildSparseCopyBatch(const RdmaSparseCopyArgs &args, const uint8_t *regionPeers, uint32_t opcode,
+                             uint32_t start, uint32_t end, SparseCopySegment *segments, uint32_t &segmentCount,
+                             bool &hasWrites)
 {
     segmentCount = 0U;
+    RdmaMemoryRegionCache sourceCache;
+    RdmaMemoryRegionCache destCache;
     for (uint32_t i = start; i < end; ++i) {
         const auto size = static_cast<const volatile uint32_t *>(args.sizes)[i];
         if (size == 0) {
@@ -705,8 +704,8 @@ int32_t BuildSparseCopyBatch(const RdmaSparseCopyArgs &args, uint32_t opcode, ui
         }
         const auto src = static_cast<const volatile uint64_t *>(args.sources)[i];
         const auto dst = static_cast<const volatile uint64_t *>(args.destinations)[i];
-        const auto *source = FindMemoryRegion(args, src, size);
-        const auto *dest = FindMemoryRegion(args, dst, size);
+        const auto *source = sourceCache.Find(args, src, size);
+        const auto *dest = destCache.Find(args, dst, size);
         if (source == nullptr || dest == nullptr || (source->rank == args.selfRank) == (dest->rank == args.selfRank)) {
             HYBM_LOGE(BM_INVALID_PARAM,
                       "[hybm] sparse copy needs one local and one remote registered range, "
@@ -717,67 +716,167 @@ int32_t BuildSparseCopyBatch(const RdmaSparseCopyArgs &args, uint32_t opcode, ui
         const bool write = source->rank == args.selfRank;
         const auto *local = write ? source : dest;
         const auto *remote = write ? dest : source;
-        if (remote->rank != args.peerRank) {
-            continue;
-        }
         hasWrites = hasWrites || write;
         if (write != (opcode == ock::mf::aicpu::HYBM_RDMA_OP_WRITE)) {
             continue;
         }
         const auto localAddress = local->deviceAddress + (write ? src : dst) - local->address;
         const auto remoteAddress = remote->deviceAddress + (write ? dst : src) - remote->address;
-        segments[segmentCount++] = {localAddress, remoteAddress, size, local->key, remote->key};
+        const auto peer = regionPeers[remote - args.regions];
+        if (peer == args.peerCount) {
+            HYBM_LOGE(BM_NOT_CONNECTED, "[hybm] sparse copy peer missing, index=%u rank=%u peers=%u", i, remote->rank,
+                      args.peerCount);
+            return BM_NOT_CONNECTED;
+        }
+        segments[segmentCount++] = {{localAddress, remoteAddress, size, local->key, remote->key}, peer};
     }
     return BM_OK;
+}
+
+int32_t PostSparseCopyBatch(const RdmaSparseCopyArgs &args, const SparseCopySegment *segments, uint32_t count,
+                            uint32_t opcode, RingCtx *rings, uint64_t &active, uint64_t &written, uint64_t &wrId)
+{
+    WqeBuf buf{};
+    for (uint32_t i = 0U; i < count; ++i) {
+        const auto peer = segments[i].peer;
+        const auto bit = 1ULL << peer;
+        auto &ring = rings[peer];
+        if ((active & bit) == 0U) {
+            ring = {};
+            ring.param = &args.peers[peer].param;
+            active |= bit;
+        }
+        const bool completeBatch = (ring.posted + 1U) % MID_RING_WQE_COUNT == 0U ||
+                                   (args.capacity < MID_RING_WQE_COUNT && (ring.posted + 1U) % args.capacity == 0U);
+        uint32_t flags = completeBatch ? IBV_SEND_SIGNALED | IBV_SEND_FENCE : 0U;
+        if (opcode == ock::mf::aicpu::HYBM_RDMA_OP_WRITE && (written & bit) == 0U) {
+            if (ring.posted != 0U) {
+                flags |= IBV_SEND_FENCE;
+            }
+            written |= bit;
+        }
+        WrExpRsp rsp{};
+        auto ret =
+            PostWqeWithRetry(WqeCtx{ring.param->qpHandle, opcode}, segments[i].wqe, wrId++, flags, buf, rsp, ring);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    return BM_OK;
+}
+
+int32_t WaitSparseCopyPeer(uint32_t rank, uint64_t address, uint32_t count)
+{
+    auto *flag = reinterpret_cast<volatile uint32_t *>(address);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        HybmDeviceCopyCacheRange(const_cast<const uint32_t *>(flag), sizeof(*flag), true);
+        if (*flag == 1U) {
+            return BM_OK;
+        }
+    } while (std::chrono::steady_clock::now() < deadline);
+    HYBM_LOGE(BM_ERROR, "[hybm] sparse copy peer completion timed out, rank=%u count=%u address=%lx value=%u", rank,
+              count, address, *flag);
+    return BM_ERROR;
+}
+
+int32_t FinishSparseCopy(const RdmaSparseCopyArgs &args, RingCtx *rings, uint64_t active, uint64_t wrId, uint32_t count)
+{
+    const auto last = active == 0U ? args.peerCount - 1U : 63U - static_cast<uint32_t>(__builtin_clzll(active));
+    if (active == 0U) {
+        rings[last] = {};
+    }
+    RdmaAicpuOut out{};
+    for (uint32_t peer = 0U; peer < args.peerCount; ++peer) {
+        if ((active & (1ULL << peer)) == 0U || peer == last) {
+            continue;
+        }
+        auto param = args.peers[peer].param;
+        param.wrId = wrId++;
+        param.outAddr = reinterpret_cast<uint64_t>(&out);
+        param.notifyLocalAddr = args.completionAddress + peer * ock::mf::aicpu::HYBM_RDMA_SPARSE_COMPLETION_STRIDE;
+        param.notifyLocalLkey = args.completionLkey;
+        auto *flag = reinterpret_cast<uint32_t *>(param.notifyLocalAddr);
+        *flag = 0U;
+        HybmDeviceCopyCacheRange(flag, sizeof(*flag), false);
+        rings[peer].param = &param;
+        auto ret = FinishBatchTask(param, WqeCtx{param.qpHandle, HYBM_RDMA_OP_READ}, rings[peer]);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    if (rings[last].postedSinceRing != 0U && (active & (active - 1U)) != 0U) {
+        auto ret = RingDoorbellMidway(rings[last], wrId);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    for (uint32_t peer = 0U; peer < args.peerCount; ++peer) {
+        if ((active & (1ULL << peer)) == 0U || peer == last) {
+            continue;
+        }
+        auto ret = WaitSparseCopyPeer(
+            args.peers[peer].rank, args.completionAddress + peer * ock::mf::aicpu::HYBM_RDMA_SPARSE_COMPLETION_STRIDE,
+            count);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    auto param = args.peers[last].param;
+    param.wrId = wrId;
+    param.outAddr = reinterpret_cast<uint64_t>(&out);
+    rings[last].param = &param;
+    return FinishBatchTask(param, WqeCtx{param.qpHandle, HYBM_RDMA_OP_READ}, rings[last]);
 }
 
 int32_t PostSparseCopyTask(const RdmaSparseCopyArgs &args)
 {
     HybmDeviceCopyCacheRange(args.count, sizeof(*args.count), true);
     const auto count = *static_cast<const volatile uint32_t *>(args.count);
-    if (count > args.maxCount || args.capacity == 0 || args.capacity > HYBM_RDMA_SPARSE_CAPACITY ||
-        args.startIndex >= args.maxCount || args.mrCount > 64) {
-        HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid sparse count=%u max=%u start=%u capacity=%u MRs=%u", count,
-                  args.maxCount, args.startIndex, args.capacity, args.mrCount);
+    if (count > args.maxCount || args.capacity == 0U || args.capacity > HYBM_RDMA_SPARSE_CAPACITY ||
+        args.startIndex >= args.maxCount || args.mrCount > 64U || args.peerCount == 0U || args.peerCount > 64U ||
+        args.completionAddress == 0U) {
+        HYBM_LOGE(BM_INVALID_PARAM,
+                  "[hybm] invalid sparse count=%u max=%u start=%u capacity=%u MRs=%u peers=%u completion=%lx", count,
+                  args.maxCount, args.startIndex, args.capacity, args.mrCount, args.peerCount, args.completionAddress);
         return BM_INVALID_PARAM;
     }
-    RdmaSegment segments[HYBM_RDMA_SPARSE_CAPACITY];
-    RdmaAicpuOut out{};
-    auto param = args.param;
-    param.outAddr = reinterpret_cast<uint64_t>(&out);
-    param.descAddr = reinterpret_cast<uint64_t>(segments);
-    param.descCount = 0U;
-    static uint64_t nextWrId = 0;
-    param.wrId = __atomic_fetch_add(&nextWrId, static_cast<uint64_t>(count) + 1U, __ATOMIC_RELAXED);
-    RingCtx ring{};
-    ring.param = &param;
+    // Initialize descriptors and peer state only when they are used.
+    SparseCopySegment segments[HYBM_RDMA_SPARSE_CAPACITY];
+    RingCtx rings[64];
+    uint8_t regionPeers[64];
+    if (count > args.startIndex) {
+        for (uint32_t region = 0U; region < args.mrCount; ++region) {
+            uint32_t peer = 0U;
+            while (peer < args.peerCount && args.peers[peer].rank != args.regions[region].rank) {
+                ++peer;
+            }
+            regionPeers[region] = static_cast<uint8_t>(peer);
+        }
+    }
+    static uint64_t nextWrId = 0U;
+    auto wrId = __atomic_fetch_add(&nextWrId, static_cast<uint64_t>(count) + args.peerCount + 1U, __ATOMIC_RELAXED);
+    uint64_t active = 0U;
+    uint64_t written = 0U;
     bool hasWrites = false;
     for (auto opcode : {HYBM_RDMA_OP_READ, ock::mf::aicpu::HYBM_RDMA_OP_WRITE}) {
         if (opcode == ock::mf::aicpu::HYBM_RDMA_OP_WRITE && !hasWrites) {
             break;
         }
-        param.opcode = opcode;
-        const WqeCtx ctx{param.qpHandle, opcode};
-        bool fenceFirst = opcode == ock::mf::aicpu::HYBM_RDMA_OP_WRITE && ring.posted != 0U;
         for (uint32_t start = args.startIndex; start < count; start += args.capacity) {
             const auto end = count - start < args.capacity ? count : start + args.capacity;
-            auto ret = BuildSparseCopyBatch(args, opcode, start, end, segments, param.descCount, hasWrites);
+            uint32_t segmentCount = 0U;
+            auto ret = BuildSparseCopyBatch(args, regionPeers, opcode, start, end, segments, segmentCount, hasWrites);
             if (ret != BM_OK) {
-                return WriteFailureOut(param, ring, ret);
+                return ret;
             }
-            ret = PostDataWqes(param, ctx, param.descCount, ring, end == count, fenceFirst);
+            ret = PostSparseCopyBatch(args, segments, segmentCount, opcode, rings, active, written, wrId);
             if (ret != BM_OK) {
-                return WriteFailureOut(param, ring, ret);
+                return ret;
             }
-            if (param.descCount != 0U) {
-                fenceFirst = false;
-            }
-            param.wrId += param.descCount;
         }
     }
-    param.descCount = 0U;
-    // Only the final fenced notify releases the captured wait, including count == 0.
-    return FinishBatchTask(param, WqeCtx{param.qpHandle, HYBM_RDMA_OP_READ}, ring);
+    return FinishSparseCopy(args, rings, active, wrId, count);
 }
 
 int32_t ValidateAicpuParam(const RdmaAicpuParam *param)

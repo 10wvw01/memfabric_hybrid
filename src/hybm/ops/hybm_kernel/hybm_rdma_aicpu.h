@@ -31,10 +31,11 @@ namespace aicpu {
 
 constexpr uint32_t HYBM_RDMA_OP_WRITE = 0U;
 constexpr uint32_t HYBM_RDMA_OP_READ = 4U;
-constexpr uint32_t HYBM_RDMA_AICPU_ABI_VERSION = 15U;
+constexpr uint32_t HYBM_RDMA_AICPU_ABI_VERSION = 16U;
 
 constexpr uint32_t HYBM_RDMA_SPARSE_FLAG = 1U;
 constexpr uint32_t HYBM_RDMA_SPARSE_CAPACITY = 1024U;
+constexpr uint32_t HYBM_RDMA_SPARSE_COMPLETION_STRIDE = 64U;
 
 constexpr uint8_t HYBM_RT_STARS_SQE_TYPE_WRITE_VALUE = 8U;
 constexpr uint8_t HYBM_RT_STARS_SQE_INT_DIR_NO = 0U;
@@ -189,6 +190,11 @@ struct RdmaMemoryRegion {
     uint32_t key;
 };
 
+struct RdmaSparseCopyPeer {
+    RdmaAicpuParam param;
+    uint32_t rank;
+};
+
 struct RdmaSparseCopyArgs {
     RdmaAicpuParam param;
     const uint64_t *sources;
@@ -202,9 +208,71 @@ struct RdmaSparseCopyArgs {
     uint32_t selfRank;
     uint32_t peerRank;
     RdmaMemoryRegion regions[64];
+    RdmaSparseCopyPeer peers[64];
+    uint32_t peerCount;
+    uint32_t completionLkey;
+    uint64_t completionAddress;
 };
 
-static_assert(sizeof(RdmaSparseCopyArgs) == 2216, "RdmaSparseCopyArgs ABI mismatch");
+static_assert(sizeof(RdmaSparseCopyArgs) == 9912, "RdmaSparseCopyArgs ABI mismatch");
+
+// Keep each cache within one immutable MR snapshot.
+class RdmaMemoryRegionCache {
+public:
+    const RdmaMemoryRegion *Find(const RdmaSparseCopyArgs &args, uint64_t address, uint32_t size)
+    {
+        if (last_ != nullptr && address >= last_->address && address - last_->address < last_->size &&
+            size <= last_->size - (address - last_->address)) {
+            return last_;
+        }
+        if (previous_ != nullptr && address >= previous_->address && address - previous_->address < previous_->size &&
+            size <= previous_->size - (address - previous_->address)) {
+            const auto *found = previous_;
+            previous_ = last_;
+            last_ = found;
+            return found;
+        }
+        for (uint32_t i = 0; i < args.mrCount; ++i) {
+            const auto &mr = args.regions[i];
+            if (address < mr.address || address - mr.address >= mr.size || size > mr.size - (address - mr.address)) {
+                continue;
+            }
+            const auto bit = 1ULL << i;
+            if ((checked_ & bit) == 0U) {
+                checked_ |= bit;
+                if (IsReusable(args, i)) {
+                    reusable_ |= bit;
+                }
+            }
+            if ((reusable_ & bit) != 0U) {
+                previous_ = last_;
+                last_ = &mr;
+            }
+            return &mr;
+        }
+        return nullptr;
+    }
+
+private:
+    static bool IsReusable(const RdmaSparseCopyArgs &args, uint32_t index)
+    {
+        const auto &mr = args.regions[index];
+        for (uint32_t i = 0; i < index; ++i) {
+            const auto &earlier = args.regions[i];
+            const bool overlaps = mr.address >= earlier.address ? mr.address - earlier.address < earlier.size
+                                                                : earlier.address - mr.address < mr.size;
+            if (earlier.size != 0U && overlaps) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const RdmaMemoryRegion *last_{nullptr};
+    const RdmaMemoryRegion *previous_{nullptr};
+    uint64_t checked_{0U};
+    uint64_t reusable_{0U};
+};
 
 } // namespace aicpu
 } // namespace mf

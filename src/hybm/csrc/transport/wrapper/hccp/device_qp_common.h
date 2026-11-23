@@ -224,6 +224,7 @@ struct RdmaNotifyInfo {
     uint64_t notifyAddr;
     uint32_t len;
     uint32_t srcRkey;
+    uint32_t srcLkey;
     uint32_t notifyLkey;
 };
 
