@@ -39,6 +39,7 @@ constexpr uint32_t IO_COUNT = CHUNK_SIZE + 2U;
 constexpr ock::mf::ThreadHandle THREAD = 10U;
 constexpr ock::mf::ChannelHandle CHANNEL = 20U;
 std::vector<const ock::mf::HcommBatchTransferDesc *> submittedDescriptors;
+std::vector<ock::mf::HcommBatchTransferDesc> submittedTransfers;
 std::vector<uint32_t> submittedCounts;
 int32_t batchResult = BM_OK;
 size_t batchFailAt = SIZE_MAX;
@@ -62,6 +63,7 @@ protected:
     void SetUp() override
     {
         submittedDescriptors.clear();
+        submittedTransfers.clear();
         submittedCounts.clear();
         batchResult = BM_OK;
         batchFailAt = SIZE_MAX;
@@ -172,6 +174,7 @@ int32_t HcommBatchTransferOnThread(ock::mf::ThreadHandle thread, ock::mf::Channe
     operationOrder.push_back('D');
     batchModeOrder.push_back('D');
     submittedDescriptors.push_back(descs);
+    submittedTransfers.insert(submittedTransfers.end(), descs, descs + count);
     submittedCounts.push_back(count);
     if (submittedCounts.size() == batchFailAt) {
         return BM_ERROR;
@@ -428,8 +431,7 @@ protected:
         context.marker.transType = ock::mf::HCOMM_TRANSFER_TYPE_READ;
         context.marker.transferInfo.read = {sizeof(source), &destination, &source};
         context.maxRecords = HYBM_DEVICE_COPY_MAX_RECORDS;
-        context.recordCount = &recordCount;
-        args = {&context, sources.data(), destinations.data(), lengths.data(), &count, 0U};
+        args = {&context, sources.data(), destinations.data(), lengths.data(), &count};
         for (size_t i = 0; i < sources.size(); ++i) {
             sources[i] = context.poolBase + 0x100U * (i + 1U);
             destinations[i] = 0x800000U + 0x200U * (i + 1U);
@@ -444,7 +446,6 @@ protected:
     std::array<uint64_t, 5> destinations{};
     std::array<uint32_t, 5> lengths{};
     uint32_t count{2U};
-    uint32_t recordCount{0U};
 };
 
 TEST_F(HybmUrmaDeviceCopyTest, MixedOffloadAndRestoreTranslateOnlyHostAddresses)
@@ -453,7 +454,6 @@ TEST_F(HybmUrmaDeviceCopyTest, MixedOffloadAndRestoreTranslateOnlyHostAddresses)
 
     ASSERT_EQ(HybmUrmaDeviceCopy(&args), BM_OK);
 
-    EXPECT_EQ(recordCount, count);
     EXPECT_EQ(submittedCounts, (std::vector<uint32_t>{2U}));
     EXPECT_EQ(tile[0].transType, ock::mf::HCOMM_TRANSFER_TYPE_READ);
     EXPECT_EQ(tile[0].transferInfo.read.src, reinterpret_cast<void *>(context.importedBase + 0x100U));
@@ -469,39 +469,34 @@ TEST_F(HybmUrmaDeviceCopyTest, MixedOffloadAndRestoreTranslateOnlyHostAddresses)
     EXPECT_EQ(batchEndTags, batchStartTags);
 }
 
-TEST_F(HybmUrmaDeviceCopyTest, MultipleTilesSubmitEveryRecordOnceAndSignalEachTile)
+TEST_F(HybmUrmaDeviceCopyTest, MultipleTilesSubmitEveryRecordOnceAndSignalCompletion)
 {
     count = sources.size();
 
-    for (uint32_t start = 0; start < count; start += context.capacity) {
-        args.startIndex = start;
-        destination = 0U;
-        ASSERT_EQ(HybmUrmaDeviceCopy(&args), BM_OK);
-        ASSERT_EQ(recordCount, count);
-        const auto used = std::min(context.capacity, count - start);
-        ASSERT_EQ(submittedCounts.back(), used);
-        for (uint32_t i = 0; i < used; ++i) {
-            const auto input = start + i;
-            EXPECT_EQ(tile[i].transType, ock::mf::HCOMM_TRANSFER_TYPE_READ);
-            EXPECT_EQ(tile[i].transferInfo.read.src,
-                      reinterpret_cast<void *>(context.importedBase + sources[input] - context.poolBase));
-            EXPECT_EQ(tile[i].transferInfo.read.dst, reinterpret_cast<void *>(destinations[input]));
-            EXPECT_EQ(tile[i].transferInfo.read.len, lengths[input]);
-        }
-        EXPECT_EQ(destination, source);
+    ASSERT_EQ(HybmUrmaDeviceCopy(&args), BM_OK);
+
+    ASSERT_EQ(submittedTransfers.size(), count);
+    for (uint32_t i = 0; i < count; ++i) {
+        EXPECT_EQ(submittedTransfers[i].transType, ock::mf::HCOMM_TRANSFER_TYPE_READ);
+        EXPECT_EQ(submittedTransfers[i].transferInfo.read.src,
+                  reinterpret_cast<void *>(context.importedBase + sources[i] - context.poolBase));
+        EXPECT_EQ(submittedTransfers[i].transferInfo.read.dst, reinterpret_cast<void *>(destinations[i]));
+        EXPECT_EQ(submittedTransfers[i].transferInfo.read.len, lengths[i]);
     }
 
     EXPECT_EQ(submittedCounts, (std::vector<uint32_t>{2U, 2U, 1U}));
-    EXPECT_EQ(markerReadCount, 3U);
-    EXPECT_EQ(operationOrder, (std::vector<char>{'D', 'F', 'M', 'D', 'F', 'M', 'D', 'F', 'M'}));
+    EXPECT_EQ(markerReadCount, 1U);
+    EXPECT_EQ(destination, source);
+    EXPECT_EQ(operationOrder, (std::vector<char>{'D', 'D', 'D', 'F', 'M'}));
+    EXPECT_EQ(batchModeOrder, (std::vector<char>{'S', 'D', 'E', 'S', 'D', 'E', 'S', 'D', 'E'}));
     EXPECT_EQ(batchStartTags, (std::vector<std::string>{"", "", ""}));
     EXPECT_EQ(batchEndTags, batchStartTags);
 }
 
 TEST_F(HybmUrmaDeviceCopyTest, ReplayReadsUpdatedMetadataAtTheSameAddresses)
 {
+    count = static_cast<uint32_t>(sources.size());
     ASSERT_EQ(HybmUrmaDeviceCopy(&args), BM_OK);
-    ASSERT_EQ(recordCount, 2U);
 
     count = 1U;
     sources[0] = 0x900000U;
@@ -511,14 +506,13 @@ TEST_F(HybmUrmaDeviceCopyTest, ReplayReadsUpdatedMetadataAtTheSameAddresses)
 
     ASSERT_EQ(HybmUrmaDeviceCopy(&args), BM_OK);
 
-    EXPECT_EQ(recordCount, 1U);
-    EXPECT_EQ(submittedCounts, (std::vector<uint32_t>{2U, 1U}));
+    EXPECT_EQ(submittedCounts, (std::vector<uint32_t>{2U, 2U, 1U, 1U}));
     EXPECT_EQ(tile[0].transType, ock::mf::HCOMM_TRANSFER_TYPE_WRITE);
     EXPECT_EQ(tile[0].transferInfo.write.src, reinterpret_cast<void *>(sources[0]));
     EXPECT_EQ(tile[0].transferInfo.write.dst, reinterpret_cast<void *>(context.importedBase + 0x500U));
     EXPECT_EQ(tile[0].transferInfo.write.len, 128U);
     EXPECT_EQ(markerReadCount, 2U);
     EXPECT_EQ(destination, source);
-    EXPECT_EQ(batchStartTags, (std::vector<std::string>{"", ""}));
+    EXPECT_EQ(batchStartTags, (std::vector<std::string>{"", "", "", ""}));
     EXPECT_EQ(batchEndTags, batchStartTags);
 }

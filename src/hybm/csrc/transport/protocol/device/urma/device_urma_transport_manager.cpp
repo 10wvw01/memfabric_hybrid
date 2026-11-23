@@ -3480,8 +3480,7 @@ Result DeviceUrmaTransportManager::PrepareDeviceCopy(uint32_t rankId, uint64_t p
 
     constexpr size_t alignment = 64;
     constexpr size_t contextBytes = (sizeof(ctx) + alignment - 1) & ~(alignment - 1);
-    constexpr size_t countBytes = alignment;
-    const size_t bytes = contextBytes + countBytes + ctx.capacity * sizeof(HcommBatchTransferDesc);
+    const size_t bytes = contextBytes + ctx.capacity * sizeof(HcommBatchTransferDesc);
     ret = VendorApi::Api()->Malloc(&resources->deviceAllocation, bytes, 0);
     if (ret != BM_OK || resources->deviceAllocation == nullptr) {
         BM_LOG_ERROR("allocate URMA device copy storage failed, bytes: " << bytes << " ret: " << ret);
@@ -3489,8 +3488,7 @@ Result DeviceUrmaTransportManager::PrepareDeviceCopy(uint32_t rankId, uint64_t p
     }
     auto *storage = static_cast<uint8_t *>(resources->deviceAllocation);
     resources->deviceContext = reinterpret_cast<HybmUrmaDeviceCopyContext *>(storage);
-    ctx.recordCount = reinterpret_cast<uint32_t *>(storage + contextBytes);
-    ctx.descriptors = reinterpret_cast<HcommBatchTransferDesc *>(storage + contextBytes + countBytes);
+    ctx.descriptors = reinterpret_cast<HcommBatchTransferDesc *>(storage + contextBytes);
     ret = AcquireNotifyResource(resources->notify);
     if (ret != BM_OK) {
         BM_LOG_ERROR("allocate URMA device copy notify failed, rankId: " << rankId << " ret: " << ret);
@@ -3522,24 +3520,18 @@ Result DeviceUrmaTransportManager::DeviceCopy(const hybm_device_copy_params &par
         return BM_NOT_INITIALIZED;
     }
     auto &resources = *deviceCopy_;
-    const auto &ctx = resources.hostContext;
-    HybmUrmaDeviceCopyArgs args{resources.deviceContext, params.srcPtrs, params.dstPtrs,
-                                params.lenPtrs,          params.sizePtr, 0};
-    for (uint32_t start = 0; start < ctx.maxRecords; start += ctx.capacity) {
-        args.startIndex = start;
-        auto ret = LaunchAicpuKernel(deviceCopyFunc_, params.stream, &args, sizeof(args));
-        if (ret == BM_OK) {
-            ret = VendorApi::Api()->WaitAndResetNotify(resources.notify->notify, params.stream,
-                                                       HYBM_DEVICE_KERNEL_TIMEOUT_S);
-        }
-        if (ret != BM_OK) {
-            resources.submissionFailed = true;
-            BM_LOG_ERROR("URMA device copy launch/wait failed, rankId: " << params.rankId << " startIndex: " << start
-                                                                         << " ret: " << ret);
-            return ret;
-        }
+    HybmUrmaDeviceCopyArgs args{resources.deviceContext, params.srcPtrs, params.dstPtrs, params.lenPtrs,
+                                params.sizePtr};
+    auto ret = LaunchAicpuKernel(deviceCopyFunc_, params.stream, &args, sizeof(args));
+    if (ret == BM_OK) {
+        ret =
+            VendorApi::Api()->WaitAndResetNotify(resources.notify->notify, params.stream, HYBM_DEVICE_KERNEL_TIMEOUT_S);
     }
-    return BM_OK;
+    if (ret != BM_OK) {
+        resources.submissionFailed = true;
+        BM_LOG_ERROR("URMA device copy launch/wait failed, rankId: " << params.rankId << " ret: " << ret);
+    }
+    return ret;
 }
 
 void DeviceUrmaTransportManager::ReleaseDeviceCopyResources(UrmaDeviceCopyResources &resources)

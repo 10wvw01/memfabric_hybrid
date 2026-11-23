@@ -5487,8 +5487,9 @@ TEST(DeviceUrmaTransportManagerTest, PrepareDeviceCopyBindsImportedPoolAndReuses
     EXPECT_EQ(context.capacity, HCOMM_BATCH_TRANSFER_MAX_DESC_NUM);
     EXPECT_EQ(context.maxRecords, HYBM_DEVICE_COPY_MAX_RECORDS);
     EXPECT_NE(context.descriptors, nullptr);
-    EXPECT_NE(context.recordCount, nullptr);
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(context.descriptors) - reinterpret_cast<uintptr_t>(context.recordCount), 64U);
+    const auto contextBytes = (sizeof(context) + 63U) & ~size_t{63U};
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(context.descriptors) - reinterpret_cast<uintptr_t>(deviceContext),
+              contextBytes);
     EXPECT_EQ(context.marker.transType, HCOMM_TRANSFER_TYPE_READ);
     EXPECT_EQ(context.marker.transferInfo.read.src, reinterpret_cast<void *>(MOCK_REMOTE_ADDR));
     EXPECT_EQ(context.marker.transferInfo.read.dst, reinterpret_cast<void *>(MOCK_NOTIFY_ADDR));
@@ -5504,7 +5505,7 @@ TEST(DeviceUrmaTransportManagerTest, PrepareDeviceCopyBindsImportedPoolAndReuses
     EXPECT_EQ(manager.deviceCopyFunc_, nullptr);
 }
 
-TEST(DeviceUrmaTransportManagerTest, DeviceCopySubmitsStableTilesAndWaitsOnTheCallerStream)
+TEST(DeviceUrmaTransportManagerTest, DeviceCopyLaunchesOnceAndWaitsOnTheCallerStream)
 {
     DeviceTestFixture fixture;
     fixture.InstallDeviceCopyMocks();
@@ -5517,8 +5518,6 @@ TEST(DeviceUrmaTransportManagerTest, DeviceCopySubmitsStableTilesAndWaitsOnTheCa
     uint32_t count = 1U;
     hybm_device_copy_params params{sources, destinations, lengths, &count, 1U, MOCK_STREAM, {}};
     const auto *context = manager.deviceCopy_->deviceContext;
-    const auto capacity = context->capacity;
-    const auto tileCount = (HYBM_DEVICE_COPY_MAX_RECORDS + capacity - 1U) / capacity;
     g_kernelLaunchCallCount = 0U;
     g_waitAndResetCallCount = 0U;
     g_aclrtMallocCallCount = 0U;
@@ -5530,17 +5529,14 @@ TEST(DeviceUrmaTransportManagerTest, DeviceCopySubmitsStableTilesAndWaitsOnTheCa
 
     for (uint32_t replay = 0; replay < 2U; ++replay) {
         ASSERT_EQ(manager.DeviceCopy(params), BM_OK);
-        ASSERT_EQ(g_deviceCopyArgs.size(), (replay + 1U) * tileCount);
-        for (uint32_t tile = 0; tile < tileCount; ++tile) {
-            const auto &args = g_deviceCopyArgs[replay * tileCount + tile];
-            EXPECT_EQ(args.context, context);
-            EXPECT_EQ(args.srcPtrs, sources);
-            EXPECT_EQ(args.dstPtrs, destinations);
-            EXPECT_EQ(args.lengths, lengths);
-            EXPECT_EQ(args.count, &count);
-            EXPECT_EQ(args.startIndex, tile * capacity);
-        }
-        EXPECT_EQ(g_kernelLaunchCallCount, (replay + 1U) * tileCount);
+        ASSERT_EQ(g_deviceCopyArgs.size(), replay + 1U);
+        const auto &args = g_deviceCopyArgs[replay];
+        EXPECT_EQ(args.context, context);
+        EXPECT_EQ(args.srcPtrs, sources);
+        EXPECT_EQ(args.dstPtrs, destinations);
+        EXPECT_EQ(args.lengths, lengths);
+        EXPECT_EQ(args.count, &count);
+        EXPECT_EQ(g_kernelLaunchCallCount, replay + 1U);
         EXPECT_EQ(g_waitAndResetCallCount, g_kernelLaunchCallCount);
         EXPECT_EQ(g_aclrtMallocCallCount, 0U);
     }

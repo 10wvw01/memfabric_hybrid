@@ -38,7 +38,7 @@ struct HybmBatchTransferParam {
     // rank_start_idx_list[r] + j，其中 0 <= j < rank_list_num_list[r]
 };
 
-int32_t HybmSubmitBatchTransfer(HybmBatchTransferParam *param, const char *batchTag);
+int32_t HybmSubmitBatchTransfer(HybmBatchTransferParam *param, const char *batchTag, bool signalCompletion = true);
 
 extern "C" {
 int32_t HybmBatchTransfer(HybmBatchTransferParam *param);

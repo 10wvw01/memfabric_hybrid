@@ -18,21 +18,20 @@
 
 namespace {
 int32_t BuildUrmaDeviceCopyTile(const HybmUrmaDeviceCopyArgs &args, const HybmUrmaDeviceCopyContext &ctx,
-                                uint32_t count, uint32_t &used)
+                                uint32_t startIndex, uint32_t tileCount, uint32_t &used)
 {
     used = 0;
-    if (args.startIndex >= count) {
+    if (tileCount == 0) {
         return BM_OK;
     }
-    const uint32_t tileCount = std::min(ctx.capacity, count - args.startIndex);
-    HybmDeviceCopyCacheRange(args.srcPtrs + args.startIndex, tileCount * sizeof(*args.srcPtrs), true);
-    HybmDeviceCopyCacheRange(args.dstPtrs + args.startIndex, tileCount * sizeof(*args.dstPtrs), true);
-    HybmDeviceCopyCacheRange(args.lengths + args.startIndex, tileCount * sizeof(*args.lengths), true);
+    HybmDeviceCopyCacheRange(args.srcPtrs + startIndex, tileCount * sizeof(*args.srcPtrs), true);
+    HybmDeviceCopyCacheRange(args.dstPtrs + startIndex, tileCount * sizeof(*args.dstPtrs), true);
+    HybmDeviceCopyCacheRange(args.lengths + startIndex, tileCount * sizeof(*args.lengths), true);
 
     const auto poolBase = ctx.poolBase;
     const auto poolSize = ctx.poolSize;
     const auto importedBase = ctx.importedBase;
-    for (uint32_t i = args.startIndex; i < args.startIndex + tileCount; ++i) {
+    for (uint32_t i = startIndex; i < startIndex + tileCount; ++i) {
         const auto length = args.lengths[i];
         if (length == 0) {
             continue;
@@ -70,10 +69,10 @@ int32_t BuildUrmaDeviceCopyTile(const HybmUrmaDeviceCopyArgs &args, const HybmUr
 int32_t CheckUrmaDeviceCopyContext(const HybmUrmaDeviceCopyContext &ctx)
 {
     if (ctx.capacity == 0 || ctx.capacity > ock::mf::HCOMM_BATCH_TRANSFER_MAX_DESC_NUM || ctx.maxRecords == 0 ||
-        ctx.maxRecords > HYBM_DEVICE_COPY_MAX_RECORDS || ctx.recordCount == nullptr || ctx.thread == 0 ||
-        ctx.channel == 0 || ctx.descriptors == nullptr || ctx.poolSize == 0 ||
-        ctx.marker.transType != ock::mf::HCOMM_TRANSFER_TYPE_READ || ctx.marker.transferInfo.read.len == 0 ||
-        ctx.marker.transferInfo.read.src == nullptr || ctx.marker.transferInfo.read.dst == nullptr) {
+        ctx.maxRecords > HYBM_DEVICE_COPY_MAX_RECORDS || ctx.thread == 0 || ctx.channel == 0 ||
+        ctx.descriptors == nullptr || ctx.poolSize == 0 || ctx.marker.transType != ock::mf::HCOMM_TRANSFER_TYPE_READ ||
+        ctx.marker.transferInfo.read.len == 0 || ctx.marker.transferInfo.read.src == nullptr ||
+        ctx.marker.transferInfo.read.dst == nullptr) {
         HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid sparse copy context, rankId=%u capacity=%u", ctx.rankId,
                   ctx.capacity);
         return BM_INVALID_PARAM;
@@ -95,35 +94,29 @@ extern "C" int32_t HybmUrmaDeviceCopy(HybmUrmaDeviceCopyArgs *args)
     if (ret != BM_OK) {
         return ret;
     }
-    if (args->startIndex >= ctx.maxRecords) {
-        HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid sparse copy startIndex=%u maxRecords=%u", args->startIndex,
-                  ctx.maxRecords);
+    HybmDeviceCopyCacheRange(args->count, sizeof(*args->count), true);
+    const uint32_t count = *args->count;
+    if (count > ctx.maxRecords) {
+        HYBM_LOGE(BM_INVALID_PARAM, "[hybm] device copy count=%u exceeds maxRecords=%u", count, ctx.maxRecords);
         return BM_INVALID_PARAM;
     }
-    uint32_t count = 0;
-    if (args->startIndex == 0) {
-        HybmDeviceCopyCacheRange(args->count, sizeof(*args->count), true);
-        count = *args->count;
-        *ctx.recordCount = count <= ctx.maxRecords ? count : 0;
-        HybmDeviceCopyCacheRange(ctx.recordCount, sizeof(*ctx.recordCount), false);
-        if (count > ctx.maxRecords) {
-            HYBM_LOGE(BM_INVALID_PARAM, "[hybm] device copy count=%u exceeds maxRecords=%u", count, ctx.maxRecords);
-            return BM_INVALID_PARAM;
+    uint32_t startIndex = 0;
+    do {
+        const uint32_t tileCount = std::min(ctx.capacity, count - startIndex);
+        uint32_t used = 0;
+        ret = BuildUrmaDeviceCopyTile(*args, ctx, startIndex, tileCount, used);
+        if (ret != BM_OK) {
+            return ret;
         }
-    } else {
-        HybmDeviceCopyCacheRange(ctx.recordCount, sizeof(*ctx.recordCount), true);
-        count = *ctx.recordCount;
-    }
-    uint32_t used = 0;
-    ret = BuildUrmaDeviceCopyTile(*args, ctx, count, used);
-    if (ret != BM_OK) {
-        *ctx.recordCount = 0;
-        HybmDeviceCopyCacheRange(ctx.recordCount, sizeof(*ctx.recordCount), false);
-        return ret;
-    }
-    uint32_t start = 0;
-    HybmBatchTransferParam batch{1,    &ctx.rankId,     &start,     &used, &ctx.thread, &ctx.channel,
-                                 used, ctx.descriptors, &ctx.marker};
-    // Dynamic inputs must not reuse a batch cached under a fixed tag.
-    return HybmSubmitBatchTransfer(&batch, "");
+        uint32_t start = 0;
+        HybmBatchTransferParam batch{1,    &ctx.rankId,     &start,     &used, &ctx.thread, &ctx.channel,
+                                     used, ctx.descriptors, &ctx.marker};
+        // Flush uncached batches for queue progress; only the last tile signals the captured wait.
+        ret = HybmSubmitBatchTransfer(&batch, "", tileCount == count - startIndex);
+        if (ret != BM_OK) {
+            return ret;
+        }
+        startIndex += tileCount;
+    } while (startIndex < count);
+    return BM_OK;
 }

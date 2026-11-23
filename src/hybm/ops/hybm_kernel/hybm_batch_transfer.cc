@@ -359,7 +359,7 @@ int32_t TransferRank(HybmBatchTransferParam *param, uint32_t rankIdx, const char
 
 } // namespace
 
-int32_t HybmSubmitBatchTransfer(HybmBatchTransferParam *param, const char *batchTag)
+int32_t HybmSubmitBatchTransfer(HybmBatchTransferParam *param, const char *batchTag, bool signalCompletion)
 {
     auto ret = EnsureHcommLoaded();
     if (ret != BM_OK) {
@@ -371,7 +371,8 @@ int32_t HybmSubmitBatchTransfer(HybmBatchTransferParam *param, const char *batch
         return ret;
     }
     for (uint32_t rankIdx = 0; rankIdx < param->rank_num; ++rankIdx) {
-        ret = TransferRank(param, rankIdx, batchTag);
+        ret = signalCompletion ? TransferRank(param, rankIdx, batchTag)
+                               : MultiRankTransferWithBatch(param, rankIdx, batchTag);
         if (ret != BM_OK) {
             break;
         }

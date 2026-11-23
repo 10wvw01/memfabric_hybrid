@@ -29,7 +29,6 @@ struct HybmUrmaDeviceCopyContext {
     ock::mf::HcommBatchTransferDesc *descriptors;
     ock::mf::HcommBatchTransferDesc marker;
     uint32_t maxRecords;
-    uint32_t *recordCount;
 };
 
 struct HybmUrmaDeviceCopyArgs {
@@ -38,7 +37,6 @@ struct HybmUrmaDeviceCopyArgs {
     const uint64_t *dstPtrs;
     const uint32_t *lengths;
     const uint32_t *count;
-    uint32_t startIndex;
 };
 
 static_assert(std::is_trivially_copyable<HybmUrmaDeviceCopyContext>::value,
