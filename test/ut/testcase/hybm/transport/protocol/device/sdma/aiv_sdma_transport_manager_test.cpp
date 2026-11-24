@@ -466,6 +466,31 @@ TEST_F(SdmaTransportManagerTest, CloseDeviceInited)
     EXPECT_EQ(mgr.opResInfoDevicePtr_, nullptr);
 }
 
+TEST_F(SdmaTransportManagerTest, IndependentManagersOwnIndependentResources)
+{
+    AclFnGuard aclGuard;
+    DlOpApiFnGuard opGuard;
+    SetupMockOk();
+
+    SdmaTransportManager first;
+    SdmaTransportManager second;
+    TransportOptions options{};
+    options.rankCount = 1;
+
+    ASSERT_EQ(first.OpenDevice(options), BM_OK);
+    const auto firstWorkspace = first.GetSdmaWorkSpaceAddr();
+    ASSERT_EQ(second.OpenDevice(options), BM_OK);
+    const auto secondWorkspace = second.GetSdmaWorkSpaceAddr();
+    EXPECT_NE(firstWorkspace, secondWorkspace);
+
+    ASSERT_EQ(first.CloseDevice(), BM_OK);
+    EXPECT_FALSE(second.streams_.empty());
+    EXPECT_EQ(second.GetSdmaWorkSpaceAddr(), secondWorkspace);
+
+    ASSERT_EQ(second.CloseDevice(), BM_OK);
+    EXPECT_TRUE(second.streams_.empty());
+}
+
 TEST_F(SdmaTransportManagerTest, CreateStarsStreamsSuccess)
 {
     AclFnGuard aclGuard;

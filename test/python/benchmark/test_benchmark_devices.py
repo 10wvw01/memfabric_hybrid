@@ -68,3 +68,35 @@ class BenchmarkDeviceDiscoveryTest(BenchmarkModuleTest):
         ):
             self.assertEqual(config._parse_npu_devices(), [15, 8, 3, 0])
             probe.assert_not_called()
+
+    def test_sdma_aicpu_needs_bm_sdma(self):
+        params_module = importlib.import_module(f"{PREFIX}.common.params")
+        args = types.SimpleNamespace(
+            ip="tcp://127.0.0.1:12050",
+            device="0,1",
+            group=None,
+            protocol="sdma",
+            nic="",
+            direction="D2rD",
+            block_size="4K",
+            batch_size=1,
+            copy_count=1,
+            warmup_count=0,
+            log=False,
+            sdma_aicpu=True,
+        )
+        params = params_module.build_params(args, [0, 1])
+        self.assertTrue(params.sdma_aicpu)
+        self.assertTrue(params.signature()["sdma_aicpu"])
+        for backend, protocol in (("trans", "device_rdma"), ("bm", "device_rdma")):
+            args.backend, args.protocol = backend, protocol
+            with self.subTest(backend=backend, protocol=protocol), self.assertRaisesRegex(ValueError, "sdma-aicpu"):
+                params_module.build_params(args, [0, 1])
+
+    def test_sdma_aicpu_covers_g2g_directions(self):
+        params_module = importlib.import_module(f"{PREFIX}.common.params")
+        expected = {"D2rD": 16, "D2rH": 16, "rD2D": 16, "rH2D": 16, "H2rD": 0, "H2rH": 0, "rD2H": 0, "rH2H": 0}
+        for phase in params_module.ALL_PHASES:
+            with self.subTest(direction=phase.name):
+                self.assertEqual(phase.sdma_flags(True), expected[phase.name])
+                self.assertEqual(phase.sdma_flags(False), 0)

@@ -24,6 +24,7 @@
 #include <new>
 #include <vector>
 
+#include "hybm_aicpu_sdma_engine.h"
 #include "hybm_logger.h"
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
@@ -253,17 +254,32 @@ Result HostDataOpSDMA::Initialize() noexcept
         paramOffset_ = reinterpret_cast<uint64_t>(output) - reinterpret_cast<uint64_t>(paramSpace_);
         paramSpaceIdx_ = 0;
     }
+
+    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_910C) {
+        auto engine = std::make_unique<AicpuSdmaEngine>();
+        auto ret = engine->Initialize();
+        if (ret != BM_OK) {
+            BM_LOG_WARN("AICPU SDMA initialization failed, ret: " << ret << ", COPY_AICPU_SDMA_FLAG will be rejected");
+        } else {
+            aicpuEngine_ = std::move(engine);
+            BM_LOG_INFO("AICPU SDMA engine ready, COPY_AICPU_SDMA_FLAG enables synchronous G2G.");
+        }
+    }
     inited_ = true;
     return BM_OK;
 }
 
 void HostDataOpSDMA::UnInitialize() noexcept
 {
-    if (!inited_) {
+    if (!inited_ && paramSpace_ == nullptr && aicpuEngine_ == nullptr) {
         return;
     }
 
     aivDirectSdma_.Close();
+    if (aicpuEngine_ != nullptr) {
+        aicpuEngine_->UnInitialize();
+        aicpuEngine_.reset();
+    }
     if (paramSpace_ != nullptr) {
         DlHalApi::HalHostUnregisterEx(paramSpace_, HybmGetInitedLogicDeviceId(), HOST_MEM_MAP_DEV);
         VendorApi::Api()->FreeHost(paramSpace_);
@@ -739,6 +755,17 @@ Result HostDataOpSDMA::CopyG2G(void *destVA, const void *srcVA, size_t count, ui
         BM_VALIDATE_RETURN(ret == BM_OK, "AclrtSynchronizeStream failed:" << ret, BM_ERROR);
         return BM_OK;
     }
+    if (flags & COPY_AICPU_SDMA_FLAG) {
+        const bool aicpuReady = aicpuEngine_ != nullptr && aicpuEngine_->IsAvailable();
+        BM_VALIDATE_RETURN(aicpuReady,
+                           "AICPU SDMA is unavailable, engineReady: "
+                               << aicpuReady << ", soc: " << static_cast<int>(VendorApi::Api()->GetSocName())
+                               << ", flags: 0x" << std::hex << flags << std::dec,
+                           BM_NOT_SUPPORTED);
+        return aicpuEngine_->CopySync(destVA, srcVA, count);
+    }
+    BM_LOG_DEBUG("Host SDMA synchronous G2G selected, src: " << srcVA << ", dst: " << destVA
+                                                             << ", dataBytes: " << count);
 
     StreamTask task{};
     InitG2GStreamTask(task, destVA, srcVA, count);
@@ -756,13 +783,15 @@ Result HostDataOpSDMA::CopyG2G(void *destVA, const void *srcVA, size_t count, ui
 Result HostDataOpSDMA::CopyG2GAsync(void *destVA, const void *srcVA, size_t count, uint32_t flags,
                                     void *stream) noexcept
 {
-    BM_LOG_DEBUG("src:" << srcVA << " destVA:" << destVA << " length:" << count << " st:" << stream);
     if (flags & COPY_AIV_DIRECT_SDMA_FLAG) {
         void *source = const_cast<void *>(srcVA);
         const uint64_t bytes = count;
         hybm_batch_copy_params params{&source, &destVA, &bytes, 1};
         return aivDirectSdma_.Copy(params, stream, flags | ASYNC_COPY_FLAG);
     }
+    BM_LOG_DEBUG("Host SDMA async G2G selected, src: " << srcVA << ", dst: " << destVA << ", dataBytes: " << count
+                                                       << ", stream: " << stream << ", flags: 0x" << std::hex << flags
+                                                       << std::dec);
     if (stream != nullptr) { // submit task into acl stream
         if (flags & COPY_EXTEND_FLAG) {
             return DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HYBM_EXTEND_CONCURRENT, stream);
@@ -876,6 +905,15 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
     }
     if ((options.flags & COPY_EXTEND_FLAG)) {
         return BatchCopyExtend(params, options.stream, options.flags);
+    }
+    if ((options.flags & COPY_AICPU_SDMA_FLAG) != 0U && options.stream == nullptr &&
+        (options.flags & ASYNC_COPY_FLAG) == 0U) {
+        const bool aicpuReady = aicpuEngine_ != nullptr && aicpuEngine_->IsAvailable();
+        BM_VALIDATE_RETURN(aicpuReady,
+                           "AICPU SDMA is unavailable, engineReady: " << aicpuReady << ", flags: 0x" << std::hex
+                                                                      << options.flags << std::dec,
+                           BM_NOT_SUPPORTED);
+        return aicpuEngine_->BatchCopySync(params);
     }
     Result ret = 0;
     Result asyncRet = 0;

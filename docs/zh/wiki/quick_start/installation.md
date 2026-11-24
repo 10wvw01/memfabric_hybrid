@@ -40,6 +40,8 @@ pip install memfabric_hybrid==1.0.0
 
 A2(device_rdma走hcomm)和A5需要安装一个AICPU算子。
 
+A3 使用 `COPY_AICPU_SDMA_FLAG` 搬运标记时，同样需要安装该算子。
+
 安装 MemFabric Hybrid whl包后，执行 `mfcli kernel install` 完成部署。
 
 详细说明见 [安装 HYBM AICPU OPS](../user_guide/basic_configuration/installation_kernel.md)。

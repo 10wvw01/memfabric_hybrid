@@ -27,6 +27,8 @@ _SYNC_TIMEOUT_SEC = 3600.0
 _UNITS = {"": 1, "B": 1, "K": _KIB, "M": _KIB**2, "G": _GIB}
 _MEM_CODE = {"D": "device", "H": "host"}
 _WRITE_PAIRS = (("device", "device"), ("device", "host"), ("host", "device"), ("host", "host"))
+# smem.h：bit 4 要求 A3 由 AICPU 下发同步拷贝，只有 G2G 拷贝会检查它。
+COPY_AICPU_SDMA_FLAG = 1 << 4
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,10 @@ class Phase:
     def name(self):
         local, peer = self.local_mem[0].upper(), self.peer_mem[0].upper()
         return f"{local}2r{peer}" if self.op == "write" else f"r{peer}2{local}"
+
+    def sdma_flags(self, sdma_aicpu):
+        """AICPU 接管本端在 device 的同步 G2G 拷贝；本端在 host 的方向走 staging 路径，flag 不生效。"""
+        return COPY_AICPU_SDMA_FLAG if sdma_aicpu and self.local_mem == "device" else 0
 
 
 ALL_PHASES = tuple(Phase(op, local, peer) for op in ("write", "read") for local, peer in _WRITE_PAIRS)
@@ -76,6 +82,7 @@ class BenchmarkParams:
     backend: str = "bm"
     local_ip: str = ""
     transfer_size: int = _DEFAULT_TRANSFER_SIZE
+    sdma_aicpu: bool = False  # BM SDMA: let A3 AICPU submit the device-to-device copies
 
     @property
     def group_size(self):
@@ -233,6 +240,9 @@ def build_params(args, visible):
         raise ValueError(f"not enough NPUs: selected={list(indices)}; one machine needs at least 2")
     devices = [visible[index] for index in indices]
     backend = getattr(args, "backend", "bm")
+    sdma_aicpu = bool(getattr(args, "sdma_aicpu", False))
+    if sdma_aicpu and (backend != "bm" or args.protocol != "sdma"):
+        raise ValueError("--sdma-aicpu requires the bm backend with --protocol sdma")
     phases = parse_directions(args.direction or ("D2rD,D2rH,rD2D,rH2D" if backend == "trans" else "all"))
     block_sizes = parse_block_sizes(args.block_size or ("16K:8M" if backend == "trans" else "16K:2M"))
     transfer_text = getattr(args, "transfer_size", None)
@@ -268,6 +278,7 @@ def build_params(args, visible):
         backend=backend,
         local_ip=getattr(args, "local_ip", None) or "",
         transfer_size=transfer_size,
+        sdma_aicpu=sdma_aicpu,
     )
     if params.backend == "trans":
         from ..trans.params import validate_params

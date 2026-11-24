@@ -38,6 +38,7 @@ source "$HOME/mf-benchmark/memfabric_hybrid/set_env.sh"
 mfcli benchmark                                        # 全部可见卡，8 个方向，16K-2M
 mfcli benchmark --device 0,1                           # 只用 0、1 两张卡
 mfcli benchmark --direction D2rD,rD2D --block-size 2M  # 指定方向和块大小
+mfcli benchmark --protocol sdma --device 0,1 --sdma-aicpu --direction D2rD,rD2D --block-size 2K:2M  # AICPU 下发 SDMA
 mfcli benchmark trans  # 默认4方向，16K-8M
 mfcli benchmark trans --transfer-size 256M
 mfcli benchmark trans --direction d2rd,rd2d --block-size 8M --batch-size 1500
@@ -79,6 +80,7 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 | `--copy-count` | `5` | 计时的批量复制次数，必须为正数 |
 | `--warmup-count` | `1` | 不计时的预热次数，可以为 0 |
 | `--protocol` | `auto` | 按机型自动选择：A2 为 `device_rdma`，A3 为 `sdma`，A5 为 `device_urma`。也可显式指定 `sdma`、`device_rdma`、`device_urma`、`host_rdma`、`host_urma`、`host_tcp` |
+| `--sdma-aicpu` | 关闭 | 仅 BM 且 `--protocol sdma`：本端 buffer 在 device 的四个方向（`D2rD`、`D2rH`、`rD2D`、`rH2D`）带 `COPY_AICPU_SDMA_FLAG`，由 A3 的 AICPU 下发 SDMA；需先 `mfcli kernel install` |
 | `--ip` | `tcp://127.0.0.1:12050` | 配置存储地址，跨机时填 A 机地址；端口 +1 用于同步 |
 | `--nic`（兼容 `--rdma`） | `tcp://0.0.0.0:10005` | 本机传输 NIC 地址；host 协议跨机时需填本机可达的 NIC IP，与两端相同的 `--ip` 不同 |
 | `--group` | 自动 | 一般不需要。默认按 `--ip` 是否属于本机判断；同一台机器起两条命令时用 `0`/`1` 区分 |
@@ -101,6 +103,7 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 ## 注意
 
 - host 协议（`host_rdma`、`host_urma`、`host_tcp`）不能访问对端 HBM，只能选 `*2rH` 和 `rH2*` 方向。
+- `--sdma-aicpu` 只影响本端 buffer 在 device 的同步拷贝；本端在 host 的四个方向走 staging（D2H/H2D + SDMA）路径，flag 不生效。AICPU 引擎不可用（非 A3、算子未安装或初始化失败）时复制返回 `NOT_SUPPORTED`，benchmark 直接判失败。
 - 不加 `--log` 时只打印 ERROR 及以上级别的底层日志。`--log` 配合默认的 8 方向 16K-2M 会产生很大的日志量，建议只配合单个方向和单个块大小使用。
 - 默认端口 12050 被占用时，用 `--ip` 换一个端口。
 - 自动协议选择仅依据机型，不会检查互联拓扑或在失败后切换协议；无法识别机型时需显式指定 `--protocol`。

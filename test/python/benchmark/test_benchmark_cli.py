@@ -70,6 +70,10 @@ class BenchmarkCliTest(unittest.TestCase):
         args = self.cli._parse_args(["benchmark", "trans", "read", "--direction", "READ", "--backend", "trans"])
         self.assertEqual((args.backend, args.direction), ("trans", "read"))
 
+    def test_sdma_aicpu_flag_is_off_by_default(self):
+        self.assertFalse(self.cli._parse_args(["benchmark"]).sdma_aicpu)
+        self.assertTrue(self.cli._parse_args(["benchmark", "bm", "--sdma-aicpu"]).sdma_aicpu)
+
     def test_help_and_other_commands(self):
         for target in ("bm", "trans"):
             output = io.StringIO()

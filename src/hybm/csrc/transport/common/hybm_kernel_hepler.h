@@ -24,15 +24,17 @@ namespace device {
 struct DeviceKernelNames {
     const char *funcTransfer{nullptr};
     const char *funcPostSend{nullptr};
+    const char *funcSdmaCopy{nullptr};
 };
 
 struct DeviceFuncHandles {
     aclrtFuncHandle batchTransfer{nullptr};
     aclrtFuncHandle rdmaPostSend{nullptr};
+    aclrtFuncHandle sdmaCopy{nullptr};
 };
 
 // Load AICPU kernel JSON and resolve function handles.
-// @param names         kernel function name for transfer/rdmaPostSend
+// @param names         kernel function name for transfer/rdmaPostSend/sdmaCopy
 // @param binHandle     [in/out] cached bin handle; if nullptr, loads from JSON
 // @param funcHandles   [out] resolved function handles
 // JSON path: ${ASCEND_HOME_PATH}/opp/vendors/cust/op_impl/aicpu/hybm/config/libcann_hybm_kernel.json

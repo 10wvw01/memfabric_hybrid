@@ -239,6 +239,12 @@ def _register_benchmark_command(components) -> None:
         help="communication protocol (default: auto; A2=device_rdma, A3=sdma, A5=device_urma)",
     )
     benchmark.add_argument(
+        "--sdma-aicpu",
+        action="store_true",
+        help="BM with --protocol sdma only: submit device-to-device copies from AICPU (COPY_AICPU_SDMA_FLAG) "
+        "instead of the host; the A3 AICPU kernel must be installed",
+    )
+    benchmark.add_argument(
         "--ip",
         type=str,
         default="tcp://127.0.0.1:12050",

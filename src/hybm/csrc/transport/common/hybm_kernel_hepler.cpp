@@ -84,6 +84,7 @@ Result LoadDeviceKernelAndGetHandles(DeviceKernelNames &names, aclrtBinHandle &b
     const FuncSpec specs[] = {
         {names.funcTransfer, "funcTransfer", &funcHandles.batchTransfer},
         {names.funcPostSend, "funcPostSend", &funcHandles.rdmaPostSend},
+        {names.funcSdmaCopy, "funcSdmaCopy", &funcHandles.sdmaCopy},
     };
 
     for (const auto &spec : specs) {
@@ -108,7 +109,8 @@ Result LoadDeviceKernelAndGetHandles(DeviceKernelNames &names, aclrtBinHandle &b
     }
 
     BM_LOG_INFO("AICPU kernel loaded over. Transfer: " << funcHandles.batchTransfer
-                                                       << ", PostSend: " << funcHandles.rdmaPostSend);
+                                                       << ", PostSend: " << funcHandles.rdmaPostSend
+                                                       << ", SdmaCopy: " << funcHandles.sdmaCopy);
     return BM_OK;
 }
 

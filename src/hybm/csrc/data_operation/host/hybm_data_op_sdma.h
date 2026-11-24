@@ -12,6 +12,7 @@
 #ifndef MEM_FABRIC_HYBRID_HYBM_DATA_OPERATOR_SDMA_H
 #define MEM_FABRIC_HYBRID_HYBM_DATA_OPERATOR_SDMA_H
 
+#include <memory>
 #include <unordered_map>
 #include "mf_rwlock.h"
 #include "hybm_data_op_aiv_direct_sdma.h"
@@ -28,6 +29,8 @@ struct SdmaStagingChunk {
     uint32_t end{0};
     uint64_t bytes{0};
 };
+
+class AicpuSdmaEngine;
 
 class HostDataOpSDMA : public DataOperator {
 public:
@@ -91,6 +94,7 @@ private:
     void *paramSpace_ = nullptr;
     uint64_t paramOffset_ = 0;
     uint32_t paramSpaceIdx_ = 0;
+    std::unique_ptr<AicpuSdmaEngine> aicpuEngine_;
 };
 } // namespace mf
 } // namespace ock
