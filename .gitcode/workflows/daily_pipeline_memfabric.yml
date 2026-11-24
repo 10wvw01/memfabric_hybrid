@@ -45,6 +45,7 @@ stages:
               tar -zxvf client-musl-aarch64.tar.gz
               chmod +x signatrust_client
               wget --no-verbose https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/cff6dec5-acc3-415b-9957-5d4effd59669.crl
+              mv cff6dec5-acc3-415b-9957-5d4effd59669.crl MF-CRL.crl
 
               # 创建构建输出目录
               mkdir -p ${WORKSPACE}/BeiMing_output

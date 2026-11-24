@@ -1,5 +1,6 @@
-name: PR-pipeline_memfabric
+name: pr_pipeline_memfabric
 
+# ========== 并发控制 ==========
 concurrency:
   max: 5
   exceed-action: QUEUE
@@ -8,65 +9,61 @@ concurrency:
     enable: true
     events: [mr_id]
 
+# ========== 触发事件 ==========
 on:
   pull_request_target:
-    types:
-      - open
-      - update
-      - reopen
-    branches:
-      - master
-      - release/*
-
+    types: [open, update, reopen]
+    branches: [master, release/*]
   pr_comment:
     types: [ created ]
     keyword: '^(?:\/)?compile*'
-
   pull_request_comment:
     types: [ created ]
     branches: [ '*' ]
     comments: [ '^(?:\/)?compile*' ]
 
-permissions:
-  repository: read
-  id-token: write
-
+# ========== 全局环境变量 ==========
 env:
   py_version: "cp311-cp311"
   IS_MANYLINUX: TRUE
   pr_id: ${{ atomgit.event.pull_request.number }}
   IS_PR_EVENT: ${{ contains('pull_request_target,pull_request_comment,MR,Note', atomgit.event_name) }}
+  PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+  PIP_TRUSTED_HOST: pypi.tuna.tsinghua.edu.cn
 
 stages :
+# ---------- Stage 1: 静态检查 ----------
   stage_1:
     name: Codecheck
     jobs:
+      # 1.1 关联 PR 评论
       associate_pr_comment:
-        name: associate_pr_comment
+        name: Associate Pr Comment
         select: selected_by_default
         runs-on: [ self-hosted, default, x86, cpu=2 ]
         steps:
-          - name: associate-pr-comment
+          - name: Associate Pr Comment
             uses: associate-pr-comment
 
+      # 1.2 代码风格与安全预检查
       pre_commit:
-        name: precommit
+        name: Pre Commit
         runs-on: [ self-hosted, default, x86, cpu=16 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
         steps:
-          - name: Checkout repository
+          - name: Checkout Repository
             uses: checkout
             with:
               allow-unsafe-pr-checkout: true
               ref: refs/merge-requests/${{ env.pr_id }}/merge
 
-          - name: setup-python
+          - name: Setup Python
             run: |
               echo "PYTHON_HOME=/opt/python/${py_version}" >> $ATOMGIT_ENV
               echo "PATH=/opt/python/${py_version}/bin:${PATH}" >> $ATOMGIT_ENV
 
-          - name: Python version
+          - name: Verify Python Environment
             run: |
               which python3
               which pip3.11
@@ -76,97 +73,108 @@ stages :
               which pip3.11
               python --version
 
-          - name: install gitleaks
+          - name: Install Gitleaks
             run: |
               cd ${ATOMGIT_WORKSPACE}
               wget --no-host-directories -c --no-check-certificate https://pytorch-package.obs.cn-north-4.myhuaweicloud.com/pta-codecheck/gitleaks
               chmod +x gitleaks
 
-          - name: Run pre-commit
+          - name: Run Pre Commit
             uses: openlibing/pre-commit-action@v1.0.0
 
+      # 1.3 软件组成分析
       SCA:
+        permissions:
+          repository: read
+          id-token: write
         name: SCA
         runs-on: [ self-hosted, default, x86, cpu=16 ]
         steps:
-          - name: Checkout repository
+          - name: Checkout Repository
             uses: checkout
             with:
               allow-unsafe-pr-checkout: true
               ref: refs/merge-requests/${{ env.pr_id }}/merge
 
-          - name: Run sca-pr-action
+          - name: Run SCA
             uses: openlibing/sca-action/sca-pr-action@v1.0.0
             with:
               project-name: BeiMing
 
+      # 1.4 恶意代码扫描
       Antipoison:
+        permissions:
+          repository: read
+          id-token: write
         name: Antipoison
         runs-on: [ self-hosted, default, x86, cpu=16 ]
         steps:
-          - name: Checkout repository
+          - name: Checkout Repository
             uses: checkout
             with:
               allow-unsafe-pr-checkout: true
               ref: refs/merge-requests/${{ env.pr_id }}/merge
 
-          - name: Run malicious-code-pr-action
+          - name: Run Antipoison
             uses: openlibing/malicious-code-scan-action/malicious-code-pr-scan-action@v1.0.0
             with:
               project-name: BeiMing
 
+# ---------- Stage 2: 构建与单元测试 ----------
   stage_2:
     name: Build and UT
     jobs:
-      Build_memfabric:
-        name: Build_memfabric
+      # 2.1 构建
+      Build:
+        name: Build
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:multi_python_v2
         steps:
-          - name: Checkout repository
+          - name: Checkout Repository
             uses: checkout
             with:
               allow-unsafe-pr-checkout: true
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               submodules: false
 
-          - name: Init submodules
+          - name: Init Submodules
             run: |
               git submodule init
               git submodule update --recursive --depth 1
 
-          - name: build
+          - name: Build
             run: |
               mv /usr/bin/patchelf /usr/bin/patchelf.bak
               export PYTHON_HOME=/opt/python/${py_version}
               export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
 
-              pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
-              pip3 config set global.trusted-host pypi.tuna.tsinghua.edu.cn
+              pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
+              pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
               pip3 install --upgrade setuptools wheel
               pip3 install pybind11==3.0.1
               bash script/build_and_pack_run.sh --build_test ON
 
-      UT_memfabric:
-        name: UT_memfabric
+      # 2.2 单元测试
+      UT:
+        name: UT
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:multi_python_v2
         steps:
-          - name: Checkout repository
+          - name: Checkout Repository
             uses: checkout
             with:
               allow-unsafe-pr-checkout: true
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               submodules: false
 
-          - name: Init submodules
+          - name: Init Submodules
             run: |
               git submodule init
               git submodule update --recursive --depth 1
 
-          - name: ut
+          - name: Run Unit Tests
             run: |
               mv /usr/bin/patchelf /usr/bin/patchelf.bak
               export PYTHON_HOME=/opt/python/${py_version}
@@ -174,8 +182,8 @@ stages :
               export CMAKE_PREFIX_PATH=$PYTHON_HOME
               export PYTHON3_EXECUTABLE=$(which python3)
 
-              pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
-              pip3 config set global.trusted-host pypi.tuna.tsinghua.edu.cn
+              pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
+              pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
               pip3 install --upgrade pip
               pip3 install --upgrade setuptools wheel
               pip3 install pybind11==3.0.1
@@ -183,7 +191,7 @@ stages :
               cd output
               cp ./bin/gcover_report/test_detail.xml ./coverage/result/
 
-          - name: upload ut coverage report
+          - name: Upload UT Coverage Report
             if: ${{ always() && env.IS_PR_EVENT == 'true' }}
             uses: upload-artifact
             with:
