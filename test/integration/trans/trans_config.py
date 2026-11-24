@@ -11,7 +11,6 @@
 
 import math
 
-PROTOCOLS = ("device_rdma", "sdma", "device_urma")
 CHIP_PROTOCOL = {"A2": "device_rdma", "A3": "sdma", "A5": "device_urma"}
 
 DEFAULTS = {
@@ -26,8 +25,8 @@ DEFAULTS = {
 def validate_config(config):
     devices = config["devices"]
     if devices is not None and (len(devices) != 2 or len(set(devices)) != 2 or min(devices) < 0):
-        raise ValueError("TRANS requires two distinct non-negative physical device IDs")
-    if config["protocol"] is not None and config["protocol"] not in PROTOCOLS:
+        raise ValueError("TRANS requires two distinct non-negative logical device IDs")
+    if config["protocol"] is not None and config["protocol"] not in CHIP_PROTOCOL.values():
         raise ValueError(f"Unsupported TRANS protocol: {config['protocol']}")
     for name in ("setup_timeout", "case_timeout", "cleanup_timeout"):
         value = config[name]

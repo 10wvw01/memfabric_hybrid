@@ -21,8 +21,8 @@ REJECTED_RET = -1
 SMALL_BLOCK_BYTES = 4 << 10
 MEDIUM_BLOCK_BYTES = 8 << 10
 LAYOUT = (
-    CopyLayout("async_batch_rejected_4k", "hbm", "hbm", SMALL_BLOCK_BYTES),
-    CopyLayout("async_batch_rejected_8k", "hbm", "hbm", MEDIUM_BLOCK_BYTES),
+    CopyLayout("async_batch_rejected_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("async_batch_rejected_8k", MEDIUM_BLOCK_BYTES),
 )
 
 
@@ -33,9 +33,6 @@ class TestBatchTransfer008:
     传入少一个目标地址，使地址向量长度不等，接口必须返回 -1，并完成 stream 销毁。
     失败后校验源、目标和两端 guard 均保持预置值，未发生部分异步写入。
     """
-
-    APIS = ("batch_transfer_async_write_submit", "batch_register_memory")
-    PROTOCOLS = ("sdma",)
 
     def test_async_batch_write_mismatch(self, trans_pool):
         trans_pool.run(type(self))

@@ -12,28 +12,35 @@
 import importlib
 import logging
 import multiprocessing as mp
-import os
 import re
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from multiprocessing.connection import wait
-from pathlib import Path
+
+from ascend_devices import select_devices
 
 try:
     from .trans_config import validate_config
+    from .trans_helpers import HbmPool
 except ImportError:  # pytest also imports this directory as a top-level path.
     from trans_config import validate_config
+    from trans_helpers import HbmPool
 
 LOG = logging.getLogger(__name__)
+_NATIVE_LOG_LEVELS = (
+    logging.DEBUG,
+    logging.INFO,
+    logging.WARNING,
+    logging.ERROR,
+    logging.CRITICAL,
+    logging.DEBUG,
+)
 _CLEANUP_PATTERNS = (
     re.compile(r"free sq_cq failed", re.IGNORECASE),
     re.compile(r"stream id.*(?:fail|error)", re.IGNORECASE),
     re.compile(r"HalHostUnregisterEx.*(?:not successful|ret\s*[:=]?[1-9])", re.IGNORECASE),
 )
-_HCCN_TOOL = Path("/usr/local/Ascend/driver/tools/hccn_tool")
-_CHIP_RULES = (("A2", ("Ascend910B",)), ("A3", ("Ascend910_93",)), ("A5", ("Ascend910_95", "Ascend950")))
 
 
 def _checked(method, result, allow_none=False):
@@ -58,24 +65,28 @@ class NativeCtx:
 
     def __init__(self, rank, config, barrier, peer, step):
         self.rank, self.config, self._barrier, self._peer, self.step = rank, config, barrier, peer, step
+        self.device_id = config["devices"][rank]
         self.engine = None
-        self.retained = []
+        self._hbm_pool = None
+        self._hbm_registered = False
         self.streams = []
         self.torch = self.npu = self.acl = None
         self._engine_type = self._data_op = None
 
-    def start(self):
+    def start(self, log_native):
         import acl
         import torch
         import torch_npu
 
-        from memfabric_hybrid import TransDataOpType, TransferEngine, set_log_level
+        from memfabric_hybrid import TransDataOpType, TransferEngine, set_extern_logger, set_log_level
 
         self.torch, self.npu, self.acl = torch, torch_npu.npu, acl
         self._engine_type = TransferEngine
         self._data_op = getattr(TransDataOpType, self.config["protocol"].upper())
-        self.npu.set_device(self.rank)
-        _log_call(self.step, "set_log_level", lambda: set_log_level(1), allow_none=True)
+        self.step(f"set NPU visible device index: {self.device_id}")
+        self.npu.set_device(self.device_id)
+        _log_call(self.step, "set_extern_logger", lambda: set_extern_logger(log_native))
+        _log_call(self.step, "set_log_level", lambda: set_log_level(2), allow_none=True)
         self.start_engine(use_defaults=False)
         self._barrier.wait(timeout=self.config["setup_timeout"])
 
@@ -88,13 +99,16 @@ class NativeCtx:
         if use_defaults:
 
             def call():
-                return self.engine.initialize("tcp://127.0.0.1", "127.0.0.1:0", self._role(), self.rank)
+                return self.engine.initialize("tcp://127.0.0.1", "127.0.0.1:0", self._role(), self.device_id)
         else:
 
             def call():
-                return self.engine.initialize("tcp://127.0.0.1", "127.0.0.1:0", self._role(), self.rank, self._data_op)
+                return self.engine.initialize(
+                    "tcp://127.0.0.1", "127.0.0.1:0", self._role(), self.device_id, self._data_op
+                )
 
         _log_call(self.step, "TransferEngine.initialize", call)
+        self._hbm_registered = False
 
     def _role(self):
         return "Prefill" if self.rank == 0 else "Decode"
@@ -108,9 +122,13 @@ class NativeCtx:
         self.step(f"API_CALL method=TransferEngine.get_rpc_port result={port}")
         return f"{host}:{port}"
 
-    def retain(self, obj):
-        self.retained.append(obj)
-        return obj
+    def registered_hbm(self):
+        if self._hbm_pool is None:
+            self._hbm_pool = HbmPool(self.torch)
+        if not self._hbm_registered:
+            self._hbm_pool.register(self)
+            self._hbm_registered = True
+        return self._hbm_pool
 
     def exchange(self, value):
         self._peer.send(value)
@@ -134,12 +152,12 @@ class NativeCtx:
                     errors.append(f"{name}: {exc}")
         if not errors:
             self.engine = None
-            self.retained.clear()
         if errors:
             raise RuntimeError("; ".join(errors))
 
     def close(self):
         self.close_engine()
+        self._hbm_pool = None
 
 
 @dataclass
@@ -157,23 +175,19 @@ class Worker:
     stop_sent: bool = False
 
 
-def _configure_rank_logging(path):
-    stream = open(path, "w", encoding="utf-8", buffering=1)  # noqa: SIM115
-    # The descriptor must remain open for native stdout/stderr until worker cleanup completes.
-    os.dup2(stream.fileno(), 1)
-    os.dup2(stream.fileno(), 2)
+def _worker_main(rank, config, barrier, control, peer):
+    sequence, current_step, ctx = 0, "bootstrap", None
+    cleanup_errors = []
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.StreamHandler(sys.stderr)],
         force=True,
     )
-    return stream
 
-
-def _worker_main(rank, config, barrier, control, peer, log_path):
-    sequence, current_step, ctx = 0, "bootstrap", None
-    stream = _configure_rank_logging(log_path)
+    def log_native(level, message):
+        if any(pattern.search(message) for pattern in _CLEANUP_PATTERNS):
+            cleanup_errors.append(message)
+        LOG.log(_NATIVE_LOG_LEVELS[level], "rank=%d %s", rank, message)
 
     def send(kind, **fields):
         try:
@@ -185,12 +199,11 @@ def _worker_main(rank, config, barrier, control, peer, log_path):
     def step(name):
         nonlocal current_step
         current_step = name
-        LOG.info("rank=%d seq=%d step=%s", rank, sequence, name)
         send("step")
 
     try:
         ctx = NativeCtx(rank, config, barrier, peer, step)
-        ctx.start()
+        ctx.start(log_native)
         send("ready")
         while True:
             command = control.recv()
@@ -211,12 +224,10 @@ def _worker_main(rank, config, barrier, control, peer, log_path):
             ctx.close()
         except BaseException as exc:
             LOG.exception("rank=%d cleanup failed", rank)
-            send("cleanup_done", ok=False, error=f"{type(exc).__name__}: {exc}"[:2000])
-        else:
-            send("cleanup_done", ok=True)
+            cleanup_errors.append(f"{type(exc).__name__}: {exc}")
+        send("cleanup_done", ok=not cleanup_errors, error="\n".join(cleanup_errors) or None)
         control.close()
         peer.close()
-        stream.close()
 
 
 def _run_case(ctx, command, send):
@@ -241,18 +252,13 @@ def _run_case(ctx, command, send):
 
 
 class TransPool:
-    def __init__(self, config, log_dir):
+    def __init__(self, config):
         validate_config(config)
-        self.config, self.log_dir = dict(config), Path(log_dir)
+        self.config = dict(config)
         self.workers, self.sequence, self.state, self._closed = [], 0, "empty", False
         self._barrier = None
 
     def run(self, case_type):
-        protocols = getattr(case_type, "PROTOCOLS", ("device_rdma", "sdma"))
-        if self.config["protocol"] not in protocols:
-            import pytest
-
-            pytest.skip(f"{case_type.__name__} does not support protocol {self.config['protocol']}")
         try:
             if self.state == "empty":
                 self._start()
@@ -276,7 +282,6 @@ class TransPool:
 
     def _start(self):
         self._resolve_devices()
-        self.log_dir.mkdir(parents=True, exist_ok=False)
         context = mp.get_context("spawn")
         barrier = context.Barrier(2)
         self._barrier = barrier
@@ -286,11 +291,11 @@ class TransPool:
                 parent, child = context.Pipe(duplex=True)
                 process = context.Process(
                     target=_worker_main,
-                    args=(rank, self.config, barrier, child, peer, str(self.log_dir / f"rank{rank}.log")),
+                    args=(rank, self.config, barrier, child, peer),
                     name=f"TRANS-rank-{rank}",
                 )
                 try:
-                    self._start_with_visible_devices(process)
+                    process.start()
                 except BaseException:
                     parent.close()
                     child.close()
@@ -313,22 +318,10 @@ class TransPool:
     def _resolve_devices(self):
         if sys.platform != "linux":
             raise RuntimeError("TRANS device integration requires Linux Ascend")
-        devices = self.config["devices"] or select_idle_devices()
+        devices = select_devices(self.config["chip"], requested=self.config["devices"], count=2)
         if devices is None:
-            raise RuntimeError("No two idle Ascend devices found; pass --trans-devices CARD0 CARD1")
-        validate_devices(devices)
-        self.config["devices"] = list(devices)
-
-    def _start_with_visible_devices(self, process):
-        name, before = "ASCEND_RT_VISIBLE_DEVICES", os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
-        os.environ[name] = ",".join(map(str, self.config["devices"]))
-        try:
-            process.start()
-        finally:
-            if before is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = before
+            raise RuntimeError("Unable to select two healthy Ascend devices")
+        self.config["devices"] = devices
 
     def _record(self, worker, event):
         if not isinstance(event, dict) or not isinstance(event.get("step"), str):
@@ -401,7 +394,6 @@ class TransPool:
                 except (BrokenPipeError, EOFError, OSError) as exc:
                     errors.append(f"rank={worker.rank} STOP: {exc}")
         self._reap(deadline, errors)
-        self._scan_cleanup_logs(errors)
         self.state = "closed"
         if errors:
             raise RuntimeError("; ".join(errors))
@@ -435,91 +427,3 @@ class TransPool:
                     worker.process.close()
                 except ValueError as exc:
                     errors.append(f"rank={worker.rank} process close: {exc}")
-
-    def _scan_cleanup_logs(self, errors):
-        for path in self.log_dir.glob("rank*.log"):
-            for line in path.read_text(errors="replace").splitlines():
-                errors.extend(
-                    f"{path.name}: {pattern.pattern}" for pattern in _CLEANUP_PATTERNS if pattern.search(line)
-                )
-
-
-def _command_ok(command):
-    try:
-        result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        LOG.error("Device probe failed, command=%s error=%s", command, exc)
-        return None
-    if result.returncode:
-        LOG.error(
-            "Device probe failed, command=%s returncode=%d stderr=%s",
-            command,
-            result.returncode,
-            result.stderr.strip()[:400],
-        )
-    return result
-
-
-def _idle(card):
-    proc = _command_ok(["npu-smi", "info", "-t", "proc-mem", "-i", str(card)])
-    health = _command_ok(["npu-smi", "info", "-t", "health", "-i", str(card)])
-    if not proc or not health or proc.returncode or health.returncode:
-        return False
-    if "No process in device." not in proc.stdout or "OK" not in health.stdout:
-        LOG.warning(
-            "Device unavailable, card=%d idle=%s healthy=%s",
-            card,
-            "No process in device." in proc.stdout,
-            "OK" in health.stdout,
-        )
-        return False
-    return _hccp_idle(card)
-
-
-def _hccp_idle(card):
-    if not _HCCN_TOOL.is_file():
-        LOG.warning("hccn_tool is unavailable in this environment; check HCCP occupancy on the host")
-        return True
-    result = _command_ok([str(_HCCN_TOOL), "-i", str(card), "-process", "-g"])
-    if result is None or result.returncode != 0:
-        result = _command_ok([str(_HCCN_TOOL), "-g", "-process", "-i", str(card)])
-    if result is None or result.returncode != 0:
-        return False
-    idle = re.search(r"device\s+hccp\s+process\s*:\s*not\s+exist", result.stdout, re.IGNORECASE) is not None
-    if not idle:
-        LOG.warning("HCCP not idle, card=%d response=%s", card, result.stdout.strip()[:400])
-    return idle
-
-
-def _chip_from_soc(soc):
-    for chip, markers in _CHIP_RULES:
-        if any(marker in soc for marker in markers):
-            return chip
-    return None
-
-
-def select_idle_devices():
-    count, _ = _ascend_info()
-    devices = [card for card in range(count) if _idle(card)]
-    return devices[:2] if len(devices) >= 2 else None
-
-
-def validate_devices(devices):
-    count, _ = _ascend_info()
-    if any(card >= count or not _idle(card) for card in devices):
-        raise RuntimeError(f"TRANS devices unavailable, unhealthy, or busy: {devices}")
-
-
-def _ascend_info():
-    import acl
-
-    initialized = False
-    try:
-        _checked("acl.init", acl.init())
-        initialized = True
-        count, ret = acl.rt.get_device_count()
-        _checked("acl.rt.get_device_count", ret)
-        return count, acl.get_soc_name()
-    finally:
-        if initialized:
-            _checked("acl.finalize", acl.finalize(), allow_none=True)

@@ -9,18 +9,17 @@
 
 import json
 import logging
-import os
-import time
 from pathlib import Path
 import sys
 import pytest
+from ascend_devices import detect_chip
 
 try:
-    from .trans_config import DEFAULTS, PROTOCOLS, validate_config, CHIP_PROTOCOL
-    from .trans_runtime import TransPool, _ascend_info, _chip_from_soc
+    from .trans_config import CHIP_PROTOCOL, DEFAULTS, validate_config
+    from .trans_runtime import TransPool
 except ImportError:
-    from trans_config import DEFAULTS, PROTOCOLS, validate_config, CHIP_PROTOCOL
-    from trans_runtime import TransPool, _ascend_info, _chip_from_soc
+    from trans_config import CHIP_PROTOCOL, DEFAULTS, validate_config
+    from trans_runtime import TransPool
 
 LOG = logging.getLogger(__name__)
 _STATE = pytest.StashKey[dict]()
@@ -28,9 +27,15 @@ _STATE = pytest.StashKey[dict]()
 
 def pytest_addoption(parser):
     group = parser.getgroup("trans")
-    group.addoption("--trans-protocol", choices=PROTOCOLS, default=DEFAULTS["protocol"])
-    group.addoption("--trans-devices", nargs=2, type=int, default=None, metavar=("PREFILL", "DECODE"))
-    group.addoption("--trans-log-dir", type=Path, default=Path("/tmp/memfabric-trans"))
+    group.addoption("--trans-protocol", choices=CHIP_PROTOCOL.values(), default=DEFAULTS["protocol"])
+    group.addoption(
+        "--trans-devices",
+        nargs=2,
+        type=int,
+        default=None,
+        metavar=("PREFILL", "DECODE"),
+        help="Indices into ASCEND_RT_VISIBLE_DEVICES, or Ascend logical device IDs when unset",
+    )
     group.addoption("--trans-timeout", type=float, default=DEFAULTS["case_timeout"])
 
 
@@ -78,7 +83,6 @@ def pytest_runtest_makereport(item, call):
                     "phase": report.when,
                     "outcome": report.outcome,
                     "class": item.cls.__name__ if item.cls else None,
-                    "apis": list(getattr(item.cls, "APIS", ())),
                     "protocol": item.config.getoption("--trans-protocol"),
                 }
             ),
@@ -87,28 +91,26 @@ def pytest_runtest_makereport(item, call):
         item.config.stash[_STATE]["failed"] = item.nodeid
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="package")
 def trans_pool(request):
-    """Pool startup selects cards after the case protocol gate has passed."""
-    base = request.config.getoption("--trans-log-dir")
-    log_dir = base / f"run-{os.getpid()}-{time.time_ns()}"
+    """Configure the shared pool, which selects devices when the first case runs."""
     config = dict(DEFAULTS)
     chip = None
 
     if sys.platform == "linux":
-        _, soc = _ascend_info()
-        chip = _chip_from_soc(soc)
+        chip = detect_chip()
         if chip is None:
             raise pytest.UsageError("Unable to auto-detect chip")
     config.update(
         {
+            "chip": chip,
             "protocol": request.config.getoption("--trans-protocol") or CHIP_PROTOCOL.get(chip, ""),
             "devices": request.config.getoption("--trans-devices"),
             "case_timeout": request.config.getoption("--trans-timeout"),
         }
     )
     config["setup_timeout"] = config["cleanup_timeout"] = config["case_timeout"]
-    pool = TransPool(config, log_dir)
+    pool = TransPool(config)
     state = request.config.stash[_STATE]
     state["pool"] = pool
     try:

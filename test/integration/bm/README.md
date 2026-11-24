@@ -5,13 +5,15 @@
 - `config.py` 保存一次 pytest 运行的固定配置，校验容量、设备和超时。
 - `conftest.py` 解析命令行参数，只在 BM 用例执行时选择设备，并维护全运行失败状态。
 - `bm_runtime.py` 管理一个延迟启动的双 worker BM 池。它在首个用例启动，在运行结束或首次失败时关闭。
-- `helpers.py` 提供 buffer 分配、注册清理、数据生成、校验和设备发现。
+- `helpers.py` 提供 buffer 分配、注册清理、数据生成和校验。
+- [`../ascend_devices.py`](../ascend_devices.py) 负责设备映射和选卡，BM 与 Trans 共用。
 - `copy_data_batch/` 每个文件一个 pytest class。class 实现 `setup(ctx)`、`run(ctx)` 和 `teardown(ctx)`。
 - `copy_data/` 每个文件一个 pytest class。class 实现 `setup(ctx)`、`run(ctx)` 和 `teardown(ctx)`。
 
 ## 运行
 
 在 Linux Ascend 环境中，从仓库根目录运行。环境需要安装当前源码、CANN、torch、torch_npu 和 pytest。
+`--bm-devices` 的行为见[设备选择](../README.md#设备选择)。
 
 ```bash
 pytest test/integration/bm -v -s

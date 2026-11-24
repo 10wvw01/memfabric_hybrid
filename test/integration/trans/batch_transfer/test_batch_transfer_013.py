@@ -16,9 +16,9 @@ REJECTED_RET = -1
 UNKNOWN_BATCH_ID = 0
 
 LAYOUT = (
-    CopyLayout("async_copy_rejected_4k", "hbm", "hbm", SMALL_BLOCK_BYTES),
-    CopyLayout("async_copy_rejected_8k", "hbm", "hbm", MEDIUM_BLOCK_BYTES),
-    CopyLayout("async_copy_rejected_12k", "hbm", "hbm", LARGE_BLOCK_BYTES),
+    CopyLayout("async_copy_rejected_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("async_copy_rejected_8k", MEDIUM_BLOCK_BYTES),
+    CopyLayout("async_copy_rejected_12k", LARGE_BLOCK_BYTES),
 )
 
 
@@ -32,8 +32,6 @@ class TestBatchTransfer013:
     失败后逐块校验源、目标和两端 guard 均保持预置值，未发生部分拷贝。
     """
 
-    APIS = ("batch_transfer_copy", "batch_transfer_status_query", "batch_register_memory")
-    PROTOCOLS = ("sdma",)
     SOURCE_RANK = 0
     SEED = 213
 

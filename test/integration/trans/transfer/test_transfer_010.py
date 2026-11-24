@@ -18,8 +18,6 @@ class TestTransfer010:
     源预置数据、目标填充不同数据并保留 guard；写入后校验数据和两端 guard 均正确。
     """
 
-    APIS = ("destroy", "unInitialize", "initialize", "get_rpc_port", "transfer_sync_write")
-    PROTOCOLS = ("device_rdma", "sdma", "device_urma")
     SOURCE_RANK = 0
     SEED = 401
     BLOCK_BYTES = 64 << 10
@@ -35,11 +33,8 @@ class TestTransfer010:
         if ctx.engine.unInitialize() is not None:
             raise AssertionError("unInitialize must return None")
         ctx.engine = None
-        ctx.retained.clear()
         ctx.start_engine()
-        self.buffers = prepare_copy(
-            ctx, (CopyLayout("recreate_hbm", "hbm", "hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED
-        )
+        self.buffers = prepare_copy(ctx, (CopyLayout("recreate_hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED)
 
     def run(self, ctx):
         if ctx.rank == 0:

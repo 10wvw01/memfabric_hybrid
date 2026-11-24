@@ -14,22 +14,20 @@ MEDIUM_BLOCK_BYTES = 8 << 10
 LARGE_BLOCK_BYTES = 12 << 10
 
 LAYOUT = (
-    CopyLayout("batch_4k", "hbm", "host", SMALL_BLOCK_BYTES),
-    CopyLayout("batch_8k", "host", "hbm", MEDIUM_BLOCK_BYTES),
-    CopyLayout("batch_12k", "hbm", "host", LARGE_BLOCK_BYTES),
+    CopyLayout("batch_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("batch_8k", MEDIUM_BLOCK_BYTES),
+    CopyLayout("batch_12k", LARGE_BLOCK_BYTES),
 )
 
 
 class TestBatchTransfer003:
     """
     单节点双进程，由 rank0 调用 batch_transfer_sync_write 的批量参数异常路径。
-    准备 HBM→HOST 4 KiB、HOST→HBM 8 KiB、HBM→HOST 12 KiB 共 3 个已批量注册的块，源在 rank0。
+    准备 3 个已批量注册的 HBM 块，大小分别为 4、8、12 KiB，源在 rank0。
     传入少一个目标地址，使地址向量长度不等，接口必须返回 -1。
     失败后逐块校验源、目标和两端 guard 均保持预置值，未发生部分写入。
     """
 
-    APIS = ("batch_transfer_sync_write",)
-    PROTOCOLS = ("device_rdma", "device_urma")
     SOURCE_RANK = 0
     SEED = 107
 

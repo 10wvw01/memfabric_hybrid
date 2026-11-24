@@ -14,9 +14,9 @@ MEDIUM_BLOCK_BYTES = 8 << 10
 LARGE_BLOCK_BYTES = 12 << 10
 
 LAYOUT = (
-    CopyLayout("async_copy_4k", "hbm", "hbm", SMALL_BLOCK_BYTES),
-    CopyLayout("async_copy_8k", "hbm", "hbm", MEDIUM_BLOCK_BYTES),
-    CopyLayout("async_copy_12k", "hbm", "hbm", LARGE_BLOCK_BYTES),
+    CopyLayout("async_copy_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("async_copy_8k", MEDIUM_BLOCK_BYTES),
+    CopyLayout("async_copy_12k", LARGE_BLOCK_BYTES),
 )
 
 
@@ -29,8 +29,6 @@ class TestBatchTransfer011:
     源数据与两端 guard 均正确。
     """
 
-    APIS = ("batch_transfer_copy", "batch_transfer_status_query", "batch_register_memory")
-    PROTOCOLS = ("sdma",)
     SOURCE_RANK = 0
     SEED = 211
 

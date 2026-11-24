@@ -1,4 +1,5 @@
 [tool.pytest.ini_options]
+pythonpath = ["."]
 log_cli = false
 log_cli_level = "INFO" # 终端实时打印日志，方便观察测试运行过程。
 log_cli_format = "%(asctime)s [%(levelname)-8s] %(name)s:%(lineno)d - %(message)s"

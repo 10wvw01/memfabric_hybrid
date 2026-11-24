@@ -18,8 +18,6 @@ class TestTransfer006:
     stream 完成并销毁后，校验目标数据、rank1 源数据与两端 guard 均正确。
     """
 
-    APIS = ("transfer_async_read_submit", "register_memory")
-    PROTOCOLS = ("sdma",)
     SOURCE_RANK = 1
     SEED = 202
     BLOCK_BYTES = 64 << 10
@@ -29,9 +27,7 @@ class TestTransfer006:
 
     def setup(self, ctx):
         self.stream = None
-        self.buffers = prepare_copy(
-            ctx, (CopyLayout("async_read", "hbm", "hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED
-        )
+        self.buffers = prepare_copy(ctx, (CopyLayout("async_read", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED)
         self.stream = create_stream(ctx) if ctx.rank == 0 else None
 
     def run(self, ctx):

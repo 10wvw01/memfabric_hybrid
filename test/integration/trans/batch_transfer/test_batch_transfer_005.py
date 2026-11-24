@@ -14,9 +14,9 @@ MEDIUM_BLOCK_BYTES = 8 << 10
 LARGE_BLOCK_BYTES = 12 << 10
 
 LAYOUT = (
-    CopyLayout("async_batch_4k", "hbm", "hbm", SMALL_BLOCK_BYTES),
-    CopyLayout("async_batch_8k", "hbm", "hbm", MEDIUM_BLOCK_BYTES),
-    CopyLayout("async_batch_12k", "hbm", "hbm", LARGE_BLOCK_BYTES),
+    CopyLayout("async_batch_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("async_batch_8k", MEDIUM_BLOCK_BYTES),
+    CopyLayout("async_batch_12k", LARGE_BLOCK_BYTES),
 )
 
 
@@ -28,8 +28,6 @@ class TestBatchTransfer005:
     stream 完成并销毁后，逐块校验目标数据、源数据与两端 guard 均正确。
     """
 
-    APIS = ("batch_transfer_async_write_submit", "batch_register_memory")
-    PROTOCOLS = ("sdma",)
     SOURCE_RANK = 0
     SEED = 203
 

@@ -7,8 +7,6 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 
-from ..trans_helpers import Block
-
 BLOCK_BYTES = 4 << 10
 REJECTED_RET = -1
 BLOCK_NAME = "batch_register_rejected"
@@ -22,14 +20,11 @@ class TestBatchTransfer010:
     失败后校验两端块数据与 guard 均保持预置值，未产生可观察内存改写。
     """
 
-    APIS = ("batch_register_memory",)
-    PROTOCOLS = ("device_rdma", "sdma", "device_urma")
-
     def test_batch_register_memory_mismatch(self, trans_pool):
         trans_pool.run(type(self))
 
     def setup(self, ctx):
-        self.block = ctx.retain(Block(ctx, BLOCK_NAME, "hbm", BLOCK_BYTES))
+        self.block = ctx.registered_hbm().block(ctx, BLOCK_NAME, BLOCK_BYTES, slot=0)
         self.block.set_target()
 
     def run(self, ctx):

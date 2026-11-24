@@ -18,8 +18,6 @@ class TestTransfer003:
     读取后校验目标数据、rank1 源数据与两端 guard 均正确。
     """
 
-    APIS = ("transfer_sync_read", "register_memory")
-    PROTOCOLS = ("device_rdma", "sdma")
     SOURCE_RANK = 1
     SEED = 103
     BLOCK_BYTES = 64 << 10
@@ -28,9 +26,7 @@ class TestTransfer003:
         trans_pool.run(type(self))
 
     def setup(self, ctx):
-        self.buffers = prepare_copy(
-            ctx, (CopyLayout("read_hbm", "hbm", "hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED
-        )
+        self.buffers = prepare_copy(ctx, (CopyLayout("read_hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED)
 
     def run(self, ctx):
         if ctx.rank == 0:

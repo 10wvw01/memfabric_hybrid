@@ -14,23 +14,21 @@ MEDIUM_BLOCK_BYTES = 8 << 10
 LARGE_BLOCK_BYTES = 12 << 10
 
 LAYOUT = (
-    CopyLayout("async_copy_4k", "hbm", "host", SMALL_BLOCK_BYTES),
-    CopyLayout("async_copy_8k", "host", "hbm", MEDIUM_BLOCK_BYTES),
-    CopyLayout("async_copy_12k", "hbm", "host", LARGE_BLOCK_BYTES),
+    CopyLayout("async_copy_4k", SMALL_BLOCK_BYTES),
+    CopyLayout("async_copy_8k", MEDIUM_BLOCK_BYTES),
+    CopyLayout("async_copy_12k", LARGE_BLOCK_BYTES),
 )
 
 
 class TestBatchTransfer012:
     """
     单节点双进程，由 rank0 以 batch_transfer_copy 提交异步批量读任务，源数据位于 rank1。
-    将 rank1 的 3 个块读至 rank0：HBM→HOST 4 KiB、HOST→HBM 8 KiB、HBM→HOST 12 KiB。
+    将 rank1 HBM 的 3 个块读至 rank0 HBM：4 KiB、8 KiB、12 KiB，合计 24 KiB。
     两端以 batch_register_memory 注册全部区间；源预置数据、目标填充不同数据并保留 guard。
     提交返回 batch id 后由 batch_transfer_status_query 轮询到完成，再逐块校验目标数据、
     rank1 源数据与两端 guard 均正确。
     """
 
-    APIS = ("batch_transfer_copy", "batch_transfer_status_query", "batch_register_memory")
-    PROTOCOLS = ("device_rdma",)
     SOURCE_RANK = 1
     SEED = 212
 

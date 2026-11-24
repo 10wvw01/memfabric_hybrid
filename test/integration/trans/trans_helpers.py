@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 GUARD_BYTES = 64
 REGISTER_ALIGNMENT = 2 * 1024 * 1024
+BATCH_REGIONS = 3
 POISON = 0x3C
 GUARD = 0xA5
 BATCH_POLL_INTERVAL_SECONDS = 0.001
@@ -43,28 +44,43 @@ def wait_batch_copy(ctx, batch_id):
 
 @dataclass(frozen=True)
 class CopyLayout:
-    """One payload, declared from the source rank's perspective."""
+    """One HBM payload."""
 
     name: str
-    source_memory: str
-    target_memory: str
     size: int
 
 
-class Block:
-    """Owns an aligned registration region with payload guards."""
+class HbmPool:
+    def __init__(self, torch):
+        capacity = (1 + BATCH_REGIONS) * REGISTER_ALIGNMENT
+        raw = torch.empty(capacity + REGISTER_ALIGNMENT, dtype=torch.uint8, device="npu")
+        offset = (-raw.data_ptr()) % REGISTER_ALIGNMENT
+        self.region = raw[offset : offset + capacity]
 
-    def __init__(self, ctx, name, memory, size):
-        device = "npu" if memory == "hbm" else "cpu"
-        capacity = _align(size + 2 * GUARD_BYTES, REGISTER_ALIGNMENT)
-        self.ctx, self.name, self.size, self.capacity = ctx, name, size, capacity
-        self.raw = ctx.torch.empty(capacity + REGISTER_ALIGNMENT, dtype=ctx.torch.uint8, device=device)
-        offset = (-self.raw.data_ptr()) % REGISTER_ALIGNMENT
-        self.region = self.raw[offset : offset + capacity]
+    def register(self, ctx):
+        start = self.region.data_ptr()
+        checked("register_memory", ctx.engine.register_memory(start, REGISTER_ALIGNMENT))
+        addresses = [start + slot * REGISTER_ALIGNMENT for slot in range(1, BATCH_REGIONS + 1)]
+        checked(
+            "batch_register_memory", ctx.engine.batch_register_memory(addresses, [REGISTER_ALIGNMENT] * BATCH_REGIONS)
+        )
+        ctx.step(f"HBM_REGISTERED base={start:#x} region_bytes={REGISTER_ALIGNMENT} regions={1 + BATCH_REGIONS}")
+
+    def block(self, ctx, name, size, slot):
+        guarded_size = size + 2 * GUARD_BYTES
+        if not 0 <= slot <= BATCH_REGIONS or size <= 0 or guarded_size > REGISTER_ALIGNMENT:
+            raise ValueError(f"{name}: HBM block does not fit pool, slot={slot}, size={size}")
+        offset = slot * REGISTER_ALIGNMENT
+        return Block(ctx, name, size, self.region[offset : offset + guarded_size])
+
+
+class Block:
+    """A payload and its guards within one registered region."""
+
+    def __init__(self, ctx, name, size, region):
+        self.ctx, self.name, self.size, self.region = ctx, name, size, region
         self.region_ptr = self.region.data_ptr()
         self.ptr = self.region_ptr + GUARD_BYTES
-        if self.region_ptr % REGISTER_ALIGNMENT:
-            raise AssertionError(f"{name}: registration region is not aligned")
 
     def expected(self, seed):
         generator = self.ctx.torch.Generator(device="cpu").manual_seed(seed + _name_seed(self.name))
@@ -73,7 +89,7 @@ class Block:
     def set_source(self, seed):
         values = self.expected(seed)
         self.region.fill_(GUARD)
-        self.region[GUARD_BYTES : GUARD_BYTES + self.size].copy_(values.to(self.region.device))
+        self.region[GUARD_BYTES : GUARD_BYTES + self.size].copy_(values)
 
     def set_target(self):
         self.region.fill_(GUARD)
@@ -116,25 +132,33 @@ class CopyBuffers:
 
 
 def prepare_copy(ctx, layout, source_rank, seed, registration="single"):
-    """Allocate, seed, register, exchange descriptors, and synchronize one copy layout."""
+    """Seed views of registered HBM and exchange one copy layout."""
     layout = tuple(layout)
+    if registration == "single" and len(layout) == 1:
+        first_slot = 0
+    elif registration == "batch" and 1 <= len(layout) <= BATCH_REGIONS:
+        first_slot = 1
+    else:
+        raise ValueError(f"invalid copy layout: registration={registration}, blocks={len(layout)}")
+    pool = ctx.registered_hbm()
     blocks = {}
-    for item in layout:
-        memory = item.source_memory if ctx.rank == source_rank else item.target_memory
-        block = Block(ctx, item.name, memory, item.size)
-        ctx.retain(block)
+    for slot, item in enumerate(layout, first_slot):
+        block = pool.block(ctx, item.name, item.size, slot)
         if ctx.rank == source_rank:
             block.set_source(seed)
         else:
             block.set_target()
         blocks[item.name] = block
-    _register(ctx, blocks, registration)
     ctx.npu.synchronize()
+    return CopyBuffers(blocks, exchange_buffers(ctx, blocks), source_rank, seed, layout)
+
+
+def exchange_buffers(ctx, blocks):
     ctx.sync()
     descriptor = {"session": ctx.session(), "ptrs": {name: block.ptr for name, block in blocks.items()}}
     peer = ctx.exchange(descriptor)
     ctx.sync()
-    return CopyBuffers(blocks, peer, source_rank, seed, layout)
+    return peer
 
 
 def verify_copy(ctx, buffers, case_name):
@@ -177,23 +201,6 @@ def destroy_stream(ctx, stream):
     checked("acl.rt.synchronize_stream", ctx.acl.rt.synchronize_stream(stream))
     checked("acl.rt.destroy_stream", ctx.acl.rt.destroy_stream(stream))
     ctx.streams.remove(stream)
-
-
-def _register(ctx, blocks, registration):
-    if registration == "single":
-        for block in blocks.values():
-            checked(f"register_memory({block.name})", ctx.engine.register_memory(block.region_ptr, block.capacity))
-        return
-    if registration == "batch":
-        addresses = [block.region_ptr for block in blocks.values()]
-        capacities = [block.capacity for block in blocks.values()]
-        checked("batch_register_memory", ctx.engine.batch_register_memory(addresses, capacities))
-        return
-    raise ValueError(f"unknown registration mode: {registration}")
-
-
-def _align(value, alignment):
-    return (value + alignment - 1) // alignment * alignment
 
 
 def _name_seed(name):

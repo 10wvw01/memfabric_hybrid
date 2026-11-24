@@ -16,9 +16,6 @@ class TestTransfer008:
     最终校验两个 rank 的会话端口均非 0，且不涉及块注册、数据或 guard 校验。
     """
 
-    APIS = ("initialize", "get_rpc_port")
-    PROTOCOLS = ("device_rdma", "sdma", "device_urma")
-
     def test_initialize_and_rpc_port(self, trans_pool):
         trans_pool.run(type(self))
 
@@ -30,7 +27,7 @@ class TestTransfer008:
         if self.probe.get_rpc_port() != 0:
             raise AssertionError("get_rpc_port before initialize must return 0")
         for role, session in (("", "127.0.0.1:0"), ("Prefill", ""), ("Decode", "x" * 1024)):
-            if self.probe.initialize("tcp://127.0.0.1", session, role, ctx.rank, ctx._data_op) == 0:
+            if self.probe.initialize("tcp://127.0.0.1", session, role, ctx.device_id, ctx._data_op) == 0:
                 raise AssertionError(f"initialize unexpectedly accepted role={role!r}, session={session!r}")
         self.probe.destroy()
         self.probe.unInitialize()

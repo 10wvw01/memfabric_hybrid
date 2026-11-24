@@ -27,7 +27,7 @@ from config import (
     skip_reason,
     validate_config,
 )
-from helpers import detect_chip, select_devices
+from ascend_devices import detect_chip, select_devices
 
 LOG = logging.getLogger(__name__)
 _BM_RUN = pytest.StashKey["BmRun"]()
@@ -80,7 +80,14 @@ def pytest_addoption(parser):
     group.addoption("--bm-protocol", default=None, choices=tuple(PROTOCOL_DATA_OP_TYPE))
     group.addoption("--bm-store-url", default=COMMON["store_url"])
     group.addoption("--bm-nic", default=COMMON["nic"])
-    group.addoption("--bm-devices", nargs=2, type=int, default=None, metavar=("RANK0", "RANK1"))
+    group.addoption(
+        "--bm-devices",
+        nargs=2,
+        type=int,
+        default=None,
+        metavar=("RANK0", "RANK1"),
+        help="Indices into ASCEND_RT_VISIBLE_DEVICES, or Ascend logical device IDs when unset",
+    )
     group.addoption(
         "--bm-enable-56bit",
         type=_boolean,
@@ -151,6 +158,18 @@ def pytest_runtest_setup(item):
         _skip_after_failure(item)
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    result = yield
+    if nextitem is not None and _is_bm_item(item) and not _is_bm_item(nextitem):
+        last_bm_item = next(candidate for candidate in reversed(item.session.items) if _is_bm_item(candidate))
+        if item is last_bm_item:
+            cleanup_error = item.config.stash[_BM_RUN].close_pool()
+            if cleanup_error is not None:
+                raise cleanup_error
+    return result
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
@@ -172,19 +191,16 @@ def shared_pool(request):
             chip = detect_chip()
             if chip is None:
                 raise pytest.UsageError("Unable to auto-detect chip; pass --bm-chip explicitly")
-        devices = request.config.getoption("--bm-devices")
-        if devices is None:
-            if sys.platform == "linux" and "ASCEND_RT_VISIBLE_DEVICES" not in os.environ:
-                physical = select_devices(2)
-                if physical is None:
-                    raise pytest.UsageError("Unable to select idle devices; pass --bm-devices explicitly")
-                os.environ["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(map(str, physical))
-            devices = COMMON["devices"]
-        LOG.info(
-            "ASCEND_RT_VISIBLE_DEVICES=%s; process device indices=%s",
-            os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "unset"),
-            devices,
-        )
+        requested = request.config.getoption("--bm-devices")
+        devices = requested or COMMON["devices"]
+        if sys.platform == "linux":
+            try:
+                devices = select_devices(chip, requested=requested, count=2)
+            except ValueError as exc:
+                raise pytest.UsageError(str(exc)) from exc
+            if devices is None:
+                raise pytest.UsageError("Unable to select two healthy Ascend devices; pass --bm-devices explicitly")
+        LOG.info("BM worker device IDs: %s", devices)
         selected = _config(request.config, devices, chip)
         reason = skip_reason(selected, chip)
         if reason:

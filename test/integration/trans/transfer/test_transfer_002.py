@@ -13,35 +13,34 @@ from ..trans_helpers import CopyLayout, checked, prepare_copy, verify_copy
 class TestTransfer002:
     """
     单节点双进程，由 rank0 发起 transfer_sync_write 单块同步写。
-    将 rank0 本地 1 个 64 KiB HBM 块写入 rank1 对端 1 个 64 KiB HOST 块。
+    将 rank0 本地 1 个 1 MiB HBM 块写入 rank1 对端 1 个 1 MiB HBM 块。
     两端以 register_memory 注册区间；源预置数据、目标填充不同数据并保留 guard。
     写入后校验目标数据、源数据与两端 guard 均正确。
     """
 
-    APIS = ("transfer_sync_write", "register_memory")
-    PROTOCOLS = ("device_rdma",)
     SOURCE_RANK = 0
     SEED = 102
-    BLOCK_BYTES = 64 << 10
+    BLOCK_BYTES = 1 << 20
 
-    def test_sync_single_write_host(self, trans_pool):
+    def test_sync_single_write_hbm_1mib(self, trans_pool):
         trans_pool.run(type(self))
 
     def setup(self, ctx):
-        self.buffers = prepare_copy(
-            ctx, (CopyLayout("write_host", "hbm", "host", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED
-        )
+        self.buffers = prepare_copy(ctx, (CopyLayout("write_hbm_1mib", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED)
 
     def run(self, ctx):
         if ctx.rank == 0:
             checked(
                 "transfer_sync_write",
                 ctx.engine.transfer_sync_write(
-                    self.buffers.peer["session"], self.buffers.local_ptrs()[0], self.buffers.peer_ptrs()[0], 65536
+                    self.buffers.peer["session"],
+                    self.buffers.local_ptrs()[0],
+                    self.buffers.peer_ptrs()[0],
+                    self.BLOCK_BYTES,
                 ),
             )
         ctx.sync()
-        verify_copy(ctx, self.buffers, "sync_single_write_host")
+        verify_copy(ctx, self.buffers, "sync_single_write_hbm_1mib")
 
     def teardown(self, ctx):
         pass

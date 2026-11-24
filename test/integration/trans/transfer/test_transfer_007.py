@@ -7,19 +7,17 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 
-from ..trans_helpers import CopyLayout, checked, prepare_copy, verify_copy
+from ..trans_helpers import REGISTER_ALIGNMENT, CopyLayout, checked, prepare_copy, verify_copy
 
 
 class TestTransfer007:
     """
     单节点双进程，验证已注册单块依次 unregister_memory、register_memory 后仍可传输。
-    两端各保留 1 个 64 KiB HBM 块；rank0 先注销再重新注册本地区间，并发起 transfer_sync_write。
+    两端在新引擎建链前注销并重新注册 HBM 区间；rank0 对 64 KiB 块发起 transfer_sync_write。
     源预置数据、目标填充不同数据并保留 guard，重新注册后写入 rank1 对端块。
     写入后校验目标数据、源数据与两端 guard 均正确。
     """
 
-    APIS = ("register_memory", "unregister_memory", "transfer_sync_write")
-    PROTOCOLS = ("device_rdma", "sdma")
     SOURCE_RANK = 0
     SEED = 301
     BLOCK_BYTES = 64 << 10
@@ -28,12 +26,12 @@ class TestTransfer007:
         trans_pool.run(type(self))
 
     def setup(self, ctx):
-        self.buffers = prepare_copy(
-            ctx, (CopyLayout("reregister", "hbm", "hbm", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED
-        )
+        ctx.close_engine()
+        ctx.start_engine()
+        self.buffers = prepare_copy(ctx, (CopyLayout("reregister", self.BLOCK_BYTES),), self.SOURCE_RANK, self.SEED)
         self.block = self.buffers.blocks["reregister"]
         checked("unregister_memory", ctx.engine.unregister_memory(self.block.region_ptr))
-        checked("register_memory", ctx.engine.register_memory(self.block.region_ptr, self.block.capacity))
+        checked("register_memory", ctx.engine.register_memory(self.block.region_ptr, REGISTER_ALIGNMENT))
         ctx.sync()
 
     def run(self, ctx):
