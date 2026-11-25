@@ -188,7 +188,7 @@ config.reserve_size = 1 << 30
 config.alloc_size = 1 << 30
 ```
 
-详见 [AICPU 示例](../../../../../examples/kv_offload/aicpu_offload/README.md)。
+详见 [AICPU 示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/aicpu_offload/README.md)。
 
 #### OffloadConfig类
 

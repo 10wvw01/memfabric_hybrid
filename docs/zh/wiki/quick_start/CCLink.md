@@ -3,9 +3,9 @@
 > [!NOTE] 说明
 > 下述步骤仅供参考，具体操作请以 [升级指导书](https://support.huawei.com/enterprise/zh/ascend-computing/lingqu-computing-network-pid-258003841) 和运维人员为准。
 
-## 1520环境升级前检查
+## 1520交换机环境升级前检查
 
-登录1520 L1之后，可以在1520上执行以下命令，反查L1物理设备的ESN，以便确保此L1确为待操作服务器上的交换机，查询示例结果如下：
+登录1520交换机 L1之后，可以在1520交换机上执行以下命令，反查L1物理设备的ESN，以便确保此L1确为待操作服务器上的交换机，查询示例结果如下：
 
 ```bash
 display device esn

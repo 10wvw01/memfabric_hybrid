@@ -72,7 +72,6 @@ nav:
           - 开发与发布节奏原则: wiki/developer_guide/workflow/开发与发布节奏原则.md
           - GitCode 自动 Release: wiki/developer_guide/workflow/gitcode_release_workflow.md
   - FAQ:
-      - wiki/FAQ/index.md
       - 常见问题及解决办法: wiki/FAQ/FAQ.md
       - HOST_SHM 内存分配 FAQ: wiki/FAQ/HOST_SHM 内存分配 FAQ.md
       - 1825 RDMA IPv4 / IPv6 快速开始: wiki/FAQ/1825-rdma-ipv4-ipv6-quickstart.md
