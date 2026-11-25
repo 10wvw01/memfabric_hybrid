@@ -13,7 +13,6 @@
 #include "hybm_big_mem.h"
 #include "hybm_device_copy.h"
 #include "vendor/vendor_api.h"
-#include "vendor/ascend/dl_hal_api.h"
 #include "acc_offload_launch.h"
 #include "acc_offload_entry_manager.h"
 #include "acc_offload_local_dram_aicpu_entry.h"
@@ -89,26 +88,15 @@ int32_t AccOffloadLocalDramAicpuEntry::CreateUrmaPool(const hybm_options &option
     if (ret != OFFLOAD_OK) {
         return ret;
     }
-    ret = ConnectUrmaEntities();
+    // Cache the DVA before the device entity imports the pool and replaces its GVA record.
+    ret = hybm_gva_to_va(reinterpret_cast<uint64_t>(base_), HYBM_MEM_TYPE_DEVICE, &dvaBase_);
     if (ret != OFFLOAD_OK) {
+        OFFLOAD_LOG_ERROR("query pool device mapping failed, device=" << deviceId_
+                                                                      << " base=" << static_cast<void *>(base_)
+                                                                      << " size=" << size_ << " ret=" << ret);
         return ret;
     }
-
-    ret = VendorApi::Api()->GetLogicDevIdByUserDevId(deviceId_, &logicDevId_);
-    if (ret != OFFLOAD_OK) {
-        OFFLOAD_LOG_ERROR("get logical device failed, device=" << deviceId_ << " ret=" << ret);
-        return ret;
-    }
-
-    void *dva = nullptr;
-    ret = DlHalApi::HalHostRegister(base_, size_, HOST_MEM_MAP_DEV, logicDevId_, &dva);
-    if (ret != OFFLOAD_OK) {
-        OFFLOAD_LOG_ERROR("register device mapping failed, base=" << base_ << " size=" << size_ << " ret=" << ret);
-        return ret;
-    }
-
-    dvaBase_ = reinterpret_cast<uint64_t>(dva);
-    return OFFLOAD_OK;
+    return ConnectUrmaEntities();
 }
 
 int32_t AccOffloadLocalDramAicpuEntry::ConnectUrmaEntities()
@@ -195,13 +183,7 @@ void AccOffloadLocalDramAicpuEntry::ReleaseBackendResources()
         deviceEntity_ = nullptr;
     }
 
-    if (dvaBase_ != 0) {
-        auto ret = DlHalApi::HalHostUnregisterEx(base_, logicDevId_, HOST_MEM_MAP_DEV);
-        if (ret != OFFLOAD_OK) {
-            OFFLOAD_LOG_ERROR("unregister device mapping failed, base=" << base_ << " ret=" << ret);
-        }
-        dvaBase_ = 0;
-    }
+    dvaBase_ = 0;
 }
 
 } // namespace ock::offload

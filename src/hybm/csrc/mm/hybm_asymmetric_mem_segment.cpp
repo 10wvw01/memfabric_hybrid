@@ -187,10 +187,16 @@ Result AsymmetricMemSegment::RegisterMemory(const void *addr, uint64_t size, Mem
     const uint64_t gvmStart =
         socType_ == AscendSocType::ASCEND_950 ? HYBM_GLOBAL_GVM_START_ADDR_A5 : HYBM_GLOBAL_GVM_START_ADDR;
     if (va >= gvmStart && va < gvmStart + HYBM_GVM_MAX_POOL_SIZE) {
-        // 分配记录 HVA/DVA=allocAddr；导入记录 HVA=0、DVA=lva——按 DVA 查询对两种 rank 均命中
-        auto [allocInfo, found] = HybmVaManager::GetInstance().FindAllocByVa(va, HVM_DVA);
-        if (found && allocInfo.base.va[HVM_DVA] != 0) {
-            regBase = allocInfo.base.va[HVM_DVA];
+        auto allocation = HybmVaManager::GetInstance().FindAllocByVa(va, HVM_HVA);
+        auto addressType = HVM_HVA;
+        if (!allocation.second || allocation.first.IsImported() ||
+            allocation.first.base.memType != HYBM_MEM_TYPE_HOST) {
+            allocation = HybmVaManager::GetInstance().FindAllocByVa(va, HVM_DVA);
+            addressType = HVM_DVA;
+        }
+        const auto &[allocInfo, found] = allocation;
+        if (found && allocInfo.base.va[addressType] != 0) {
+            regBase = allocInfo.base.va[addressType];
             regSize = allocInfo.base.size;
             BM_LOG_INFO("expand registration to alloc interval: rankId=" << options_.rankId << " addr=" << VaToStr(va)
                                                                          << " size=" << size << " regBase="

@@ -595,8 +595,10 @@ Result HybmConnBasedSegment::MapSlice(void *&mapped, void *sliceAddr, uint64_t l
         }
     }
 
-    uint32_t needReg = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK | HYBM_DOP_TYPE_MTE;
-    if (options_.dataOpType & needReg) {
+    bool offloadReg = (options_.scene == HYBM_SCENE_OFFLOAD) && (options_.dataOpType & HYBM_DOP_TYPE_HOST_URMA);
+    bool needReg = options_.dataOpType & (HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK | HYBM_DOP_TYPE_MTE);
+    bool needDeviceMapping = needReg || offloadReg;
+    if (needDeviceMapping) {
         auto ret = DlHalApi::HalHostRegister(mapped, size, HOST_MEM_MAP_DEV, logicDeviceId_, &dva);
         if (ret != BM_OK) {
             BM_LOG_ERROR("register host va failed, ret:" << ret);
@@ -607,7 +609,7 @@ Result HybmConnBasedSegment::MapSlice(void *&mapped, void *sliceAddr, uint64_t l
     int ret = HybmVaManager::GetInstance().AddVaInfo({gva, (uint64_t)dva, (uint64_t)mapped, size, HYBM_MEM_TYPE_HOST});
     if (ret != 0) {
         BM_LOG_ERROR("AddVaInfo failed, size: " << size << " ret: " << ret);
-        if (options_.dataOpType & needReg) {
+        if (needDeviceMapping) {
             DlHalApi::HalHostUnregisterEx(mapped, logicDeviceId_, HOST_MEM_MAP_DEV);
         }
         FreeAllocatedMemory(mapped, size, allocMethod);
@@ -743,10 +745,12 @@ Result HybmConnBasedSegment::ReleaseSliceMemory(const MemSlicePtr &slice) noexce
 
 #if defined(ASCEND_NPU)
     uint32_t needUnregister = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK | HYBM_DOP_TYPE_MTE;
+    const bool offloadHostMapping = slice->gva_ != 0U && options_.scene == HYBM_SCENE_OFFLOAD &&
+                                    (options_.dataOpType & HYBM_DOP_TYPE_HOST_URMA) != 0U;
     const bool needsDeviceUnregister =
         clusterRole_ == HYBM_CLUSTER_ROLE_DEFAULT || (slice->gva_ == 0 && slice->memType_ == HYBM_MEM_TYPE_HOST);
     if (needsDeviceUnregister && slice->memType_ == HYBM_MEM_TYPE_HOST && slice->size_ > 0 &&
-        (options_.dataOpType & needUnregister) != 0) {
+        ((options_.dataOpType & needUnregister) != 0 || offloadHostMapping)) {
         auto unregRet =
             DlHalApi::HalHostUnregisterEx(reinterpret_cast<void *>(slice->vAddress_), logicDeviceId_, HOST_MEM_MAP_DEV);
         if (unregRet != 0) {
