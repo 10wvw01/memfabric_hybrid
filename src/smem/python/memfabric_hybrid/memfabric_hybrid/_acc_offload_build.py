@@ -271,7 +271,7 @@ def _build_launch(tmp_dir, src_dir, cfg, torch_env, ascend_home, kern_a, deadlin
             "g++",
             "-c",
             "-fPIC",
-            "-std=c++17",
+            "-std=c++20",
             "-O3",
             "-fstack-protector-strong",
             "-Wno-unused-parameter",
