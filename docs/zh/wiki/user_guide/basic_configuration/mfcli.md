@@ -70,7 +70,7 @@ mfcli kernel uninstall
 
 NPU 类型的 wheel 包内置 acc_offload 算子源码，安装编译为扩展库 `libmf_hybm_accoffload.so` 后，`memfabric_hybrid.offload` 的稀疏拷贝等能力才可用。
 
-`mfcli kernel install` 会在安装 AICPU 算子的同时编译安装该扩展库；环境不支持时（如 910B 芯片）自动跳过，不影响 AICPU 算子安装。
+`mfcli kernel install` 会在安装 AICPU 算子的同时编译安装该扩展库；缺少 torch/torch_npu 或 SoC 类型不受支持时自动跳过，不影响 AICPU 算子安装。A2 会编译描述符算子和传输启动适配层。
 
 如果环境无法自动检测 SoC 类型，请通过 `--soc-version` 显式指定：
 
@@ -79,6 +79,10 @@ mfcli kernel install --soc-version A3
 ```
 
 取值：`A2` / `A3` / `A5`。不指定时自动检测 SoC 类型。
+
+A3 的 acc_offload 初始化算子使用 CANN 自带的 AICPU 交叉工具链。请确保
+`${ASCEND_HOME_PATH}/toolkit/toolchain/hcc` 下的 `bin` 和 `sysroot` 完整；
+编译时会显式使用该工具链和目标头文件，支持在 x86_64 主机上构建 AICPU 算子。
 
 通过 `mfcli kernel info` 查看扩展库的安装状态和安装路径。
 

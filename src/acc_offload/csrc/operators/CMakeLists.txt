@@ -42,11 +42,14 @@ elseif (SOC_VERSION MATCHES "^ascend910")
     if (NOT ACC_OFFLOAD_AICPU_COMPILER)
         message(FATAL_ERROR "acc_offload: bisheng not found in PATH or CANN toolkit")
     endif ()
+    set(AICPU_TOOLCHAIN_DIR "${ASCEND_HOME_PATH}/toolkit/toolchain/hcc")
     set(AICPU_INIT_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/acc_offload_aicpu_initialize.o")
     set(AICPU_INIT_LAUNCH_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/acc_offload_aicpu_initialize_launch.o")
     add_custom_command(
         OUTPUT "${AICPU_INIT_OBJECT}" "${AICPU_INIT_LAUNCH_OBJECT}"
         COMMAND "${ACC_OFFLOAD_AICPU_COMPILER}" -c -O2 -fPIC -x aicpu --cce-aicpu-no-firmware
+            "--cce-aicpu-sysroot=${AICPU_TOOLCHAIN_DIR}/sysroot"
+            "--cce-aicpu-toolkit-path=${AICPU_TOOLCHAIN_DIR}/bin"
             "${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_aicpu_initialize.cc" -o "${AICPU_INIT_OBJECT}"
         COMMAND "${ACC_OFFLOAD_AICPU_COMPILER}" -c -O2 -fPIC -x asc --npu-arch=dav-2201
             "${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_aicpu_initialize.cpp" -o "${AICPU_INIT_LAUNCH_OBJECT}"
