@@ -209,8 +209,13 @@ TEST_F(EtcdStateStoreTest, PersistStatesWritesSerializedData)
     uint32_t maxRanks = 3;
     EXPECT_EQ(store_->PersistStates(states, maxRanks), SUCCESS);
 
-    ASSERT_EQ(backend_->putKeys.size(), 1U);
+    ASSERT_EQ(backend_->putKeys.size(), 2U);
     EXPECT_EQ(backend_->putKeys[0], "/memfabric_hybrid/group_manager/states");
+    EXPECT_EQ(backend_->putKeys[1], "/memfabric_hybrid/group_manager/alive_ranks");
+
+    std::unordered_set<uint32_t> alive;
+    ASSERT_EQ(store_->LoadAliveRanks(alive), SUCCESS);
+    EXPECT_EQ(alive, (std::unordered_set<uint32_t>{0U, 1U}));
 
     std::vector<RankState> loaded;
     uint32_t loadedMaxRanks = 0;

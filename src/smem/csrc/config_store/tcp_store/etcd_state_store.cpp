@@ -172,7 +172,24 @@ StoreErrorCode EtcdStateStore::PersistStates(const std::vector<RankState> &state
     if (ret != StoreErrorCode::SUCCESS) {
         return ret;
     }
-    return PutWithRetry(backend_, keyStates, data, 0);
+    ret = PutWithRetry(backend_, keyStates, data, 0);
+    if (ret != StoreErrorCode::SUCCESS) {
+        return ret;
+    }
+    // alive_ranks 由同一份 states 快照派生并随 states 一起落盘，避免断链等路径漏写导致两份数据分叉。
+    std::unordered_set<uint32_t> alive;
+    uint32_t n = std::min(maxRanks, static_cast<uint32_t>(states.size()));
+    for (uint32_t i = 0; i < n; ++i) {
+        if (states[i] == RANK_ACTIVE || states[i] == RANK_CHECKED_IN) {
+            alive.insert(i);
+        }
+    }
+    ret = PersistAliveRanks(alive);
+    if (ret != StoreErrorCode::SUCCESS) {
+        STORE_LOG_ERROR("etcd persist alive ranks failed after states, aliveCount: " << alive.size() << ", ret: "
+                                                                                     << static_cast<int>(ret));
+    }
+    return ret;
 }
 
 StoreErrorCode EtcdStateStore::PersistAliveRanks(const std::unordered_set<uint32_t> &alive) noexcept

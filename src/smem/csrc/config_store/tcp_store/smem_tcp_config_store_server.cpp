@@ -1996,11 +1996,6 @@ Result AccStoreServer::HandleControlJoin(const ock::acc::AccTcpRequestContext &c
         if (r != StoreErrorCode::SUCCESS) {
             STORE_LOG_ERROR("etcd persist rank roles failed: " << static_cast<int>(r));
         }
-        auto alive = groupManager_->GetAliveRanks();
-        r = etcdStore_->PersistAliveRanks(std::unordered_set<uint32_t>(alive.begin(), alive.end()));
-        if (r != StoreErrorCode::SUCCESS) {
-            STORE_LOG_ERROR("etcd persist alive ranks failed: " << static_cast<int>(r));
-        }
     }
     ReplyWithMessage(context, StoreErrorCode::SUCCESS, "success");
     return SM_OK;
@@ -2034,11 +2029,6 @@ Result AccStoreServer::HandleControlLeave(const ock::acc::AccTcpRequestContext &
         r = etcdStore_->DeleteRank(rankId);
         if (r != StoreErrorCode::SUCCESS) {
             STORE_LOG_ERROR("etcd delete rank failed: " << static_cast<int>(r));
-        }
-        auto aliveVec = groupManager_->GetAliveRanks();
-        r = etcdStore_->PersistAliveRanks(std::unordered_set<uint32_t>(aliveVec.begin(), aliveVec.end()));
-        if (r != StoreErrorCode::SUCCESS) {
-            STORE_LOG_ERROR("etcd persist alive ranks failed: " << static_cast<int>(r));
         }
     }
     ReplyWithMessage(context, StoreErrorCode::SUCCESS, "success");
