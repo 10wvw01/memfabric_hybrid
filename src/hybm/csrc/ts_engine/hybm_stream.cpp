@@ -250,14 +250,31 @@ void HybmStream::Destroy()
     inited_ = false;
 }
 
-std::string PrintSqe(const rtStarsSqe_t *sqe)
+std::string PrintSqe(const StreamTask &task)
 {
-    const uint32_t *const cmd = reinterpret_cast<const uint32_t *>(sqe);
     std::ostringstream info;
-    for (size_t i = 0UL; i < (sizeof(rtStarsSqe_t) / sizeof(uint32_t)); i++) {
-        info << " " << std::setw(HYBM_SQE_PRINT_WIDTH) << std::setfill('0') << std::hex << cmd[i];
+    uint64_t src = 0;
+    uint64_t dst = 0;
+    uint64_t size = 0;
+    if (task.type == STREAM_TASK_TYPE_SDMA) {
+        const auto &sqe = task.sqe.memcpyAsyncSqe;
+        src = (static_cast<uint64_t>(sqe.src_addr_high) << UINT32_BIT_NUM) | sqe.src_addr_low;
+        dst = (static_cast<uint64_t>(sqe.dst_addr_high) << UINT32_BIT_NUM) | sqe.dst_addr_low;
+        size = sqe.length;
+    } else if (task.type == STREAM_TASK_TYPE_DAVID_SDMA) {
+        const auto &stride = task.sqe.davidMemcpySqe.u.strideMode0;
+        src = (static_cast<uint64_t>(stride.srcAddrHigh) << UINT32_BIT_NUM) | stride.srcAddrLow;
+        dst = (static_cast<uint64_t>(stride.dstAddrHigh) << UINT32_BIT_NUM) | stride.dstAddrLow;
+        size = stride.lengthMove;
+    } else {
+        const uint32_t *const cmd = reinterpret_cast<const uint32_t *>(&task.sqe);
+        for (size_t i = 0UL; i < (sizeof(rtStarsSqe_t) / sizeof(uint32_t)); i++) {
+            info << " " << std::setw(HYBM_SQE_PRINT_WIDTH) << std::setfill('0') << std::hex << cmd[i];
+        }
+        return info.str();
     }
 
+    info << " src:0x" << std::hex << src << " dst:0x" << dst << " size:" << std::dec << size;
     return info.str();
 }
 
@@ -292,7 +309,7 @@ int32_t HybmStream::SubmitTasks(const StreamTask &tasks) noexcept
         return BM_DL_FUNCTION_FAILED;
     }
 
-    BM_LOG_DEBUG("submit task type:" << tasks.type << " sqe:" << PrintSqe(&(taskList_[taskId].sqe)));
+    BM_LOG_DEBUG("submit task type:" << tasks.type << " sqe:" << PrintSqe(taskList_[taskId]));
     return BM_OK;
 }
 
@@ -399,7 +416,7 @@ int32_t HybmStream::ReceiveCqe(uint32_t &lastTask)
                              << " cqeErrorCode:" << reportInfo[idx].errorCode << "(" << GetCqeErrorStr(reportInfo[idx])
                              << ") cqeErrorType:" << static_cast<uint32_t>(reportInfo[idx].errorType));
                 retFlag = BM_ERROR;
-                BM_LOG_ERROR("task sqe:" << PrintSqe(&taskList_[reportInfo[idx].taskId].sqe));
+                BM_LOG_ERROR("task sqe:" << PrintSqe(taskList_[reportInfo[idx].taskId]));
             }
         }
 
@@ -452,7 +469,7 @@ int HybmStream::Synchronize(uint32_t task) noexcept
     if (retry >= MAX_RETRY) {
         BM_LOG_ERROR("Synchronize timeout, streamId: " << streamId_ << " sqHead: " << sqHead_ << " sqTail: " << sqTail_
                                                        << " task: " << task << " retry: " << retry);
-        BM_LOG_ERROR("last task sqe:" << PrintSqe(&taskList_[sqHead_].sqe));
+        BM_LOG_ERROR("last task sqe:" << PrintSqe(taskList_[sqHead_]));
         return BM_TIMEOUT;
     }
     return ret;
