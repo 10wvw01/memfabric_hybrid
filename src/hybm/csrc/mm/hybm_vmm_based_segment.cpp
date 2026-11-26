@@ -633,6 +633,9 @@ Result HybmVmmBasedSegment::Mmap() noexcept
         }
 
         if (!options_.shared || !CanSdmaReaches(im.superPodId, im.serverId, im.devicePhyId)) {
+            if (gvaOnlyImports_.count({im.rankId, im.gva}) != 0) {
+                continue;
+            }
             // A2 device_rdma 跨机访问适配
             // The imported registration only records the GVA: device_rdma never accesses HVM_DVA, hence DVA/HVA are 0
             // 防止copy的时候地址被TransformVa转换，Transport就找不到 Lkey/Rkey
@@ -643,6 +646,7 @@ Result HybmVmmBasedSegment::Mmap() noexcept
                 BM_LOG_ERROR("AddVaInfo failed:" << ret << " gva:" << VaToStr(im.gva) << " size:" << im.size);
                 return ret;
             }
+            gvaOnlyImports_.emplace(im.rankId, im.gva);
             continue;
         }
 
@@ -723,11 +727,6 @@ Result HybmVmmBasedSegment::Mmap() noexcept
 
 Result HybmVmmBasedSegment::Unmap() noexcept
 {
-    if (!options_.shared) {
-        BM_LOG_INFO("no need to share, skip unmap");
-        return BM_OK;
-    }
-
     for (auto it : mappedGvaMem_) {
         auto deviceVa = HybmVaManager::GetInstance().TransformVa(it.first, HVM_GVA, HVM_DVA);
         DlHalApi::HalMemUnmap(reinterpret_cast<void *>(deviceVa));
@@ -735,6 +734,10 @@ Result HybmVmmBasedSegment::Unmap() noexcept
         HybmVaManager::GetInstance().RemoveOneVaInfo(it.first);
     }
     mappedGvaMem_.clear();
+    for (const auto &entry : gvaOnlyImports_) {
+        HybmVaManager::GetInstance().RemoveOneVaInfo(entry.second, 0, 0);
+    }
+    gvaOnlyImports_.clear();
     sdmaReachableRanks_.clear();
     // 拆链后不应残留待映射项：失败重试期间 imports_ 会保留未完成项，若此后再次 hybm_mmap 会把旧项误映射；
     // 这里随完整 unmapping 一并丢弃（对端下线由 RemoveImported 按 rank 单独清理）。
@@ -744,18 +747,20 @@ Result HybmVmmBasedSegment::Unmap() noexcept
 
 Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) noexcept
 {
-    if (!options_.shared) {
-        BM_LOG_INFO("no need to share, skip remove");
-        return BM_OK;
-    }
     for (auto &rank : ranks) {
-        if (rank >= options_.rankCnt) {
+        if (options_.shared && rank >= options_.rankCnt) {
             BM_LOG_ERROR("input rank is invalid! rank:" << rank << " rankSize:" << options_.rankCnt);
             return BM_INVALID_PARAM;
         }
     }
 
     for (auto &rank : ranks) {
+        auto gvaOnly = gvaOnlyImports_.lower_bound({rank, 0});
+        while (gvaOnly != gvaOnlyImports_.end() && gvaOnly->first == rank) {
+            HybmVaManager::GetInstance().RemoveOneVaInfo(gvaOnly->second, 0, 0);
+            gvaOnly = gvaOnlyImports_.erase(gvaOnly);
+        }
+
         uint64_t gvaLocal = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rank;
         auto it = mappedGvaMem_.lower_bound(gvaLocal);
         auto st = it;

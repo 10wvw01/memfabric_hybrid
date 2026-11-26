@@ -12,6 +12,7 @@
 #ifndef MF_HYBRID_HYBM_VMM_BASED_SEGMENT_H
 #define MF_HYBRID_HYBM_VMM_BASED_SEGMENT_H
 
+#include <set>
 #include <unordered_set>
 
 #include "hybm_mem_segment.h"
@@ -91,7 +92,8 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::pair<MemSliceStatus, uint64_t>> registerSlices_;
     std::map<uint32_t, std::string> exportMap_;
-    std::map<uint64_t, drv_mem_handle_t *> mappedGvaMem_; // mapped gva
+    std::map<uint64_t, drv_mem_handle_t *> mappedGvaMem_;    // mapped gva
+    std::set<std::pair<uint32_t, uint64_t>> gvaOnlyImports_; // (rank, GVA)
     std::unordered_set<uint32_t> sdmaReachableRanks_;
     std::vector<void *> reservedLva_;
 };

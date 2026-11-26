@@ -83,7 +83,7 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     MemSegmentOptions opt{};
     opt.segType = HYBM_MST_DRAM;
     opt.maxSize = HYBM_LARGE_PAGE_SIZE;
-    opt.rankCnt = 2UL;
+    opt.rankCnt = 3UL;
     opt.rankId = 0;
     opt.shared = true;
 
@@ -107,7 +107,10 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     remote.superPodId = 1;
     remote.serverId = 1;
 
-    seg.imports_ = {local, remote};
+    auto sameGva = remote;
+    sameGva.rankId = 2U;
+    sameGva.deviceVa = opt.maxSize * sameGva.rankId;
+    seg.imports_ = {local, remote, sameGva};
 
     MOCKER_CPP(&MemSegment::CanSdmaReaches, bool (*)(MemSegment *, uint32_t, uint32_t, uint32_t))
         .stubs()
@@ -128,6 +131,12 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     EXPECT_TRUE(seg.mappedGvaMem_.count(remote.gva) == 1U);
     EXPECT_EQ(HybmVaManager::GetInstance().GetAllocCount(), 1U);
     EXPECT_TRUE(seg.CheckSdmaReaches(remote.rankId));
+    EXPECT_FALSE(seg.CheckSdmaReaches(sameGva.rankId));
+    ASSERT_EQ(seg.RemoveImported({sameGva.rankId}), BM_OK);
+    auto &vaManager = HybmVaManager::GetInstance();
+    EXPECT_EQ(vaManager.TransformVa(remote.gva, HVM_GVA, HVM_DVA), remote.deviceVa);
+    ASSERT_EQ(seg.RemoveImported({remote.rankId}), BM_OK);
+    EXPECT_EQ(vaManager.TransformVa(remote.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
 }
 
 /**
@@ -244,6 +253,7 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_A2_HBM_CrossMachine)
     opt.rankCnt = 2UL;
     opt.rankId = 0;
     opt.shared = true;
+    opt.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_DEVICE_RDMA);
 
     HybmVmmBasedSegment seg(opt, 0);
     HybmVaManager::GetInstance().AllocReserveGva(
@@ -261,7 +271,7 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_A2_HBM_CrossMachine)
     remote.rankId = 1;
     remote.size = HYBM_LARGE_PAGE_SIZE;
     remote.segmentType = SEGMENT_TYPE_VMM;
-    remote.magic = DRAM_SLICE_EXPORT_INFO_MAGIC;
+    remote.magic = VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
     remote.superPodId = 1;
     remote.serverId = 1;
 
@@ -290,6 +300,47 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_A2_HBM_CrossMachine)
     auto outHva = HybmVaManager::GetInstance().TransformVa(remote.gva, HVM_GVA, HVM_HVA); // hva == 0
     EXPECT_EQ(outHva, 0U);
     EXPECT_FALSE(seg.CheckSdmaReaches(remote.rankId));
+
+    seg.imports_ = {remote};
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+    ASSERT_EQ(seg.RemoveImported({remote.rankId}), BM_OK);
+    EXPECT_EQ(HybmVaManager::GetInstance().TransformVa(remote.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, RemoveImported_CleansUpRdmaGva)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.maxSize = GB;
+    opt.rankCnt = 3U;
+    opt.shared = false;
+    opt.dataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    HybmVmmBasedSegment seg(opt, 0);
+
+    HostSdmaExportInfo first{};
+    first.magic = VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
+    first.rankId = 1U;
+    first.gva = opt.maxSize * opt.rankCnt;
+    first.size = HYBM_LARGE_PAGE_SIZE;
+    auto sameGva = first;
+    sameGva.rankId = 2U;
+
+    seg.imports_ = {first, sameGva};
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+    seg.imports_ = {first};
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+
+    auto &vaManager = HybmVaManager::GetInstance();
+    ASSERT_EQ(seg.RemoveImported({first.rankId}), BM_OK);
+    ASSERT_EQ(seg.RemoveImported({first.rankId}), BM_OK);
+    EXPECT_EQ(vaManager.TransformVa(first.gva, HVM_GVA, HVM_DVA), 0U);
+    ASSERT_EQ(seg.RemoveImported({sameGva.rankId}), BM_OK);
+    EXPECT_EQ(vaManager.TransformVa(first.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
+
+    seg.imports_ = {first};
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+    ASSERT_EQ(seg.Unmap(), BM_OK);
+    EXPECT_EQ(vaManager.TransformVa(first.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
 }
 
 // ReserveLva 非56bit返回im.deviceVa
