@@ -1,0 +1,117 @@
+name: Smoke_run_memfabric
+
+# 功能: 下载临时目录中的构建产物并安装 -> 运行 test/integration 冒烟集成用例
+on:
+  workflow_call:
+
+permissions:
+  repository: read
+
+jobs:
+  JOB_memfabric_smoke_a2:
+    name: Test_memfabric_smoke_a2
+    select: selected_by_default
+    runs-on: [ self-hosted, default, "npu=2" ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindspeed-core-nightly
+    env:
+      py_version: "cp312-cp312"
+    steps:
+      - name: 源码准备
+        uses: checkout
+        with:
+          ref: ${{ atomgit.ref }}
+          submodules: false
+
+      - name: 下载临时目录软件包
+        uses: download-artifact
+        with:
+          name: memfabric-smoke-pkg-arm
+          path: ./smoke_pkg
+
+      - name: 安装软件包
+        run: |
+          set -ex
+
+          # 设置冒烟测试使用的 Python 环境（须在安装 wheel 包之前配置）
+          export PYTHON_HOME=/opt/python/${py_version}
+          export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+
+          # 安装临时目录中的 wheel 包
+          ls -l ${WORKSPACE}/smoke_pkg/
+          pip3 install ${WORKSPACE}/smoke_pkg/memfabric_hybrid-*${py_version}*.whl --force-reinstall
+          mfcli kernel install
+
+          # 验证 Python 包可用
+          pip3 list |grep mem
+          mfcli version
+
+      - name: 运行冒烟测试
+        run: |
+          set -ex
+          set -o pipefail
+
+          export PYTHON_HOME=/opt/python/${py_version}
+          export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+
+          cd ${WORKSPACE}/
+
+          # 运行冒烟用例
+          npu-smi info || true
+          export ASCEND_RT_VISIBLE_DEVICES=0,1
+          pytest test/integration -v -s 2>&1
+  JOB_memfabric_smoke_a3:
+    name: Test_memfabric_smoke_a3
+    select: selected_by_default
+    runs-on: [ self-hosted, default, "910C=2" ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindspeed-core-nightly
+    env:
+      py_version: "cp312-cp312"
+    steps:
+      - name: 源码准备
+        uses: checkout
+        with:
+          ref: ${{ atomgit.ref }}
+          submodules: false
+
+      - name: 下载临时目录软件包
+        uses: download-artifact
+        with:
+          name: memfabric-smoke-pkg-arm
+          path: ./smoke_pkg
+
+      - name: 安装软件包
+        run: |
+          set -ex
+          env |grep Ascend
+          ls -l /dev/
+          # 设置冒烟测试使用的 Python 环境（须在安装 wheel 包之前配置）
+          export PYTHON_HOME=/opt/python/${py_version}
+          export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+
+          # 安装临时目录中的 wheel 包
+          ls -l ${WORKSPACE}/smoke_pkg/
+          pip3 install ${WORKSPACE}/smoke_pkg/memfabric_hybrid-*${py_version}*.whl --force-reinstall
+          mfcli kernel install
+
+          # 验证 Python 包可用
+          pip3 list |grep mem
+          mfcli version
+
+      - name: 运行冒烟测试
+        run: |
+          set -ex
+          set -o pipefail
+
+          export PYTHON_HOME=/opt/python/${py_version}
+          export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+
+          cd ${WORKSPACE}/
+
+          # 运行冒烟用例
+          npu-smi info || true
+          export ASCEND_RT_VISIBLE_DEVICES=0,1
+          pytest test/integration -v -s 2>&1

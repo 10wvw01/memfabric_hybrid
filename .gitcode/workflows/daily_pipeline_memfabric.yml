@@ -78,33 +78,14 @@ stages:
                 )
               done
 
-          - name: 软件包归档
-            run: |
-              set -ex
-
-              # 安装并配置 obsutil 工具
-              mkdir /usr/local/obsutil
-              wget --no-verbose https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_arm64.tar.gz
-              tar -zxvf obsutil_linux_arm64.tar.gz -C /usr/local/obsutil/
-              ln -sf "$(ls -d /usr/local/obsutil/obsutil_linux_arm64_* | sort -V | tail -n1)/obsutil" /usr/local/bin/obsutil
-
-              # 配置 OBS 凭据
-              obsutil config -i=${AK_ASCEND} -k=${SK_ASCEND} -e=obs.cn-southwest-2.myhuaweicloud.com
-
-              # 上传构建产物到 OBS
-              obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
-                obs://ascend-ci-artifacts-staging/pypi/packages/ascend/repos/pypi/nightly/memfabric-hybrid/ -flat
-
-              obsutil config -i=${AK_MIRRORS} -k=${SK_MIRRORS} -e=obs.cn-north-4.myhuaweicloud.com
-              obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
-                obs://ascend-artifcat-packages/pypi/packages/ascend/repos/pypi/nightly/memfabric-hybrid/ -flat
-
-          - name: 同步 wheel 到 Ascend PyPI
-            run: |
-              /opt/python/cp310-cp310/bin/python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_pypi.py" \
-                --component memfabric-hybrid \
-                --version "$(tr -d '[:space:]' < "${WORKSPACE}/VERSION")" \
-                --nightly --apply
+          - name: 上传软件包到临时目录
+            uses: upload-artifact
+            with:
+              name: memfabric-smoke-pkg-arm
+              path: ./BeiMing_output/*
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
 
       Build_memfabric_x86:
         name: Build_memfabric_x86
@@ -166,6 +147,78 @@ stages:
                   find output/ -name "*.whl" | xargs -i cp -rf {} ${WORKSPACE}/BeiMing_output/
                 )
               done
+
+          - name: 上传软件包到临时目录
+            uses: upload-artifact
+            with:
+              name: memfabric-smoke-pkg-x86
+              path: ./BeiMing_output/*
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
+
+
+  stage_2:
+    name: SmokeTest
+    jobs:
+      Test_memfabric_smoke:
+        name: Test_memfabric_smoke
+        uses: .gitcode/workflows/.smoke_run_memfabric.yml
+
+  stage_3:
+    name: Archive
+    jobs:
+      JOB_memfabric_archive_arm:
+        name: JOB_memfabric_archive_arm
+        runs-on: [ self-hosted, default, arm, cpu=32 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        steps:
+          - name: 下载临时目录arm软件包
+            uses: download-artifact
+            with:
+              name: memfabric-smoke-pkg-arm
+              path: ./BeiMing_output
+
+          - name: 软件包归档
+            run: |
+              set -ex
+
+              # 安装并配置 obsutil 工具
+              mkdir /usr/local/obsutil
+              wget --no-verbose https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_arm64.tar.gz
+              tar -zxvf obsutil_linux_arm64.tar.gz -C /usr/local/obsutil/
+              ln -sf "$(ls -d /usr/local/obsutil/obsutil_linux_arm64_* | sort -V | tail -n1)/obsutil" /usr/local/bin/obsutil
+
+              # 配置 OBS 凭据
+              obsutil config -i=${AK_ASCEND} -k=${SK_ASCEND} -e=obs.cn-southwest-2.myhuaweicloud.com
+
+              # 上传构建产物到 OBS
+              obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
+                obs://ascend-ci-artifacts-staging/pypi/packages/ascend/repos/pypi/nightly/memfabric-hybrid/ -flat
+
+              obsutil config -i=${AK_MIRRORS} -k=${SK_MIRRORS} -e=obs.cn-north-4.myhuaweicloud.com
+              obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
+                obs://ascend-artifcat-packages/pypi/packages/ascend/repos/pypi/nightly/memfabric-hybrid/ -flat
+
+          - name: 同步 wheel 到 Ascend PyPI
+            run: |
+              /opt/python/cp310-cp310/bin/python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_pypi.py" \
+                --component memfabric-hybrid \
+                --version "$(tr -d '[:space:]' < "${WORKSPACE}/VERSION")" \
+                --nightly --apply
+
+      JOB_memfabric_archive_x86:
+        name: JOB_memfabric_archive_x86
+        runs-on: [ self-hosted, default, x86, cpu=32 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:memfabric_version_v5
+        steps:
+          - name: 下载临时目录x86软件包
+            uses: download-artifact
+            with:
+              name: memfabric-smoke-pkg-x86
+              path: ./BeiMing_output
 
           - name: 软件包归档
             run: |

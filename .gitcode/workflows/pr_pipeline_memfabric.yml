@@ -149,11 +149,40 @@ stages :
               export PYTHON_HOME=/opt/python/${py_version}
               export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
 
+              # 签名配置
+              source /usr/local/Ascend/cann/set_env.sh
+              mkdir -p /opt/signaturst
+              mkdir -p /opt/data
+              cd /opt/signaturst/
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.key
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.pem
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.toml
+              wget --no-verbose https://gitcode.com/openeuler/signatrust/releases/download/v1.0.1.rc0/client-musl-aarch64.tar.gz
+              tar -zxvf client-musl-aarch64.tar.gz
+              chmod +x signatrust_client
+              wget --no-verbose https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/cff6dec5-acc3-415b-9957-5d4effd59669.crl
+              mv cff6dec5-acc3-415b-9957-5d4effd59669.crl MF-CRL.crl
+
               pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
               pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
               pip3 install --upgrade setuptools wheel
               pip3 install pybind11==3.0.1
               bash script/build_and_pack_run.sh --build_test ON
+
+              # 收集冒烟测试所需产物（ wheel 包）
+              rm -rf ${WORKSPACE}/smoke_pkg
+              mkdir -p ${WORKSPACE}/smoke_pkg
+              find output/ -name "*.whl" | xargs -i cp -rf {} ${WORKSPACE}/smoke_pkg/
+              ls -l ${WORKSPACE}/smoke_pkg/
+
+          - name: upload package
+            uses: upload-artifact
+            with:
+              name: memfabric-smoke-pkg-arm
+              path: ./smoke_pkg/*
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
 
       # 2.2 单元测试
       UT:
@@ -200,3 +229,10 @@ stages :
               overwrite: true
               if-no-files-found: warn
               retention-days: 1
+
+  stage_3:
+    name: RunSmoke
+    jobs:
+      Test_memfabric_smoke:
+        name: Test_memfabric_smoke
+        uses: .gitcode/workflows/.smoke_run_memfabric.yml
