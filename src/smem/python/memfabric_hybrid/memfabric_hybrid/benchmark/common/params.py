@@ -307,5 +307,10 @@ def _validate(params):
         raise ValueError(
             f"block size x batch size {params.payload_size} exceeds the {limit} byte limit for {params.backend}"
         )
+    if params.backend == "trans" and params.payload_size * params.copy_count > limit:
+        raise ValueError(
+            f"payload_size x copy_count {params.payload_size * params.copy_count} exceeds the {limit} byte "
+            "Trans buffer limit; reduce --transfer-size, --batch-size or --copy-count"
+        )
     if params.protocol.startswith("host_") and any(phase.peer_mem == "device" for phase in params.phases):
         raise ValueError(f"protocol {params.protocol} cannot target HBM pool slots; select only *2rH/rH2* directions")

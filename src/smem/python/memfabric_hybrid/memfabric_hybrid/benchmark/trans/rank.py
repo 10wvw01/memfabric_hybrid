@@ -29,6 +29,7 @@ class TransRank:
         self.device_index = params.device_indices[local_index]
         self.device_id = params.devices[local_index]
         self.engine = None
+        self.buffer_size = params.payload_size * params.copy_count
         self.buffers = {}
         self.peer = None
         self.offload_initialized = False
@@ -54,7 +55,7 @@ class TransRank:
         self._register_buffers()
         metadata = {
             "endpoint": self.endpoint,
-            "buffers": {mem: [view.data_ptr(), self.params.payload_size] for mem, (_, view) in self.buffers.items()},
+            "buffers": {mem: [view.data_ptr(), self.buffer_size] for mem, (_, view) in self.buffers.items()},
         }
         self.peer = sync.exchange("trans buffers", metadata, self.params.peer_of(self.rank_id))
         LOGGER.info("Trans ready: rank=%s endpoint=%s peer=%s", self.rank_id, self.endpoint, self.peer["endpoint"])
@@ -62,7 +63,7 @@ class TransRank:
     def _register_buffers(self):
         # Register once, before exchanging metadata; retain the backing allocations until destroy.
         memories = {mem for phase in self.params.phases for mem in (phase.local_mem, phase.peer_mem)}
-        size = -(-self.params.payload_size // _ALIGNMENT) * _ALIGNMENT
+        size = -(-self.buffer_size // _ALIGNMENT) * _ALIGNMENT
         if self.params.protocol == "sdma" and "host" in memories:
             config = offload.OffloadConfig()
             config.device_id = self.device_index

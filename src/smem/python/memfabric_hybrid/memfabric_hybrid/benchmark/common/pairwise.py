@@ -12,7 +12,6 @@
 
 import time
 
-from .native import require_ok
 from .sync import PeerFailedError
 
 
@@ -45,7 +44,7 @@ class PairwiseBenchmark:
         case = self.case_type(phase, size, self.params.batch_for(size), self.rank, self.peer)
         if initiator:
             case.prepare_initiator()
-        elif phase.op == "read":
+        elif phase.op == "read" or self.params.backend == "trans":
             case.seed_own_slot()
         self.sync.barrier(f"{stage}/prepared")
         if initiator:
@@ -62,14 +61,8 @@ class PairwiseBenchmark:
 
 
 def measure(case, count):
-    copy, args = case.copy, case.copy_args
-    # Both backends provide a synchronous copy with completion included.
-    # Native stream/transport completion is included in each call below.
     start_ns = time.monotonic_ns()
-    for _ in range(count):
-        ret = copy(**args)
-        if ret != 0:
-            require_ok(ret, f"batch copy block_size={case.size} batch={case.batch}")
+    case.copy_batches(count)
     end_ns = time.monotonic_ns()
     elapsed_ns = max(1, end_ns - start_ns)
     total_bytes = case.length * count

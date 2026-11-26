@@ -8,20 +8,24 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Trans synchronous one-to-one reads/writes using application-owned buffers."""
+"""Trans one-to-one batch reads/writes using application-owned buffers."""
 
 import logging
+import time
 
 import torch
 
 from ..common.data import generate_data, wrong_bytes
-from ..common.native import configure_worker_logging, require_ok
+from ..common.native import configure_worker_logging
 from ..common.pairwise import PairwiseBenchmark, rows_to_report
 from ..common.sync import BenchmarkSync, PeerFailedError
 from .params import peer_buffer
 from .rank import TransRank
 
 LOGGER = logging.getLogger(__name__)
+_TIMEOUT_FLOOR_SECONDS = 10
+_MIN_BYTES_PER_SECOND = 64 * 1024**2
+_BUSY_POLL_SECONDS = 0.010
 _POISON = 0xA5
 _VERIFY_CHUNK_BYTES = 16 * 1024**2
 
@@ -37,58 +41,106 @@ class TransCase:
 
     @property
     def local(self):
-        return self.rank.buffer(self.phase.local_mem)[: self.length]
+        return self.rank.buffer(self.phase.local_mem)[: self.length * self.rank.params.copy_count]
 
-    @property
-    def copy(self):
-        return getattr(self.rank.engine, f"batch_transfer_sync_{self.phase.op}")
+    def _copy_batches(self, batches, opcode):
+        engine = self.rank.engine
+        pending = set()
+        for args in batches:
+            batch_id = engine.batch_transfer_copy(**args, opcode=opcode)
+            if batch_id <= 0:
+                raise RuntimeError(f"batch_transfer_copy failed, batch_id={batch_id}")
+            pending.add(batch_id)
+
+        start = time.monotonic()
+        timeout = max(_TIMEOUT_FLOOR_SECONDS, self.length * len(batches) / _MIN_BYTES_PER_SECOND)
+        while pending:
+            previous_count = len(pending)
+            for batch_id in pending.copy():
+                status, result = engine.batch_transfer_status_query(batch_id)
+                if status:
+                    raise RuntimeError(f"query batch_id={batch_id} failed, ret={status}")
+                if result:
+                    raise RuntimeError(f"copy batch_id={batch_id} failed, ret={result}")
+                if result == 0:
+                    pending.remove(batch_id)
+            if pending:
+                elapsed = time.monotonic() - start
+                if elapsed >= timeout:
+                    raise TimeoutError(f"Trans copy timed out: block_size={self.size} pending={len(pending)}")
+                if len(pending) == previous_count and elapsed >= _BUSY_POLL_SECONDS:
+                    time.sleep(0)
+
+    def copy_batches(self, count):
+        if len(self.batches) != count:
+            raise ValueError(f"Trans batches prepared={len(self.batches)} but count={count}")
+        self._copy_batches(self.batches, self.opcode)
 
     def prepare_initiator(self):
-        endpoint, address = peer_buffer(self.rank.peer, self.phase.peer_mem, self.length)
-        local_address = self.local.data_ptr()
-        offsets = range(0, self.length, self.size)
-        self.copy_args = {
-            "dest_session": endpoint,
-            "buffers": [local_address + offset for offset in offsets],
-            "peer_buffers": [address + offset for offset in offsets],
-            "lengths": [self.size] * self.batch,
-        }
-        self._fill_local(self.expected if self.phase.op == "write" else _POISON)
+        from memfabric_hybrid import TransferOpcode
 
-    def seed_own_slot(self):
-        # This is an application buffer, not a BM pool: the owner can fill it directly.
-        self._fill_expected(self.rank.buffer(self.phase.peer_mem)[: self.length])
+        self.opcode = TransferOpcode.Read if self.phase.op == "read" else TransferOpcode.Write
+        required = self.length * self.rank.params.copy_count
+        capacity = len(self.rank.buffer(self.phase.local_mem))
+        if required > capacity:
+            raise ValueError(
+                f"Trans buffer too small: need={required} capacity={capacity} block_size={self.size} batch={self.batch}"
+            )
+        endpoint, address = peer_buffer(self.rank.peer, self.phase.peer_mem, required)
+        local_address = self.local.data_ptr()
+        lengths = [self.size] * self.batch
+        self.batches = []
+        for start in range(0, len(self.local), self.length):
+            offsets = range(start, start + self.length, self.size)
+            self.batches.append(
+                {
+                    "dest_session": endpoint,
+                    "buffers": [local_address + offset for offset in offsets],
+                    "peer_buffers": [address + offset for offset in offsets],
+                    "lengths": lengths,
+                }
+            )
+        self._prepare_buffer(self.local, self.phase.op == "write")
+
+    def _prepare_buffer(self, target, source):
+        if source:
+            for offset in range(0, len(target), self.length):
+                self._fill_expected(target[offset : offset + self.length])
+        else:
+            target.fill_(_POISON)
         torch.npu.synchronize()
 
+    def seed_own_slot(self):
+        length = self.length * self.rank.params.copy_count
+        self._prepare_buffer(self.rank.buffer(self.phase.peer_mem)[:length], self.phase.op == "read")
+
     def connect(self):
-        # First copy lazily connects. Keep it outside timing even with warmup_count=0.
-        require_ok(self.copy(**self.copy_args), "Trans prepare connection")
+        self._copy_batches(self.batches[:1], self.opcode)
 
     def warmup(self, count):
+        first = self.batches[:1]
         for _ in range(count):
-            require_ok(self.copy(**self.copy_args), "Trans warmup")
-        self._fill_local(_POISON)
+            self._copy_batches(first, self.opcode)
+        slot = self.local[: self.length]
+        self._prepare_buffer(slot, False)
         if self.phase.op == "write":
-            require_ok(self.copy(**self.copy_args), "Trans poison target")
-            self._fill_local(self.expected)
+            self._copy_batches(first, self.opcode)
+            self._prepare_buffer(slot, True)
 
     def verify(self):
         if self.phase.op == "write":
-            self._fill_local(_POISON)
-            require_ok(self.rank.engine.batch_transfer_sync_read(**self.copy_args), "Trans verify read back")
+            from memfabric_hybrid import TransferOpcode
+
+            self._prepare_buffer(self.local, False)
+            self._copy_batches(self.batches, TransferOpcode.Read)
         wrong = 0
-        for offset in range(0, len(self.local), len(self.expected)):
-            chunk = self.local[offset : offset + len(self.expected)].cpu()
-            wrong += wrong_bytes(self.expected[: len(chunk)], chunk)
+        for start in range(0, len(self.local), self.length):
+            slot = self.local[start : start + self.length]
+            for offset in range(0, len(slot), len(self.expected)):
+                chunk = slot[offset : offset + len(self.expected)].cpu()
+                wrong += wrong_bytes(self.expected[: len(chunk)], chunk)
         if wrong:
             raise RuntimeError(f"Trans verification failed: rank={self.rank.rank_id} wrong_bytes={wrong}")
-
-    def _fill_local(self, value):
-        if isinstance(value, torch.Tensor):
-            self._fill_expected(self.local)
-        else:
-            self.local.fill_(value)
-        torch.npu.synchronize()
 
     def _fill_expected(self, target):
         for offset in range(0, len(target), len(self.expected)):

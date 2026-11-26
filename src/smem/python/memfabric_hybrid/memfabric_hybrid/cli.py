@@ -279,7 +279,7 @@ def _register_benchmark_command(components) -> None:
     )
     benchmark.add_argument("--copy-count", type=int, default=5, help="timed copies per block size (default: 5)")
     benchmark.add_argument(
-        "--warmup-count", type=int, default=1, help="untimed copies before each measurement (default: 1)"
+        "--warmup-count", type=int, default=5, help="untimed copies before each measurement (default: %(default)s)"
     )
     benchmark.add_argument(
         "--group",

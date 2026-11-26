@@ -20,6 +20,56 @@ from test_benchmark_runtime import PREFIX, BenchmarkModuleTest
 
 
 class TransContractTest(BenchmarkModuleTest):
+    def test_submit_all_then_poll_unfinished_batches(self):
+        native = types.ModuleType(f"{PREFIX}.common.native")
+        native.configure_native_logging = native.configure_worker_logging = Mock()
+        native.require_ok = Mock(side_effect=RuntimeError("native error"))
+        mf = types.ModuleType("memfabric_hybrid")
+        mf.TransferEngine = mf.offload = Mock()
+        with patch.dict(sys.modules, {native.__name__: native, "memfabric_hybrid": mf, "torch": Mock()}):
+            module = importlib.import_module(f"{PREFIX}.trans.pairwise")
+        engine = Mock()
+        case = module.TransCase.__new__(module.TransCase)
+        case.rank = types.SimpleNamespace(engine=engine, params=types.SimpleNamespace(sync_timeout=60))
+        case.length = case.size = 64 * 1024**2
+        case.batch = 1
+        case.batches = [{}]
+        with self.assertRaisesRegex(ValueError, "prepared=1 but count=2"):
+            case.copy_batches(2)
+        engine.batch_transfer_copy.side_effect = [7, 8]
+        engine.batch_transfer_status_query.side_effect = [(0, None), (0, 0), (0, 0)]
+        case._copy_batches([{}, {}], 1)
+        self.assertEqual(
+            [name for name, _, _ in engine.mock_calls],
+            ["batch_transfer_copy"] * 2 + ["batch_transfer_status_query"] * 3,
+        )
+        queried = [call.args[0] for call in engine.batch_transfer_status_query.call_args_list]
+        self.assertCountEqual(queried[:2], [7, 8])
+        self.assertEqual(queried[2], queried[0])
+        engine.batch_transfer_copy.side_effect = [0, 9, 10, 11, 12, 13]
+        with self.assertRaisesRegex(RuntimeError, "batch_transfer_copy"):
+            case._copy_batches([{}], 1)
+        for error, message in [
+            ((-1, None), "query batch_id=9 failed, ret=-1"),
+            ((0, -1), "copy batch_id=10 failed, ret=-1"),
+        ]:
+            engine.batch_transfer_status_query.side_effect = [error]
+            with self.assertRaisesRegex(RuntimeError, f"^{message}$"):
+                case._copy_batches([{}], 1)
+        engine.batch_transfer_status_query.side_effect = [(0, None)] * 3 + [(0, 0), (0, None), (0, None)]
+        with (
+            patch.object(module.time, "monotonic", side_effect=[0, 0.01, 60]),
+            patch.object(module.time, "sleep") as pause,
+        ):
+            with self.assertRaisesRegex(TimeoutError, "^Trans copy timed out: block_size=67108864 pending=2$"):
+                case._copy_batches([{}, {}, {}], 1)
+            pause.assert_called_once_with(0)
+        case.length = 1024**3
+        engine.batch_transfer_copy.side_effect = [12, 13]
+        engine.batch_transfer_status_query.side_effect = [(0, None), (0, None), (0, 0), (0, 0)]
+        with patch.object(module.time, "monotonic", side_effect=[0, 31]), patch.object(module.time, "sleep"):
+            case._copy_batches([{}, {}], 1)
+
     def test_bm_pool_covers_large_payload(self):
         mf = types.ModuleType("memfabric_hybrid")
         mf.bm = Mock()
@@ -28,7 +78,12 @@ class TransContractTest(BenchmarkModuleTest):
         for payload, capacity in ((128 * 1024**2, 4), (4 * 1024**3 + 4096, 5), (20 * 1024**3, 20)):
             with self.subTest(payload=payload):
                 params = types.SimpleNamespace(
-                    device_indices=[0], devices=[0], payload_size=payload, local_hbm_size=0, protocol="sdma"
+                    device_indices=[0],
+                    devices=[0],
+                    copy_count=1,
+                    payload_size=payload,
+                    local_hbm_size=0,
+                    protocol="sdma",
                 )
                 rank = module.BmRank(params, 0, 0)
                 rank._create_pool()
@@ -69,6 +124,7 @@ class TransContractTest(BenchmarkModuleTest):
             store_url="tcp://127.0.0.1:12050",
             nic="",
             phases=[phase],
+            copy_count=1,
             payload_size=4096,
             world_size=2,
             local_rank_size=2,
@@ -116,9 +172,9 @@ class TransContractTest(BenchmarkModuleTest):
         with patch.dict(sys.modules, {native.__name__: native, "memfabric_hybrid": mf}):
             module = importlib.import_module(f"{PREFIX}.trans.pairwise")
         phase = importlib.import_module(f"{PREFIX}.common.params").Phase("read", "host", "host")
-        target = torch.zeros(21, dtype=torch.uint8)
+        target = torch.zeros(2 * 84, dtype=torch.uint8)
         rank = types.SimpleNamespace(
-            rank_id=1, params=types.SimpleNamespace(group_of=lambda rank: 1), buffer=lambda _: target
+            rank_id=1, params=types.SimpleNamespace(copy_count=2, group_of=lambda rank: 1), buffer=lambda _: target
         )
         with patch.object(module, "_VERIFY_CHUNK_BYTES", 32):
             case = module.TransCase(phase, 28, 3, rank, 0)
@@ -126,6 +182,22 @@ class TransContractTest(BenchmarkModuleTest):
         with patch.object(torch, "npu", types.SimpleNamespace(synchronize=Mock()), create=True):
             case.seed_own_slot()
             case.verify()
+            mf.TransferOpcode = types.SimpleNamespace(Read=1, Write=2)
+            rank.peer = {"endpoint": "127.0.0.1:1234", "buffers": {"host": [4096, len(target)]}}
+            with patch.dict(sys.modules, {"memfabric_hybrid": mf}):
+                case.prepare_initiator()
+            self.assertEqual(
+                [batch["peer_buffers"] for batch in case.batches], [[4096, 4124, 4152], [4180, 4208, 4236]]
+            )
+            self.assertEqual(case.batches[1]["buffers"][0], target.data_ptr() + 84)
+            rank.params.copy_count = 3
+            with (
+                patch.dict(sys.modules, {"memfabric_hybrid": mf}),
+                self.assertRaisesRegex(ValueError, "buffer too small"),
+            ):
+                case.prepare_initiator()
+            rank.params.copy_count = 2
+            case.seed_own_slot()
             target[-1] = 0xA5
             with self.assertRaisesRegex(RuntimeError, "wrong_bytes"):
                 case.verify()
@@ -149,6 +221,7 @@ class TransContractTest(BenchmarkModuleTest):
             log=False,
         )
         params = common.build_params(args, [0, 1])
+        self.assertEqual(params.warmup_count, 0)
         self.assertEqual(params.local_hbm_size, 0)
         self.assertEqual(params.signature(), dataclasses.replace(params, local_ip="127.0.0.2").signature())
         self.assertNotEqual(params.signature(), dataclasses.replace(params, backend="bm").signature())
@@ -165,6 +238,9 @@ class TransContractTest(BenchmarkModuleTest):
         with self.assertRaisesRegex(ValueError, "mutually exclusive"):
             common.build_params(args, [0, 1])
         args.transfer_size, args.block_size = None, "8M"
+        with self.assertRaisesRegex(ValueError, "Trans buffer limit"):
+            common.build_params(args, [0, 1])
+        args.copy_count = 1
         self.assertEqual(common.build_params(args, [0, 1]).payload_size, 8 * 1024**2 * 2000)
         args.batch_size = 2560
         self.assertEqual(common.build_params(args, [0, 1]).payload_size, 20 * 1024**3)
@@ -178,6 +254,7 @@ class TransContractTest(BenchmarkModuleTest):
                 common.build_params(args, [0, 1])
         args.backend, args.local_ip, args.transfer_size, args.block_size = "bm", None, None, None
         params = common.build_params(args, [0, 1])
+        self.assertEqual(params.warmup_count, 0)
         self.assertEqual(len(params.phases), 8)
         self.assertEqual(params.block_sizes[-1], 2 * 1024**2)
         self.assertEqual(params.batch_for(16 * 1024), 8192)
@@ -224,7 +301,7 @@ class TransContractTest(BenchmarkModuleTest):
             prepare_initiator=lambda: events.append("prepare"),
             connect=lambda: events.append("connect"),
             warmup=lambda count: events.append(("warmup/reset", count)),
-            copy=lambda: events.append("copy") or 0,
+            copy_batches=lambda count: events.extend(["copy"] * count),
             verify=lambda: events.append("verify"),
         )
         params = types.SimpleNamespace(

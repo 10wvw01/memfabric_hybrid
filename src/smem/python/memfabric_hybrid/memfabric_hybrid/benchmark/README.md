@@ -78,7 +78,7 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 | `--batch-size` | 自动 | 每次复制的块数；与显式 `--transfer-size` 互斥 |
 | `--transfer-size` | `128M` | 每批目标字节数，支持K/M/G；batch=目标字节数÷块大小向下取整，最小1；实际传输量为block×batch |
 | `--copy-count` | `5` | 计时的批量复制次数，必须为正数 |
-| `--warmup-count` | `1` | 不计时的预热次数，可以为 0 |
+| `--warmup-count` | `5` | 不计时的预热次数，可以为 0 |
 | `--protocol` | `auto` | 按机型自动选择：A2 为 `device_rdma`，A3 为 `sdma`，A5 为 `device_urma`。也可显式指定 `sdma`、`device_rdma`、`device_urma`、`host_rdma`、`host_urma`、`host_tcp` |
 | `--sdma-aicpu` | 关闭 | 仅 BM 且 `--protocol sdma`：本端 buffer 在 device 的四个方向（`D2rD`、`D2rH`、`rD2D`、`rH2D`）带 `COPY_AICPU_SDMA_FLAG`，由 A3 的 AICPU 下发 SDMA；需先 `mfcli kernel install` |
 | `--ip` | `tcp://127.0.0.1:12050` | 配置存储地址，跨机时填 A 机地址；端口 +1 用于同步 |
@@ -96,11 +96,13 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 ```
 
 - 每格是同一方向、同一块大小下**各对卡带宽的算术平均值**，不是整机合计。1 GB 按 10^9 字节计算。
-- 计时窗口只包含 `--copy-count` 次批量复制；准备数据、预热、同步和校验都不计时。
+- 计时窗口只包含 `--copy-count` 次批量复制；Trans 集中提交后轮询所有未完成批次，全部完成时结束计时。每个批次使用独立地址，每端每种内存需要容纳最大单批字节数乘以 `--copy-count`。准备数据、预热、跨 rank 屏障和校验在计时窗口之外。
 - 每个方向都会校验数据，有错误字节就判失败。退出码 0 表示全部通过，非 0 表示有失败，失败原因见 ERROR 日志。
 - 预热后会重置目标或接收缓冲区，避免预热数据掩盖正式复制未生效的问题；写方向通过回读对端数据校验，读方向直接校验接收数据。
 
 ## 注意
+
+- Trans 在本组批次提交完毕后开始计算完成等待时限，取 10 秒与本组总字节数除以 64 MiB/s 两者中的较大值。时限随本次提交的数据量调整，建链和预热按单批计算。
 
 - host 协议（`host_rdma`、`host_urma`、`host_tcp`）不能访问对端 HBM，只能选 `*2rH` 和 `rH2*` 方向。
 - `--sdma-aicpu` 只影响本端 buffer 在 device 的同步拷贝；本端在 host 的四个方向走 staging（D2H/H2D + SDMA）路径，flag 不生效。AICPU 引擎不可用（非 A3、算子未安装或初始化失败）时复制返回 `NOT_SUPPORTED`，benchmark 直接判失败。
@@ -108,6 +110,6 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 - 默认端口 12050 被占用时，用 `--ip` 换一个端口。
 - 自动协议选择仅依据机型，不会检查互联拓扑或在失败后切换协议；无法识别机型时需显式指定 `--protocol`。
 - BM 每个 rank 的 DRAM 池至少为 4 GiB，随最大测试 payload 按整 GiB 扩容；HBM 池容量按测试数据量自动推导。
-- BM/Trans 的 `块大小 × batch` 和 `--transfer-size` 上限均为 20 GiB；实际运行需有足够内存，Trans SDMA Host 池按 GiB 分配。
+- BM/Trans 的 `块大小 × batch` 和 `--transfer-size` 上限均为 20 GiB；Trans 每个 rank 的每种内存缓冲区（最大单批字节数 × `--copy-count`）也以 20 GiB 为上限；实际运行需有足够内存，Trans SDMA Host 池按 GiB 分配。
 - K/M/G按1024进制解析（KiB/MiB/GiB），如`8MB`与`8M`相同；带宽GB/s仍按10^9字节计算。
-- Trans 支持 `sdma`、`device_rdma`、`device_urma`、`host_rdma`，使用同步一对一传输。
+- Trans 支持 `sdma`、`device_rdma`、`device_urma`、`host_rdma`，使用一对一批量传输。

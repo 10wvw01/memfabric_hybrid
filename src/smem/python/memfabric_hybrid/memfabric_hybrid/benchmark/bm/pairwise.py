@@ -89,9 +89,12 @@ class _Case:
         ret = self.rank.handle.copy_data(staging.data_ptr(), own, self.length, bm.BmCopyType.L2G, self._flags())
         require_ok(ret, f"seed own slot rank={self.rank.rank_id} length={self.length}")
 
-    @property
-    def copy(self):
-        return self.rank.handle.copy_data_batch
+    def copy_batches(self, count):
+        copy = self.rank.handle.copy_data_batch
+        for _ in range(count):
+            ret = copy(**self.copy_args)
+            if ret != 0:
+                require_ok(ret, "copy_data_batch")
 
     def connect(self):
         """BM has joined its pool before the case starts."""

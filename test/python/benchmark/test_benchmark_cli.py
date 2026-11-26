@@ -45,6 +45,7 @@ class BenchmarkCliTest(unittest.TestCase):
                     new = self.cli._parse_args(["benchmark", *positional, "--transfer-size", "256M"])
                     old = self.cli._parse_args(["benchmark", *options, "--transfer-size", "256M"])
                     for args in (new, old):
+                        self.assertEqual(args.warmup_count, 5)
                         del args.target, args.operation
                     self.assertEqual(vars(new), vars(old))
         self.assertEqual(self.cli._parse_args(["benchmark"]).backend, "bm")
