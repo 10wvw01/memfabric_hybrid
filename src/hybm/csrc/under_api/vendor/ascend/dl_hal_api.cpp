@@ -42,6 +42,8 @@ halResourceConfigFunc DlHalApi::pHalResourceConfig = nullptr;
 halResourceDetailQueryFunc DlHalApi::pHalResourceDetailQuery = nullptr;
 halSqCqQueryFunc DlHalApi::pHalSqCqQuery = nullptr;
 halHostRegisterFunc DlHalApi::pHalHostRegister = nullptr;
+halSupportFeatureFunc DlHalApi::pHalSupportFeature = nullptr;
+halMemHostGetDevPointerFunc DlHalApi::pHalMemHostGetDevPointer = nullptr;
 halHostUnregisterExFunc DlHalApi::pHalHostUnregisterEx = nullptr;
 drvNotifyIdAddrOffsetFunc DlHalApi::pDrvNotifyIdAddrOffset = nullptr;
 
@@ -124,6 +126,15 @@ Result DlHalApi::DcmiGetAffinityCpuInfo(int32_t deviceId, std::string &cpuList)
     return BM_OK;
 }
 
+int DlHalApi::HalMemHostGetDevPointer(void *srcPtr, uint32_t devid, void **dstPtr)
+{
+    if (pHalMemHostGetDevPointer == nullptr || pHalSupportFeature == nullptr ||
+        !pHalSupportFeature(devid, FEATURE_SVM_MEM_REGISTER_QUERY_AND_GET_ATTR)) {
+        return HAL_ERROR_NOT_SUPPORT;
+    }
+    return pHalMemHostGetDevPointer(srcPtr, devid, dstPtr);
+}
+
 Result DlHalApi::LoadHybmVmmLibrary(uint32_t gvaVersion)
 {
     if (gvaVersion != HYBM_GVA_V4) {
@@ -191,6 +202,8 @@ Result DlHalApi::LoadLibrary(uint32_t gvaVersion)
     DL_LOAD_SYM_OPTIONAL(pHalResourceDetailQuery, halResourceDetailQueryFunc, halHandle, "halResourceDetailQuery");
     DL_LOAD_SYM(pHalSqCqQuery, halSqCqQueryFunc, halHandle, "halSqCqQuery");
     DL_LOAD_SYM(pHalHostRegister, halHostRegisterFunc, halHandle, "halHostRegister");
+    DL_LOAD_SYM_OPTIONAL(pHalSupportFeature, halSupportFeatureFunc, halHandle, "halSupportFeature");
+    DL_LOAD_SYM_OPTIONAL(pHalMemHostGetDevPointer, halMemHostGetDevPointerFunc, halHandle, "halMemHostGetDevPointer");
     DL_LOAD_SYM(pHalHostUnregisterEx, halHostUnregisterExFunc, halHandle, "halHostUnregisterEx");
     DL_LOAD_SYM_OPTIONAL(pDrvNotifyIdAddrOffset, drvNotifyIdAddrOffsetFunc, halHandle, "drvNotifyIdAddrOffset");
     DL_LOAD_SYM_OPTIONAL(pDrvMemGetAttribute, drvMemGetAttributeFunc, halHandle, "drvMemGetAttribute");
@@ -212,6 +225,8 @@ void DlHalApi::CleanupHalApi()
     pHalResourceDetailQuery = nullptr;
     pHalSqCqQuery = nullptr;
     pHalHostRegister = nullptr;
+    pHalSupportFeature = nullptr;
+    pHalMemHostGetDevPointer = nullptr;
     pHalHostUnregisterEx = nullptr;
     pDrvNotifyIdAddrOffset = nullptr;
 

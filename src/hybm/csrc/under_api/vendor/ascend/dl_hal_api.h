@@ -31,6 +31,8 @@ using halResourceConfigFunc = int (*)(uint32_t, struct halResourceIdInputInfo *,
 using halResourceDetailQueryFunc = int (*)(uint32_t, struct halResourceIdInputInfo *, struct halResourceDetailInfo *);
 using halSqCqQueryFunc = int (*)(uint32_t devId, struct halSqCqQueryInfo *info);
 using halHostRegisterFunc = int (*)(void *, uint64_t, uint32_t, uint32_t, void **);
+using halSupportFeatureFunc = bool (*)(uint32_t, drvFeature_t);
+using halMemHostGetDevPointerFunc = int (*)(void *, uint32_t, void **);
 using halHostUnregisterExFunc = int (*)(void *, uint32_t, uint32_t);
 using drvNotifyIdAddrOffsetFunc = int (*)(uint32_t, struct drvNotifyInfo *);
 
@@ -145,6 +147,8 @@ public:
         }
         return pHalHostRegister(srcPtr, size, flag, devid, dstPtr);
     }
+
+    static int HalMemHostGetDevPointer(void *srcPtr, uint32_t devid, void **dstPtr);
 
     static inline int HalHostUnregisterEx(void *srcPtr, uint32_t devid, uint32_t flag)
     {
@@ -346,6 +350,8 @@ private:
     static halResourceDetailQueryFunc pHalResourceDetailQuery;
     static halSqCqQueryFunc pHalSqCqQuery;
     static halHostRegisterFunc pHalHostRegister;
+    static halSupportFeatureFunc pHalSupportFeature;
+    static halMemHostGetDevPointerFunc pHalMemHostGetDevPointer;
     static halHostUnregisterExFunc pHalHostUnregisterEx;
     static drvNotifyIdAddrOffsetFunc pDrvNotifyIdAddrOffset;
 

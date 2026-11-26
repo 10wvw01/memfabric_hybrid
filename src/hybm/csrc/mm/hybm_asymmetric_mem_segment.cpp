@@ -317,17 +317,22 @@ Result AsymmetricMemSegment::RegisterHostMemory(const void *addr, uint64_t size,
         // 避免对同一地址重复 HalHostRegister 失败（驱动对已注册地址返回错误）
         dva = HybmVaManager::GetInstance().TransformVa(hostVa, HVM_HVA, HVM_DVA);
         if (dva == 0 || dva == HVM_INVALID_VA) {
-            void *output = nullptr;
-            auto halRet =
-                DlHalApi::HalHostRegister(const_cast<void *>(addr), size, HOST_MEM_MAP_DEV, logicDeviceId_, &output);
-            if (halRet != 0) {
-                BM_LOG_ERROR("HalHostRegister failed: rankId=" << options_.rankId << " deviceId=" << logicDeviceId_
-                                                               << " addr=" << VaToStr(hostVa) << " size=" << size
-                                                               << " ret=" << halRet);
-                return BM_DL_FUNCTION_FAILED;
+            // VA Manager中查不到，尝试从驱动中查询是否已注册，已注册也复用DVA
+            auto *hostPtr = const_cast<void *>(addr);
+            void *devPtr = nullptr;
+            auto queryRet = DlHalApi::HalMemHostGetDevPointer(hostPtr, logicDeviceId_, &devPtr);
+            if (queryRet != BM_OK || devPtr == nullptr || reinterpret_cast<uint64_t>(devPtr) == HVM_INVALID_VA) {
+                devPtr = nullptr;
+                auto halRet = DlHalApi::HalHostRegister(hostPtr, size, HOST_MEM_MAP_DEV, logicDeviceId_, &devPtr);
+                if (halRet != BM_OK) {
+                    BM_LOG_ERROR("HalHostRegister failed: rankId=" << options_.rankId << " deviceId=" << logicDeviceId_
+                                                                   << " addr=" << VaToStr(hostVa) << " size=" << size
+                                                                   << " ret=" << halRet);
+                    return BM_DL_FUNCTION_FAILED;
+                }
+                hostMapped = true;
             }
-            dva = reinterpret_cast<uint64_t>(output);
-            hostMapped = true;
+            dva = reinterpret_cast<uint64_t>(devPtr);
         } else {
             BM_LOG_INFO("reuse existing dva mapping: rankId=" << options_.rankId << " hostVa=" << VaToStr(hostVa)
                                                               << " dva=" << VaToStr(dva));

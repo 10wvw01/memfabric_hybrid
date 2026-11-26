@@ -38,6 +38,11 @@ struct halResourceDetailInfo;
 #define RESOURCEID_RESV_LENGTH      8
 
 #define HAL_OUT_OF_MEMORY_ERROR 6
+#define HAL_ERROR_NOT_SUPPORT   0xfffe
+
+typedef enum tagDrvFeature {
+    FEATURE_SVM_MEM_REGISTER_QUERY_AND_GET_ATTR = 11,
+} drvFeature_t;
 
 #define HOST_MEM_MAP_DEV 3
 
