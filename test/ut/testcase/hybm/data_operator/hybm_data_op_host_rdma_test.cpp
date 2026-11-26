@@ -648,7 +648,7 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_global_host_remote)
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_operations)
 {
-    // 测试批量操作，间接测试BatchPreRegisterLocalMr和BatchUnRegisterLocalMr
+    // 批量拷贝冒烟：LH2GH 方向，验证批处理流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -664,7 +664,7 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_operations)
     params.destinations = destinations;
     params.dataSizes = dataSizes;
 
-    // 测试批量拷贝，间接调用BatchPreRegisterLocalMr
+    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
@@ -741,9 +741,9 @@ TEST_F(HybmDataOpHostRdmaTest, test_get_local_mr_addr_indirect)
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
-TEST_F(HybmDataOpHostRdmaTest, test_pre_register_local_mr_indirect)
+TEST_F(HybmDataOpHostRdmaTest, test_batch_data_copy_large_buffer)
 {
-    // 通过BatchDataCopy间接测试PreRegisterLocalMr函数
+    // 批量拷贝冒烟：本端缓冲大于预注册阈值时，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -760,7 +760,7 @@ TEST_F(HybmDataOpHostRdmaTest, test_pre_register_local_mr_indirect)
     options.srcRankId = rankId_;
     options.destRankId = rankId_;
 
-    // 测试批量拷贝，间接调用PreRegisterLocalMr
+    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
@@ -810,9 +810,9 @@ TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_gva_indirect)
     ASSERT_EQ(BM_INVALID_PARAM, ret);
 }
 
-TEST_F(HybmDataOpHostRdmaTest, test_batch_pre_register_local_mr_indirect)
+TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_large_buffer)
 {
-    // 通过BatchDataCopy间接测试BatchPreRegisterLocalMr函数
+    // 批量拷贝冒烟：大缓冲 + 远端 rank，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -829,15 +829,15 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_pre_register_local_mr_indirect)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
 
-    // 测试批量拷贝，间接调用BatchPreRegisterLocalMr
+    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
-TEST_F(HybmDataOpHostRdmaTest, test_batch_un_register_local_mr_indirect)
+TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_small_buffer)
 {
-    // 通过BatchDataCopy间接测试BatchUnRegisterLocalMr函数
+    // 批量拷贝冒烟：小缓冲 + 远端 rank，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 

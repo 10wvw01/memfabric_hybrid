@@ -130,28 +130,6 @@ void *HostDataOpRDMA::GetLocalMrAddr(hybm_copy_params &params, hybm_data_copy_di
     }
 }
 
-void HostDataOpRDMA::PreRegisterLocalMr(hybm_copy_params &params, hybm_data_copy_direction direction) noexcept
-{
-    if (UNLIKELY(transportManager_ == nullptr) || params.dataSize <= HYBM_PRE_REG_SIZE_THRES) {
-        return;
-    }
-
-    transport::TransportMemoryRegion mr;
-    mr.size = params.dataSize;
-    mr.flags = transport::REG_MR_FLAG_DRAM;
-    mr.addr = reinterpret_cast<uint64_t>(GetLocalMrAddr(params, direction));
-
-    if (transportManager_->QueryHasRegistered(reinterpret_cast<uint64_t>(mr.addr), mr.size)) {
-        return;
-    }
-
-    auto ret = transportManager_->RegisterMemoryRegion(mr);
-    if (ret != BM_OK) {
-        BM_LOG_WARN("Unable to pre register host rdma mr, ret=" << ret << ", addr=" << (void *)mr.addr
-                                                                << ", size=" << mr.size);
-    }
-}
-
 Result HostDataOpRDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                 const ExtOptions &options) noexcept
 {
@@ -396,30 +374,6 @@ Result ock::mf::HostDataOpRDMA::SafeGet(const void *srcVA, void *destVA, uint64_
     return ret;
 }
 
-void HostDataOpRDMA::BatchPreRegisterLocalMr(hybm_batch_copy_params &params,
-                                             hybm_data_copy_direction direction) noexcept
-{
-    for (size_t i = 0; i < params.batchSize; i++) {
-        hybm_copy_params param = {
-            .src = params.sources[i], .dest = params.destinations[i], .dataSize = params.dataSizes[i]};
-        PreRegisterLocalMr(param, direction);
-    }
-}
-
-void HostDataOpRDMA::BatchUnRegisterLocalMr(hybm_batch_copy_params &params, hybm_data_copy_direction direction) noexcept
-{
-    if (UNLIKELY(transportManager_ == nullptr)) {
-        BM_LOG_INFO("transportManager is null, skip unregister local mr");
-        return;
-    }
-
-    for (size_t i = 0; i < params.batchSize; i++) {
-        hybm_copy_params param = {
-            .src = params.sources[i], .dest = params.destinations[i], .dataSize = params.dataSizes[i]};
-        transportManager_->UnregisterMemoryRegion(reinterpret_cast<uint64_t>(GetLocalMrAddr(param, direction)));
-    }
-}
-
 Result HostDataOpRDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
@@ -547,37 +501,33 @@ Result HostDataOpRDMA::BatchCopyLH2LD(void **deviceAddrs, void **hostAddrs, cons
 }
 
 void HostDataOpRDMA::ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts, uint32_t batchSize,
-                                      std::unordered_map<uint32_t, CopyDescriptor> &rmtRankMap,
-                                      std::unordered_map<uint32_t, CopyDescriptor> &localRankMap,
+                                      std::unordered_map<uint32_t, CopyDescriptor> &registered,
+                                      std::unordered_map<uint32_t, CopyDescriptor> &localed,
+                                      std::unordered_map<uint32_t, CopyDescriptor> &notRegistered,
                                       const uint32_t globalRankId) noexcept
 {
     for (size_t i = 0; i < batchSize; ++i) {
+        std::unordered_map<uint32_t, CopyDescriptor> *target = nullptr;
         if (globalRankId == rankId_) {
-            auto iter = localRankMap.find(globalRankId);
-            if (iter == localRankMap.end()) {
-                CopyDescriptor desc{};
-                desc.localAddrs.push_back(localAddrs[i]);
-                desc.globalAddrs.push_back(globalAddrs[i]);
-                desc.counts.push_back(counts[i]);
-                localRankMap.emplace(std::make_pair(globalRankId, desc));
-            } else {
-                iter->second.localAddrs.push_back(localAddrs[i]);
-                iter->second.globalAddrs.push_back(globalAddrs[i]);
-                iter->second.counts.push_back(counts[i]);
-            }
+            target = &localed;
+        } else if (transportManager_ != nullptr &&
+                   transportManager_->QueryHasRegistered(reinterpret_cast<uint64_t>(localAddrs[i]), counts[i])) {
+            // 本地端已注册为 MR（设备侧即 HBM 经 peermem 注册），网卡可直接访问，无需 ACL 暂存中转。
+            target = &registered;
         } else {
-            auto iter = rmtRankMap.find(globalRankId);
-            if (iter == rmtRankMap.end()) {
-                CopyDescriptor desc{};
-                desc.localAddrs.push_back(localAddrs[i]);
-                desc.globalAddrs.push_back(globalAddrs[i]);
-                desc.counts.push_back(counts[i]);
-                rmtRankMap.emplace(std::make_pair(globalRankId, desc));
-            } else {
-                iter->second.localAddrs.push_back(localAddrs[i]);
-                iter->second.globalAddrs.push_back(globalAddrs[i]);
-                iter->second.counts.push_back(counts[i]);
-            }
+            target = &notRegistered;
+        }
+        auto iter = target->find(globalRankId);
+        if (iter == target->end()) {
+            CopyDescriptor desc{};
+            desc.localAddrs.push_back(localAddrs[i]);
+            desc.globalAddrs.push_back(globalAddrs[i]);
+            desc.counts.push_back(counts[i]);
+            target->emplace(std::make_pair(globalRankId, desc));
+        } else {
+            iter->second.localAddrs.push_back(localAddrs[i]);
+            iter->second.globalAddrs.push_back(globalAddrs[i]);
+            iter->second.counts.push_back(counts[i]);
         }
     }
 }
@@ -741,66 +691,54 @@ Result HostDataOpRDMA::BatchReadRH2LD(uint32_t rmtRankId, CopyDescriptor &rmtCop
     return ret;
 }
 
-Result HostDataOpRDMA::BatchWriteLD2RD(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor,
-                                       const ExtOptions &options) noexcept
+Result HostDataOpRDMA::BatchWriteRemote(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor,
+                                        const ExtOptions &options) noexcept
 {
-    bool allDirect = true;
-    size_t batchSize = rmtCopyDescriptor.counts.size();
-    for (size_t i = 0; i < batchSize; ++i) {
-        if (!transportManager_->QueryHasRegistered(reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
-                                                   rmtCopyDescriptor.counts[i])) {
-            allDirect = false;
-            break;
+    (void)options; // 调用方已完成注册分类，命中本函数的地址必然可直接访问，无需再判定
+    Result ret = BM_OK;
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_DIRECT_SUBMIT);
+    for (size_t i = 0; i < rmtCopyDescriptor.counts.size(); ++i) {
+        ret = transportManager_->WriteRemoteAsync(
+            rmtRankId, reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
+            reinterpret_cast<uint64_t>(rmtCopyDescriptor.globalAddrs[i]), rmtCopyDescriptor.counts[i]);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Direct one-sided write failed, ret: "
+                         << ret << " rank: " << rankId_ << " remoteRank: " << rmtRankId << " localAddr: 0x" << std::hex
+                         << rmtCopyDescriptor.localAddrs[i] << " globalAddr: 0x" << rmtCopyDescriptor.globalAddrs[i]
+                         << std::dec << " size: " << rmtCopyDescriptor.counts[i]);
+            return ret;
         }
     }
-    if (allDirect) {
-        Result ret = BM_OK;
-        for (size_t i = 0; i < batchSize; ++i) {
-            ret = transportManager_->WriteRemoteAsync(
-                rmtRankId, reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
-                reinterpret_cast<uint64_t>(rmtCopyDescriptor.globalAddrs[i]), rmtCopyDescriptor.counts[i]);
-            if (ret != BM_OK) {
-                BM_LOG_ERROR("Direct D2D write failed, ret: " << ret << " localAddr: 0x" << std::hex
-                                                              << rmtCopyDescriptor.localAddrs[i] << " globalAddr: 0x"
-                                                              << rmtCopyDescriptor.globalAddrs[i] << std::dec
-                                                              << " size: " << rmtCopyDescriptor.counts[i]);
-                return ret;
-            }
-        }
-        return transportManager_->Synchronize(rmtRankId);
-    }
-    return BatchWriteLD2RH(rmtRankId, rmtCopyDescriptor, options);
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_DIRECT_SUBMIT, ret);
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_DIRECT_WAIT);
+    ret = transportManager_->Synchronize(rmtRankId);
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_DIRECT_WAIT, ret);
+    return ret;
 }
 
-Result HostDataOpRDMA::BatchReadRD2LD(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor,
-                                      const ExtOptions &options) noexcept
+Result HostDataOpRDMA::BatchReadRemote(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor,
+                                       const ExtOptions &options) noexcept
 {
-    bool allDirect = true;
-    size_t batchSize = rmtCopyDescriptor.counts.size();
-    for (size_t i = 0; i < batchSize; ++i) {
-        if (!transportManager_->QueryHasRegistered(reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
-                                                   rmtCopyDescriptor.counts[i])) {
-            allDirect = false;
-            break;
+    (void)options; // 调用方已完成注册分类，命中本函数的地址必然可直接访问，无需再判定
+    Result ret = BM_OK;
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_DIRECT_SUBMIT);
+    for (size_t i = 0; i < rmtCopyDescriptor.counts.size(); ++i) {
+        ret = transportManager_->ReadRemoteAsync(rmtRankId, reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
+                                                 reinterpret_cast<uint64_t>(rmtCopyDescriptor.globalAddrs[i]),
+                                                 rmtCopyDescriptor.counts[i]);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Direct one-sided read failed, ret: "
+                         << ret << " rank: " << rankId_ << " remoteRank: " << rmtRankId << " localAddr: 0x" << std::hex
+                         << rmtCopyDescriptor.localAddrs[i] << " globalAddr: 0x" << rmtCopyDescriptor.globalAddrs[i]
+                         << std::dec << " size: " << rmtCopyDescriptor.counts[i]);
+            return ret;
         }
     }
-    if (allDirect) {
-        Result ret = BM_OK;
-        for (size_t i = 0; i < batchSize; ++i) {
-            ret = transportManager_->ReadRemoteAsync(
-                rmtRankId, reinterpret_cast<uint64_t>(rmtCopyDescriptor.localAddrs[i]),
-                reinterpret_cast<uint64_t>(rmtCopyDescriptor.globalAddrs[i]), rmtCopyDescriptor.counts[i]);
-            if (ret != BM_OK) {
-                BM_LOG_ERROR("Direct D2D read failed, ret: " << ret << " localAddr: 0x" << std::hex
-                                                             << rmtCopyDescriptor.localAddrs[i] << " globalAddr: 0x"
-                                                             << rmtCopyDescriptor.globalAddrs[i] << std::dec
-                                                             << " size: " << rmtCopyDescriptor.counts[i]);
-                return ret;
-            }
-        }
-        return transportManager_->Synchronize(rmtRankId);
-    }
-    return BatchReadRH2LD(rmtRankId, rmtCopyDescriptor, options);
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_DIRECT_SUBMIT, ret);
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_DIRECT_WAIT);
+    ret = transportManager_->Synchronize(rmtRankId);
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_DIRECT_WAIT, ret);
+    return ret;
 }
 
 Result HostDataOpRDMA::BatchCopyLD2GD(void **destinations, void **sources, const uint64_t *counts, uint32_t batchSize,
@@ -808,11 +746,12 @@ Result HostDataOpRDMA::BatchCopyLD2GD(void **destinations, void **sources, const
 {
     Result ret = BM_OK;
     ExtOptions tmpOptions = options;
-    std::unordered_map<uint32_t, CopyDescriptor> rmtRankMap{};
-    std::unordered_map<uint32_t, CopyDescriptor> localRankMap{};
-    ClassifyDataAddr(destinations, sources, counts, batchSize, rmtRankMap, localRankMap, options.destRankId);
+    std::unordered_map<uint32_t, CopyDescriptor> registered{};
+    std::unordered_map<uint32_t, CopyDescriptor> localed{};
+    std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    ClassifyDataAddr(destinations, sources, counts, batchSize, registered, localed, notRegistered, options.destRankId);
 
-    for (auto &it : localRankMap) {
+    for (auto &it : localed) {
         tmpOptions.destRankId = it.first;
         ret = BatchCopyLD2LD(it.second.globalAddrs.data(), it.second.localAddrs.data(), it.second.counts.data(),
                              it.second.counts.size(), tmpOptions);
@@ -821,10 +760,17 @@ Result HostDataOpRDMA::BatchCopyLD2GD(void **destinations, void **sources, const
             return ret;
         }
     }
-    for (auto &it : rmtRankMap) {
-        ret = BatchWriteLD2RD(it.first, it.second, options);
+    for (auto &it : registered) {
+        ret = BatchWriteRemote(it.first, it.second, options);
         if (ret != BM_OK) {
             BM_LOG_ERROR("Failed to write local device to remote device ret: " << ret);
+            return ret;
+        }
+    }
+    for (auto &it : notRegistered) {
+        ret = BatchWriteLD2RH(it.first, it.second, options);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Failed to write local device to remote host ret: " << ret);
             return ret;
         }
     }
@@ -836,11 +782,12 @@ Result HostDataOpRDMA::BatchCopyGD2LD(void **destinations, void **sources, const
 {
     Result ret = BM_OK;
     ExtOptions tmpOptions = options;
-    std::unordered_map<uint32_t, CopyDescriptor> rmtRankMap{};
-    std::unordered_map<uint32_t, CopyDescriptor> localRankMap{};
-    ClassifyDataAddr(sources, destinations, counts, batchSize, rmtRankMap, localRankMap, options.srcRankId);
+    std::unordered_map<uint32_t, CopyDescriptor> registered{};
+    std::unordered_map<uint32_t, CopyDescriptor> localed{};
+    std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    ClassifyDataAddr(sources, destinations, counts, batchSize, registered, localed, notRegistered, options.srcRankId);
 
-    for (auto &it : localRankMap) {
+    for (auto &it : localed) {
         tmpOptions.srcRankId = it.first;
         ret = BatchCopyLD2LD(it.second.localAddrs.data(), it.second.globalAddrs.data(), it.second.counts.data(),
                              it.second.counts.size(), tmpOptions);
@@ -849,10 +796,17 @@ Result HostDataOpRDMA::BatchCopyGD2LD(void **destinations, void **sources, const
             return ret;
         }
     }
-    for (auto &it : rmtRankMap) {
-        ret = BatchReadRD2LD(it.first, it.second, options);
+    for (auto &it : registered) {
+        ret = BatchReadRemote(it.first, it.second, options);
         if (ret != BM_OK) {
             BM_LOG_ERROR("Failed to read remote device to local device ret: " << ret);
+            return ret;
+        }
+    }
+    for (auto &it : notRegistered) {
+        ret = BatchReadRH2LD(it.first, it.second, options);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Failed to read remote host to local device ret: " << ret);
             return ret;
         }
     }
@@ -889,11 +843,12 @@ Result HostDataOpRDMA::BatchCopyLD2GH(void **destinations, void **sources, const
 {
     Result ret = BM_OK;
     ExtOptions tmpOptions = options;
-    std::unordered_map<uint32_t, CopyDescriptor> rmtRankMap{};
-    std::unordered_map<uint32_t, CopyDescriptor> localRankMap{};
-    ClassifyDataAddr(destinations, sources, counts, batchSize, rmtRankMap, localRankMap, options.destRankId);
+    std::unordered_map<uint32_t, CopyDescriptor> registered{};
+    std::unordered_map<uint32_t, CopyDescriptor> localed{};
+    std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    ClassifyDataAddr(destinations, sources, counts, batchSize, registered, localed, notRegistered, options.destRankId);
 
-    for (auto &it : localRankMap) {
+    for (auto &it : localed) {
         tmpOptions.destRankId = it.first;
         ret = BatchCopyLD2LH(it.second.globalAddrs.data(), it.second.localAddrs.data(), it.second.counts.data(),
                              it.second.counts.size(), tmpOptions);
@@ -903,7 +858,16 @@ Result HostDataOpRDMA::BatchCopyLD2GH(void **destinations, void **sources, const
         }
     }
 
-    for (auto &it : rmtRankMap) {
+    for (auto &it : registered) {
+        // 本地设备内存已注册为 MR，网卡可直接读 HBM 写远端，跳过 ACL 暂存。
+        ret = BatchWriteRemote(it.first, it.second, options);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Failed to write registered local device to remote host ret: " << ret);
+            return ret;
+        }
+    }
+
+    for (auto &it : notRegistered) {
         ret = BatchWriteLD2RH(it.first, it.second, options);
         if (ret != BM_OK) {
             BM_LOG_ERROR("Failed to write local device to remote host ret: " << ret);
@@ -918,11 +882,12 @@ Result HostDataOpRDMA::BatchCopyGH2LD(void **destinations, void **sources, const
 {
     Result ret = BM_OK;
     ExtOptions tmpOptions = options;
-    std::unordered_map<uint32_t, CopyDescriptor> rmtRankMap{};
-    std::unordered_map<uint32_t, CopyDescriptor> localRankMap{};
-    ClassifyDataAddr(sources, destinations, counts, batchSize, rmtRankMap, localRankMap, options.srcRankId);
+    std::unordered_map<uint32_t, CopyDescriptor> registered{};
+    std::unordered_map<uint32_t, CopyDescriptor> localed{};
+    std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    ClassifyDataAddr(sources, destinations, counts, batchSize, registered, localed, notRegistered, options.srcRankId);
 
-    for (auto &it : localRankMap) {
+    for (auto &it : localed) {
         tmpOptions.srcRankId = it.first;
         ret = BatchCopyLH2LD(it.second.localAddrs.data(), it.second.globalAddrs.data(), it.second.counts.data(),
                              it.second.counts.size(), tmpOptions);
@@ -932,11 +897,21 @@ Result HostDataOpRDMA::BatchCopyGH2LD(void **destinations, void **sources, const
         }
     }
 
-    for (auto &it : rmtRankMap) {
+    for (auto &it : registered) {
+        // 本地设备内存已注册为 MR，网卡可直接写 HBM，跳过 swap 中转与 ACL 暂存。
+        ret = BatchReadRemote(it.first, it.second, options);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Failed to read remote host to registered local device, ret: "
+                         << ret << " localRankId: " << rankId_ << " remoteRankId: " << it.first);
+            return ret;
+        }
+    }
+
+    for (auto &it : notRegistered) {
         ret = BatchReadRH2LD(it.first, it.second, options);
         if (ret != BM_OK) {
-            BM_LOG_ERROR("Failed to write local device to remote host, ret: " << ret << " localRankId: " << rankId_
-                                                                              << " remoteRankId: " << it.first);
+            BM_LOG_ERROR("Failed to read remote host to local device, ret: " << ret << " localRankId: " << rankId_
+                                                                             << " remoteRankId: " << it.first);
             return ret;
         }
     }

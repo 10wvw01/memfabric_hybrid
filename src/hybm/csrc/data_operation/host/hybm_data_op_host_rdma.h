@@ -71,12 +71,14 @@ private:
                           const ExtOptions &options) noexcept;
 
     void ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts, uint32_t batchSize,
-                          std::unordered_map<uint32_t, CopyDescriptor> &rmtRankMap,
-                          std::unordered_map<uint32_t, CopyDescriptor> &localRankMap, const uint32_t rankId) noexcept;
+                          std::unordered_map<uint32_t, CopyDescriptor> &registered,
+                          std::unordered_map<uint32_t, CopyDescriptor> &localed,
+                          std::unordered_map<uint32_t, CopyDescriptor> &notRegistered, const uint32_t rankId) noexcept;
     Result BatchWriteLD2RH(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
     Result BatchReadRH2LD(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
-    Result BatchWriteLD2RD(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
-    Result BatchReadRD2LD(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
+    // 直发单边 RDMA：调用前已确认本地内存注册为 MR；远端是 host 还是 device 由远端 MR 决定，语义相同
+    Result BatchWriteRemote(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
+    Result BatchReadRemote(uint32_t rmtRankId, CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
 
     Result BatchReadRH2LH(CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
     Result BatchWriteLH2RH(CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options) noexcept;
@@ -87,9 +89,6 @@ private:
     Result InnerBatchWriteLH2RH(const CopyDescriptor &rmtCopyDescriptor, const ExtOptions &options,
                                 uint64_t batchOffset, size_t batchEnd, void *tmpRdmaAddrs[]) const;
     void *GetLocalMrAddr(hybm_copy_params &params, hybm_data_copy_direction direction) noexcept;
-    void PreRegisterLocalMr(hybm_copy_params &params, hybm_data_copy_direction direction) noexcept;
-    void BatchPreRegisterLocalMr(hybm_batch_copy_params &params, hybm_data_copy_direction direction) noexcept;
-    void BatchUnRegisterLocalMr(hybm_batch_copy_params &params, hybm_data_copy_direction direction) noexcept;
 
     bool inited_{false};
     uint32_t rankId_{0};
