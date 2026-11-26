@@ -163,7 +163,7 @@ stages:
     jobs:
       Test_memfabric_smoke:
         name: Test_memfabric_smoke
-        uses: .gitcode/workflows/.smoke_run_memfabric.yml
+        uses: .gitcode/workflows/.e2e_memfabric.yml
 
   stage_3:
     name: Archive

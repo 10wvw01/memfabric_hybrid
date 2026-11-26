@@ -51,10 +51,7 @@ jobs:
           set -ex
           set -o pipefail
 
-          export PYTHON_HOME=/opt/python/${py_version}
-          export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
           source /usr/local/Ascend/ascend-toolkit/set_env.sh
-
           cd ${WORKSPACE}/
 
           # 运行冒烟用例

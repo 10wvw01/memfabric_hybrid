@@ -24,7 +24,6 @@ on:
 
 # ========== 全局环境变量 ==========
 env:
-  py_version: "cp311-cp311"
   IS_MANYLINUX: TRUE
   pr_id: ${{ atomgit.event.pull_request.number }}
   IS_PR_EVENT: ${{ contains('pull_request_target,pull_request_comment,MR,Note', atomgit.event_name) }}
@@ -51,6 +50,8 @@ stages :
         runs-on: [ self-hosted, default, x86, cpu=16 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
+        env:
+          py_version: "cp311-cp311"
         steps:
           - name: Checkout Repository
             uses: checkout
@@ -129,7 +130,9 @@ stages :
         name: Build
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
-          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:multi_python_v2
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          py_version: "cp312-cp312"
         steps:
           - name: Checkout Repository
             uses: checkout
@@ -145,7 +148,6 @@ stages :
 
           - name: Build
             run: |
-              mv /usr/bin/patchelf /usr/bin/patchelf.bak
               export PYTHON_HOME=/opt/python/${py_version}
               export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
 
@@ -163,6 +165,7 @@ stages :
               wget --no-verbose https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/cff6dec5-acc3-415b-9957-5d4effd59669.crl
               mv cff6dec5-acc3-415b-9957-5d4effd59669.crl MF-CRL.crl
 
+              cd -
               pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
               pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
               pip3 install --upgrade setuptools wheel
@@ -190,6 +193,8 @@ stages :
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:multi_python_v2
+        env:
+          py_version: "cp311-cp311"
         steps:
           - name: Checkout Repository
             uses: checkout
@@ -235,4 +240,5 @@ stages :
     jobs:
       Test_memfabric_smoke:
         name: Test_memfabric_smoke
-        uses: .gitcode/workflows/.smoke_run_memfabric.yml
+        if: ${{ env.ATOMGIT_BASE_REF == 'master' }}
+        uses: .gitcode/workflows/.e2e_memfabric.yml
