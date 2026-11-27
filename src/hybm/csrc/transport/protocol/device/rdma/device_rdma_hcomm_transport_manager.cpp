@@ -30,6 +30,8 @@
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hccp_api.h"
 #include "hybm_logger.h"
+#include "mf_env_define.h"
+#include "mf_env_util.h"
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
 #include "urma_topo_helper.h"
@@ -44,6 +46,12 @@ namespace {
 
 constexpr int32_t CHANNEL_STATUS_POLL_INTERVAL_MS = 1;
 constexpr int32_t CHANNEL_CONNECT_TIMEOUT_MS = 30000;
+// Prepare 内建完本轮 channel 后统一等待就绪。逐 peer 就地等会让多 rank 同时建链时
+// 互相等对方尚未创建的 channel，形成环。
+const auto CHANNEL_READY_TIMEOUT_BASE =
+    std::chrono::seconds(MfEnvUtil::GetOptionalUintOrDefault(mf::env::MF_QP_READY_CHECK_TIMEOUT_BASE, 100));
+// 每多一个待等 peer，等待预算增加 100ms
+constexpr auto CHANNEL_READY_TIMEOUT_PER_RANK = std::chrono::milliseconds(100);
 // host 侧等待 kernel 末尾 NotifyRecord 的超时（秒）；与 device_urma 的 kernel 超时保持一致
 constexpr uint32_t NOTIFY_WAIT_TIMEOUT_S = 60U;
 constexpr const char *HYBM_DEVICE_FUNC_TRANSFER = "HybmBatchTransfer";
@@ -708,6 +716,9 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
         return BM_ERROR;
     }
 
+    std::vector<HcommChannelReadyPeer> createdChannels;
+    std::set<uint32_t> pendingCreatedPeerRanks;
+
     for (const auto &item : options.options) {
         const uint32_t peerRank = item.first;
         if (peerRank >= rankCount_) {
@@ -761,14 +772,37 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
             auto ret = ImportPeerMems(peerRank, item.second.memKeys);
             if (ret != BM_OK) {
                 BM_LOG_ERROR("ImportPeerMems failed for peer: " << peerRank << " ret: " << ret);
+                (void)RollbackPendingPrepareResourcesLocked(pendingCreatedPeerRanks);
                 return ret;
             }
             BM_LOG_DEBUG("Prepare has memKeys for rank=" << peerRank << ", creating channel now");
+            // 复用已有 channel/thread 不算本轮新建，避免失败回滚误拆已连通的 peer
+            auto preIt = remoteRanks_.find(peerRank);
+            const bool createdNow =
+                preIt == remoteRanks_.end() || (preIt->second.channel == 0 && preIt->second.thread == 0);
             ret = CreatePeerResources(peerRank, peerData);
             if (ret != BM_OK) {
                 BM_LOG_ERROR("CreatePeerResources failed for peer: " << peerRank);
+                (void)RollbackPendingPrepareResourcesLocked(pendingCreatedPeerRanks);
                 return ret;
             }
+            if (createdNow) {
+                pendingCreatedPeerRanks.insert(peerRank);
+                auto stateIt = remoteRanks_.find(peerRank);
+                if (stateIt != remoteRanks_.end() && stateIt->second.channel != 0) {
+                    createdChannels.push_back({stateIt->second.channel, peerRank});
+                }
+            }
+        }
+    }
+    // 本轮新建的 channel 建完后统一等 ready，再返回
+    if (!createdChannels.empty()) {
+        auto waitRet = HcommApiWrapper::WaitForChannelsReady(createdChannels, CHANNEL_READY_TIMEOUT_BASE, rankId_);
+        if (waitRet != BM_OK) {
+            BM_LOG_ERROR("Prepare unified WaitForChannelsReady failed, rank: "
+                         << rankId_ << " channels: " << createdChannels.size() << " ret: " << waitRet);
+            (void)RollbackPendingPrepareResourcesLocked(pendingCreatedPeerRanks);
+            return waitRet;
         }
     }
     return BM_OK;
@@ -777,10 +811,6 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
 Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData)
 {
     auto &state = remoteRanks_[peerRank];
-
-    if (state.channel != 0 || state.thread != 0) {
-        return BM_OK;
-    }
 
     // Build remote EndpointDesc from peer data
     EndpointDesc remoteDesc{};
@@ -796,6 +826,17 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
         remoteDesc.loc.device.superDevId = peerData.sdid;
         remoteDesc.loc.device.serverIdx = serverId_;
         remoteDesc.loc.device.superPodIdx = superPodId_;
+    }
+
+    // 重复 Prepare 时校验对端 endpoint 是否变化，不支持热替换
+    if (state.channel != 0 || state.thread != 0) {
+        if (std::memcmp(&state.remoteEndpointDesc, &remoteDesc, sizeof(EndpointDesc)) != 0) {
+            BM_LOG_ERROR("Prepare peer endpoint desc changed but hot-replace not supported, localRank: "
+                         << rankId_ << " peer: " << peerRank);
+            return BM_INVALID_PARAM;
+        }
+        BM_LOG_DEBUG("Prepare reusing existing channel/thread for peer: " << peerRank);
+        return BM_OK;
     }
     state.remoteEndpointDesc = remoteDesc;
 
@@ -876,29 +917,66 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
     }
     state.channel = channelHandle;
 
-    // Wait for channel to connect
-    int32_t status = -1;
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(CHANNEL_CONNECT_TIMEOUT_MS);
-    while (std::chrono::steady_clock::now() < deadline) {
-        auto chk = hcommApi_.GetChannelStatus(channelHandle, status);
-        if (chk == 0 && status == 0) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(CHANNEL_STATUS_POLL_INTERVAL_MS));
-    }
-    if (status != 0) {
-        BM_LOG_ERROR("channel connect timeout for peer: " << peerRank << " status: " << status);
-        (void)hcommApi_.DestroyChannel(channelHandle);
-        (void)HcommApiWrapper::FreeThread(threadHandle);
-        state.channel = 0;
-        state.thread = 0;
-        return BM_TIMEOUT;
-    }
-
-    BM_LOG_INFO("CreatePeerResources success for peer: "
+    // 这里只创建 channel，不等 ready；ready 由 ConnectRank(peerRank) 单独等待。
+    BM_LOG_INFO("CreatePeerResources created channel for peer: "
                 << peerRank << " thread: " << threadHandle << " channel: " << channelHandle << " role: "
                 << (chDesc.role == HCOMM_SOCKET_ROLE_CLIENT ? "CLIENT" : "SERVER") << " port: " << chDesc.port);
     return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::RollbackPendingPrepareResourcesLocked(const std::set<uint32_t> &peerRanks)
+{
+    for (auto peerRank : peerRanks) {
+        auto it = remoteRanks_.find(peerRank);
+        if (it == remoteRanks_.end()) {
+            continue;
+        }
+        for (const auto &desc : it->second.importedDescs) {
+            if (desc.empty()) {
+                continue;
+            }
+            auto ret = hcommApi_.RawMemUnimport(localEndpoint_, desc.data(), static_cast<uint32_t>(desc.size()));
+            if (ret != BM_OK) {
+                BM_LOG_WARN("Prepare rollback RawMemUnimport failed for peer: " << peerRank << " ret: " << ret);
+            }
+        }
+        auto ret = DestroyPeerResources(peerRank);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Prepare rollback destroy peer resources failed, rank: " << rankId_ << " peer: " << peerRank
+                                                                                  << " ret: " << ret);
+            continue;
+        }
+        remoteRanks_.erase(peerRank);
+    }
+    return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::ConnectRank(uint32_t rankId)
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (!opened_) {
+        BM_LOG_ERROR("device_rdma ConnectRank failed: transport not opened");
+        return BM_ERROR;
+    }
+    if (rankId >= rankCount_) {
+        BM_LOG_ERROR("device_rdma ConnectRank rank out of range: " << rankId << " rankCount: " << rankCount_);
+        return BM_INVALID_PARAM;
+    }
+
+    // 等当前已创建的全部 peer channel。
+    // 每轮轮询所有 pending channel，避免只阻塞一条时两端选到不同首条 channel 形成环。
+    std::vector<HcommChannelReadyPeer> channelPeers;
+    channelPeers.reserve(remoteRanks_.size());
+    for (const auto &item : remoteRanks_) {
+        if (item.first != rankId_ && item.second.channel != 0) {
+            channelPeers.push_back({item.second.channel, item.first});
+        }
+    }
+    if (channelPeers.empty()) {
+        return BM_OK;
+    }
+    const auto timeout = CHANNEL_READY_TIMEOUT_BASE + CHANNEL_READY_TIMEOUT_PER_RANK * channelPeers.size();
+    return HcommApiWrapper::WaitForChannelsReady(channelPeers, timeout, rankId_);
 }
 
 Result DeviceRdmaHcommTransportManager::DestroyPeerResources(uint32_t peerRank)

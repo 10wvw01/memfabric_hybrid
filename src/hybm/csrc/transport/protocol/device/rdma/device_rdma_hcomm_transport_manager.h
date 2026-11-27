@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -159,6 +160,8 @@ public:
     void UpdateMemoryKey(TransportMemoryKey &key, void *addr) override;
 
     Result Prepare(const HybmTransPrepareOptions &options) override;
+    Result ConnectRank(uint32_t rankId) override;
+    Result RollbackPendingPrepareResourcesLocked(const std::set<uint32_t> &peerRanks);
     Result RemoveRanks(const std::vector<uint32_t> &removedRanks) override;
 
     Result UpdateRankOptions(const HybmTransPrepareOptions &options) override;
