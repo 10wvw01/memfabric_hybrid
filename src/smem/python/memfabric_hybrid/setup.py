@@ -205,6 +205,9 @@ class BuildWheel(bdist_wheel):
         os.remove(file)
 
 
+with open("../../../../README.md", "r", encoding="utf-8") as f:
+    long_description = f.read()
+
 pkgs = find_namespace_packages()
 print(pkgs)
 
@@ -214,6 +217,8 @@ setup(
     author="",
     author_email="",
     description="python api for memfabric hybrid",
+    long_description=long_description,
+    long_description_content_type="text/markdown",
     packages=find_namespace_packages(exclude=("tests*",)),
     url="https://gitcode.com/Ascend/memfabric_hybrid",
     license="Mulan PSL v2",
