@@ -18,7 +18,6 @@
 #define HYBM_AICORE_KERNEL __attribute__((always_inline)) __aicore__ __inline__
 
 constexpr int64_t UB_ONCE_SIZE = 176 * 1024;
-constexpr int64_t UB_DOUBLE_BUFFER_SIZE = 88 * 1024;
 
 template<typename T>
 class OffloadMoeSparseCopyKernel {
@@ -116,124 +115,160 @@ public:
 
     HYBM_AICORE_KERNEL void Init(AscendC::TPipe *pipe, GM_ADDR inputs, GM_ADDR outputs, GM_ADDR lens, GM_ADDR size)
     {
-        pipe_ = pipe;
         aivNum_ = AscendC::GetBlockNum();
         aivIndex_ = AscendC::GetBlockIdx();
 
         size_ = *(reinterpret_cast<__gm__ uint32_t *>(size));
-        half_ = size_ >> 1;
         inputs_ = reinterpret_cast<__gm__ uint64_t *>(inputs);
         outputs_ = reinterpret_cast<__gm__ uint64_t *>(outputs);
         lens_ = reinterpret_cast<__gm__ uint32_t *>(lens);
 
-        pipe_->InitBuffer(bindQueue_, 2, UB_DOUBLE_BUFFER_SIZE);
+        pipe->InitBuffer(bindQueue_, BUFFER_COUNT, SLOT_BYTES);
     }
 
     HYBM_AICORE_KERNEL void Process()
     {
-        uint32_t group;
-        GroupCtx cur;
-        if (!FirstGroup(group, cur)) {
-            return;
+        uint32_t pairs = size_ / 2;
+        uint32_t pairsPerCore = (pairs + aivNum_ - 1) / aivNum_;
+        uint32_t begin = aivIndex_ * pairsPerCore;
+        uint32_t end = begin + pairsPerCore < pairs ? begin + pairsPerCore : pairs;
+        for (uint32_t i = begin; i < end;) {
+            auto k = LoadEntry(i);
+            auto v = LoadEntry(i + pairs);
+            uint16_t rows = BatchRows(i, end, pairs, k, v);
+            CopyPair(k, v, rows);
+            i += rows;
         }
-        CopyIn(cur);
-        while (true) {
-            GroupCtx next;
-            bool hasNext = NextGroup(group, next);
-            if (hasNext) {
-                CopyIn(next);
-            }
-            CopyOut(cur);
-            if (!hasNext) {
-                break;
-            }
-            cur = next;
+        if ((size_ & 1) && aivIndex_ == 0) {
+            CopyPair(LoadEntry(size_ - 1), {}, 1);
         }
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
 private:
-    struct GroupCtx {
-        uint64_t kSrc = 0;
-        uint64_t kDst = 0;
-        uint32_t kBytes = 0;
-        uint64_t vSrc = 0;
-        uint64_t vDst = 0;
-        uint32_t vBytes = 0;
-    };
+    struct Entry {
+        uint64_t src;
+        uint64_t dst;
+        uint32_t remaining;
+        uint32_t srcGap = 0;
+        uint32_t dstGap = 0;
 
-    HYBM_AICORE_KERNEL bool LoadGroup(uint32_t group, GroupCtx &ctx)
-    {
-        uint32_t vIdx = group + half_;
-        ctx.kSrc = inputs_[group];
-        ctx.kDst = outputs_[group];
-        ctx.kBytes = lens_[group] * static_cast<uint32_t>(sizeof(T));
-        ctx.vSrc = inputs_[vIdx];
-        ctx.vDst = outputs_[vIdx];
-        ctx.vBytes = lens_[vIdx] * static_cast<uint32_t>(sizeof(T));
-        return (ctx.kBytes + ctx.vBytes) > 0;
-    }
-
-    HYBM_AICORE_KERNEL bool FirstGroup(uint32_t &group, GroupCtx &ctx)
-    {
-        group = aivIndex_;
-        if (group >= half_) {
-            return false;
-        }
-        if (LoadGroup(group, ctx)) {
+        HYBM_AICORE_KERNEL bool SetStrides(const Entry &next)
+        {
+            uint64_t bytes = static_cast<uint64_t>(remaining) * sizeof(T);
+            uint64_t readGap = next.src - src - bytes;
+            uint64_t writeGap = next.dst - dst - bytes;
+            if (next.remaining != remaining || readGap > UINT32_MAX || writeGap > UINT32_MAX) {
+                return false;
+            }
+            srcGap = static_cast<uint32_t>(readGap);
+            dstGap = static_cast<uint32_t>(writeGap);
             return true;
         }
-        return NextGroup(group, ctx);
-    }
 
-    HYBM_AICORE_KERNEL bool NextGroup(uint32_t &group, GroupCtx &ctx)
-    {
-        while ((group += aivNum_) < half_) {
-            if (LoadGroup(group, ctx)) {
-                return true;
-            }
+        HYBM_AICORE_KERNEL bool MatchesRow(const Entry &next, uint32_t row) const
+        {
+            uint64_t bytes = static_cast<uint64_t>(remaining) * sizeof(T);
+            return next.remaining == remaining && next.src == src + row * (bytes + srcGap) &&
+                   next.dst == dst + row * (bytes + dstGap);
         }
-        return false;
+
+        HYBM_AICORE_KERNEL void Advance(uint32_t count)
+        {
+            src += count * sizeof(T);
+            dst += count * sizeof(T);
+            remaining -= count;
+        }
+    };
+
+    HYBM_AICORE_KERNEL Entry LoadEntry(uint32_t index)
+    {
+        return {inputs_[index], outputs_[index], lens_[index]};
     }
 
-    HYBM_AICORE_KERNEL void CopyIn(const GroupCtx &ctx)
+    HYBM_AICORE_KERNEL static uint64_t AlignedElements(uint32_t count)
     {
-        AscendC::LocalTensor<T> local = bindQueue_.AllocTensor<T>();
-        AscendC::DataCopyPadExtParams<T> padParams{};
-        AscendC::GlobalTensor<T> kGm;
-        kGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(ctx.kSrc), ctx.kBytes / static_cast<uint32_t>(sizeof(T)));
-        AscendC::DataCopyExtParams kParams(1, ctx.kBytes, 0, 0, 0);
-        AscendC::DataCopyPad(local, kGm, kParams, padParams);
-        uint32_t kElems = ctx.kBytes / static_cast<uint32_t>(sizeof(T));
-        AscendC::GlobalTensor<T> vGm;
-        vGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(ctx.vSrc), ctx.vBytes / static_cast<uint32_t>(sizeof(T)));
-        AscendC::DataCopyExtParams vParams(1, ctx.vBytes, 0, 0, 0);
-        AscendC::DataCopyPad(local[kElems], vGm, vParams, padParams);
-        bindQueue_.EnQue(local);
+        constexpr uint32_t elementsPerBlock = BLOCK_BYTES / sizeof(T);
+        return (static_cast<uint64_t>(count) + elementsPerBlock - 1) / elementsPerBlock * elementsPerBlock;
     }
 
-    HYBM_AICORE_KERNEL void CopyOut(const GroupCtx &ctx)
+    HYBM_AICORE_KERNEL uint16_t BatchRows(uint32_t i, uint32_t end, uint32_t pairs, Entry &k, Entry &v)
     {
-        AscendC::LocalTensor<T> local = bindQueue_.DeQue<T>();
-        AscendC::GlobalTensor<T> kGm;
-        kGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(ctx.kDst), ctx.kBytes / static_cast<uint32_t>(sizeof(T)));
-        AscendC::DataCopyExtParams kParams(1, ctx.kBytes, 0, 0, 0);
-        AscendC::DataCopyPad(kGm, local, kParams);
-        uint32_t kElems = ctx.kBytes / static_cast<uint32_t>(sizeof(T));
-        AscendC::GlobalTensor<T> vGm;
-        vGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(ctx.vDst), ctx.vBytes / static_cast<uint32_t>(sizeof(T)));
-        AscendC::DataCopyExtParams vParams(1, ctx.vBytes, 0, 0, 0);
-        AscendC::DataCopyPad(vGm, local[kElems], vParams);
-        bindQueue_.FreeTensor(local);
+        if (end - i < 2 || !k.remaining || !v.remaining) {
+            return 1;
+        }
+        uint64_t rowBytes = (AlignedElements(k.remaining) + AlignedElements(v.remaining)) * sizeof(T);
+        uint32_t limit = SLOT_BYTES / rowBytes;
+        if (limit < 2 || !k.SetStrides(LoadEntry(i + 1)) || !v.SetStrides(LoadEntry(i + pairs + 1))) {
+            return 1;
+        }
+        uint16_t rows = 2;
+        while (rows < limit && rows < end - i && k.MatchesRow(LoadEntry(i + rows), rows) &&
+               v.MatchesRow(LoadEntry(i + pairs + rows), rows)) {
+            ++rows;
+        }
+        return rows;
+    }
+
+    HYBM_AICORE_KERNEL void CopyPair(Entry k, Entry v, uint16_t rows)
+    {
+        while (k.remaining || v.remaining) {
+            auto local = bindQueue_.AllocTensor<T>();
+            uint32_t capacity = local.GetSize();
+            uint32_t kCount = k.remaining < capacity ? k.remaining : capacity;
+            uint32_t vOffset = AlignedElements(kCount) * rows;
+            uint32_t vCount = v.remaining < capacity - vOffset ? v.remaining : capacity - vOffset;
+            bool packed = vOffset == kCount && kCount && vCount;
+            bool readTogether = packed && k.src + kCount * sizeof(T) == v.src;
+            bool writeTogether = packed && k.dst + kCount * sizeof(T) == v.dst;
+
+            if (kCount) {
+                CopyIn(local, k, rows, readTogether ? kCount + vCount : kCount);
+            }
+            if (vCount && !readTogether) {
+                CopyIn(local[vOffset], v, rows, vCount);
+            }
+            bindQueue_.EnQue(local);
+            local = bindQueue_.DeQue<T>();
+            if (kCount) {
+                CopyOut(local, k, rows, writeTogether ? kCount + vCount : kCount);
+            }
+            if (vCount && !writeTogether) {
+                CopyOut(local[vOffset], v, rows, vCount);
+            }
+            bindQueue_.FreeTensor(local);
+            k.Advance(kCount);
+            v.Advance(vCount);
+        }
+    }
+
+    HYBM_AICORE_KERNEL void CopyIn(AscendC::LocalTensor<T> local, const Entry &entry, uint16_t rows, uint32_t count)
+    {
+        AscendC::GlobalTensor<T> input;
+        input.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(entry.src));
+        AscendC::DataCopyExtParams params(rows, count * sizeof(T), entry.srcGap, 0, 0);
+        AscendC::DataCopyPadExtParams<T> pad{};
+        AscendC::DataCopyPad(local, input, params, pad);
+    }
+
+    HYBM_AICORE_KERNEL void CopyOut(AscendC::LocalTensor<T> local, const Entry &entry, uint16_t rows, uint32_t count)
+    {
+        AscendC::GlobalTensor<T> output;
+        output.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(entry.dst));
+        AscendC::DataCopyExtParams params(rows, count * sizeof(T), 0, entry.dstGap, 0);
+        AscendC::DataCopyPad(output, local, params);
     }
 
 private:
-    AscendC::TPipe *pipe_;
-    AscendC::TQueBind<AscendC::TPosition::VECIN, AscendC::TPosition::VECOUT, 2> bindQueue_;
+    static constexpr uint32_t BUFFER_COUNT = 2;
+    static constexpr uint32_t SLOT_BYTES = UB_ONCE_SIZE / BUFFER_COUNT;
+    static constexpr uint32_t BLOCK_BYTES = 32;
+    static constexpr uint16_t MAX_DMA_ROWS = 4095;
+    static_assert(SLOT_BYTES / (2 * BLOCK_BYTES) <= MAX_DMA_ROWS, "K/V rows in one UB slot must fit one DMA batch");
+    AscendC::TQueBind<AscendC::TPosition::VECIN, AscendC::TPosition::VECOUT, BUFFER_COUNT> bindQueue_;
     uint32_t aivIndex_;
     uint32_t aivNum_;
     uint32_t size_;
-    uint32_t half_;
     __gm__ uint64_t *inputs_;
     __gm__ uint64_t *outputs_;
     __gm__ uint32_t *lens_;
