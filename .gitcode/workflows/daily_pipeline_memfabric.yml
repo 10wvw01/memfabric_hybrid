@@ -174,6 +174,12 @@ stages:
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
         steps:
+          - name: 源码准备
+            uses: checkout
+            with:
+              ref: ${{ atomgit.ref }}
+              submodules: recursive
+
           - name: 下载临时目录arm软件包
             uses: download-artifact
             with:
@@ -214,6 +220,12 @@ stages:
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:memfabric_version_v5
         steps:
+          - name: 源码准备
+            uses: checkout
+            with:
+              ref: ${{ atomgit.ref }}
+              submodules: recursive
+
           - name: 下载临时目录x86软件包
             uses: download-artifact
             with:
