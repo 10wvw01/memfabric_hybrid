@@ -18,6 +18,7 @@ from collections import Counter
 from queue import Empty
 
 from . import output
+from .result import write_result
 
 LOGGER = logging.getLogger(__name__)
 _POLL_SEC = 0.2
@@ -35,7 +36,7 @@ class BenchmarkRunner:
         self.queue = self.ctx.Queue()
         self.processes = []
 
-    def run(self):
+    def run(self, result_path=None, requested=None):
         try:
             output.print_start(self.params)
             if self.params.group == 1 and not _store_reachable(self.params.sync_host, self.params.sync_port):
@@ -56,7 +57,14 @@ class BenchmarkRunner:
                 LOGGER.error("benchmark failed: rank=%s error=%s", rank_id, message)
             print("[benchmark] FAILED: initialization, transfer, verification or cleanup failed.", flush=True)
             return 1
-        output.print_matrix(results, self.params)
+        matrix = output.build_matrix(results, self.params)
+        if result_path is not None and self.params.group != 1:
+            try:
+                write_result(result_path, self.params, requested, matrix)
+            except (OSError, ValueError) as error:
+                LOGGER.error("cannot write benchmark result to %s: %s", result_path, error)
+                return 1
+        output.print_matrix(results, self.params, matrix)
         return 0
 
     def _spawn(self):

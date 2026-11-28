@@ -85,6 +85,26 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 | `--nic`（兼容 `--rdma`） | `tcp://0.0.0.0:10005` | 本机传输 NIC 地址；host 协议跨机时需填本机可达的 NIC IP，与两端相同的 `--ip` 不同 |
 | `--group` | 自动 | 一般不需要。默认按 `--ip` 是否属于本机判断；同一台机器起两条命令时用 `0`/`1` 区分 |
 | `--log` | 关闭 | 打印底层日志和每个 rank 的明细表 |
+| `--result FILE` | 关闭 | 运行成功后将完整结果写入 UTF-8 JSON 文件，目录须已存在 |
+
+## 保存基线结果
+
+```bash
+mfcli benchmark bm --device 0,1 --block-size 2M --result output.json
+```
+
+BM 和 Trans 使用同一格式。单机由本次命令写入，双端由 group 0 写入完整结果。
+新文件准备完成后替换目标；运行或写入失败时应检查退出码，已有文件可能来自上次成功运行。
+
+| JSON v5 字段 | 含义 |
+| --- | --- |
+| `schema_version`、`created_at` | 整数版本 5、UTC ISO 8601 生成时间 |
+| `environment` | 写文件节点的机型、HDK、CANN 和 MF 版本。`source_sha` 来自已安装 MF 包的 VERSION 文件，标识构建该包的 Git 提交。无法取得的版本写为 `null` |
+| `requested` | 解析后的负载选项，保留自动协议和未指定的可选值 |
+| `parameters` | 生效的协议、方向、块大小（字节）、每块对应的 batch、复制与预热次数、rank 布局等；网络地址由运行节点提供 |
+| `matrix` | 每个实际方向及块大小一行，包含 `direction`、`block_size_bytes`、`bandwidth_gbps`（卡对平均带宽，十进制 GB/s），保存未取整数值 |
+
+v5 用 `requested` 记录命令解析后的选项，用 `parameters` 记录实际生效的测试配置。`parameters.pair_count` 记录本次运行的卡对数，适用于全部矩阵单元；归档省略具体卡对映射。查看逐 rank 明细使用 `--log`。
 
 ## 读结果
 

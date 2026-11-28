@@ -14,6 +14,7 @@ import logging
 
 from .common.config import _parse_npu_devices, _resolve_protocol
 from .common.params import build_params
+from .common.result import requested_options
 from .common.runtime import BenchmarkRunner
 
 LOGGER = logging.getLogger(__name__)
@@ -21,8 +22,12 @@ LOGGER = logging.getLogger(__name__)
 
 def run(args):
     logging.getLogger().setLevel(logging.DEBUG if args.log else logging.ERROR)
+    result_path = getattr(args, "result", None)
+    requested = None
     devices = _parse_npu_devices()
     try:
+        if result_path is not None:
+            requested = requested_options(args)
         _resolve_protocol(args)
         params = build_params(args, devices)
     except ValueError as error:
@@ -45,4 +50,4 @@ def run(args):
     else:
         from .bm.pairwise import run_rank
 
-    return BenchmarkRunner(params, run_rank).run()
+    return BenchmarkRunner(params, run_rank).run(result_path, requested)

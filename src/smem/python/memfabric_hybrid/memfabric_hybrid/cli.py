@@ -290,6 +290,7 @@ def _register_benchmark_command(components) -> None:
         "and the machine that owns the --ip address is group 0, the other group 1 (needed only for two commands "
         "on one machine or when detection is wrong)",
     )
+    benchmark.add_argument("--result", metavar="FILE", help="write the full benchmark result as JSON on group 0")
     benchmark.add_argument("--log", action="store_true", help="show runtime logs and per-rank details")
 
 

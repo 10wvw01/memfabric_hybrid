@@ -86,30 +86,38 @@ def print_start(params):
     print("=" * 88, flush=True)
 
 
-def _average_gbps(rows):
-    return sum(row["bandwidth_gbps"] for row in rows) / len(rows)
+def build_matrix(results, params):
+    groups = {}
+    for row in sorted(results, key=lambda row: row["rank_id"]):
+        key = row["copy_size"], row["direction"]
+        groups.setdefault(key, []).append(row["bandwidth_gbps"])
 
-
-def _matrix_rows(results, params, names):
-    rows = []
+    matrix = []
     for size in params.block_sizes:
-        values = []
-        for name in names:
-            group = [row for row in results if row["copy_size"] == size and row["direction"] == name]
-            values.append(f"{_average_gbps(group):.3f}" if group else "-")
-        rows.append((format_size(size), *values))
-    return rows
+        for phase in params.phases:
+            values = groups.get((size, phase.name))
+            if values:
+                matrix.append(
+                    {
+                        "block_size_bytes": size,
+                        "direction": phase.name,
+                        "bandwidth_gbps": sum(values) / len(values),
+                    }
+                )
+    return matrix
 
 
-def print_matrix(results, params):
+def print_matrix(results, params, matrix):
     """One column per direction in plan order and one row per block size."""
-    names = [phase.name for phase in params.phases if any(row["direction"] == phase.name for row in results)]
-    if not names:
+    if not matrix:
         print("[benchmark] PASS: this command initiated no copies; the machine that owns --ip prints the results.")
         sys.stdout.flush()
         return
+    names = list(dict.fromkeys(cell["direction"] for cell in matrix))
+    formatted = {(cell["block_size_bytes"], cell["direction"]): f"{cell['bandwidth_gbps']:.3f}" for cell in matrix}
+    rows = [(format_size(size), *(formatted.get((size, name), "-") for name in names)) for size in params.block_sizes]
     print()
-    print_table(("Block", *(f"{name}(GB/s)" for name in names)), _matrix_rows(results, params, names))
+    print_table(("Block", *(f"{name}(GB/s)" for name in names)), rows)
     if params.log:
         _print_details(results, names)
     sys.stdout.flush()
