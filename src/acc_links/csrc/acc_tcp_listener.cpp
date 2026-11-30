@@ -248,13 +248,6 @@ void AccTcpListener::ProcessNewConnection(int fd, struct sockaddr_in addressIn) 
         (void)::send(fd, &resp, sizeof(resp), 0);
         return;
     }
-
-    AccConnResp resp;
-    resp.result = 0;
-    auto sent = newLink->BlockSend(reinterpret_cast<void *>(&resp), sizeof(resp));
-    if (sent != ACC_OK) {
-        LOG_WARN("Unable to connect response to " << ipPort);
-    }
 }
 } // namespace acc
 } // namespace ock

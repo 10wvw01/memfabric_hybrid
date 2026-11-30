@@ -83,7 +83,7 @@ protected:
     SSL_CTX *sslCtx_ = nullptr;
     AccTlsOption tlsOption_{};
     LinkFactoryFn linkFactory_;
-    bool linkBlocking_{true};
+    bool linkBlocking_{false};
 
 private:
     Result ValidateOptions() const;

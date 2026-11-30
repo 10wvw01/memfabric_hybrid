@@ -406,6 +406,13 @@ Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const Acc
         return result;
     }
 
+    AccConnResp resp{};
+    resp.result = 0;
+    auto sendRet = newLink->BlockSend(reinterpret_cast<void *>(&resp), sizeof(resp));
+    if (UNLIKELY(sendRet != ACC_OK)) {
+        LOG_WARN("Failed to send connect response to " << newLink->ShortName() << ", result " << sendRet);
+    }
+
     if (!linkBlocking_) {
         newLink->EnableNonBlocking();
     }
