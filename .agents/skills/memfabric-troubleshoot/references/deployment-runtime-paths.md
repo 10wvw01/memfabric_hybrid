@@ -139,11 +139,10 @@ join 超时先确认：所有 rank 是否都到达 join、config store 是否正
 | 1 | < 9.1 | native RDMA | ✅ |
 
 **A2 + HCOMM 已知限制**：`AicpuTsRoceChannel` 的 MR 表为创建时快照、不支持运行时 `UpdateMemInfo`；
-join 后动态注册的内存（如 vLLM KV cache）不能直传，**必须同时**：
+join 后动态注册的内存（如 vLLM KV cache）不能直传，A2 HCOMM 自动走预注册的 DRAM swap，需配置非零池容量：
 
 ```bash
 export MF_HYBM_RDMA_USE_HCOMM=1
-export MF_HYBM_RDMA_FORCE_UNREGISTERED=1   # 强制走 swap 中转
 export MF_HYBM_RDMA_SWAP_SPACE_SIZE=2048   # MB，按需
 ```
 
@@ -171,5 +170,5 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=2048   # MB，按需
 
 - 应用层 `transfer failed` / 超时 ≠ 网络问题；先定位实际 DOP_TYPE 与实现类，再查该路径自身限制。
 - `MF_LOG_LEVEL` 不生效 ≠ 日志系统坏了；bm/shm 场景本就不读该变量。
-- HCOMM 下 A2 直传失败 ≠ RDMA 网络故障；先查 MR 快照限制与 `MF_HYBM_RDMA_FORCE_UNREGISTERED`。
+- HCOMM 下 A2 直传失败 ≠ RDMA 网络故障；先查 MR 快照限制与预注册 DRAM swap 是否就绪。
 - join 超时 ≠ 对端故障；先确认双端是否都进入 join、config store 是否健康。

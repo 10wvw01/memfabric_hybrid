@@ -16,7 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#define private public
 #include "hybm_data_op_device_rdma.h"
+#undef private
 #include "hybm_transport_manager.h"
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
@@ -356,12 +358,12 @@ public:
         // 模拟 AscendApiImpl::MemcpyAsync 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-            .stubs()
+            .defaults()
             .will(returnValue(0));
 
         // 模拟 AscendApiImpl::SynchronizeStream 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-            .stubs()
+            .defaults()
             .will(returnValue(0));
 
         // 模拟 DlHalApi::HalHostRegister 方法
@@ -374,39 +376,6 @@ public:
         MOCKER(HybmGetInitDeviceId).stubs().will(returnValue(0));
     }
 
-    void InitHbmSwapEnv(uint64_t swapSizeMb = 32ULL, uint32_t forceUnregistered = 1U)
-    {
-        g_mockSocType = ock::mf::AscendSocType::ASCEND_950;
-        MOCKER_CPP(&ock::mf::AscendApiImpl::Memcpy,
-                   ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t))
-            .stubs()
-            .will(returnValue(BM_OK));
-        MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-            .defaults()
-            .will(returnValue(BM_OK));
-        MOCKER(HybmGetInitDeviceId).stubs().will(returnValue(0));
-        MOCKER(&ock::mf::MfEnvUtil::GetOptionalUintOrDefault<uint64_t>).stubs().will(returnValue(swapSizeMb));
-        MOCKER(&ock::mf::MfEnvUtil::GetOptionalUintOrDefault<uint32_t>).stubs().will(returnValue(forceUnregistered));
-        MOCKER_CPP(&ock::mf::AscendApiImpl::Malloc,
-                   ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t, uint32_t))
-            .stubs()
-            .will(invoke(+[](ock::mf::AscendApiImpl *, void **ptr, size_t size, uint32_t policy) {
-                constexpr uint32_t kExpectedPolicy =
-                    ock::mf::ACL_MEM_MALLOC_HUGE_FIRST | ock::mf::ACL_MEM_TYPE_HIGH_BAND_WIDTH;
-                EXPECT_EQ(policy, kExpectedPolicy);
-                EXPECT_GT(size, 0UL);
-                if (g_mockParamSpace == nullptr) {
-                    InitMockAddresses();
-                }
-                *ptr = g_mockParamSpace;
-                return BM_OK;
-            }));
-        MOCKER(&ock::mf::DlHalApi::HalHostRegister).expects(never());
-        MOCKER(&ock::mf::DlHalApi::HalHostUnregisterEx).expects(never());
-        MOCKER(&ock::mf::DlHalApi::HalMemAlloc).expects(never());
-        MOCKER(&ock::mf::DlHalApi::HalMemFree).expects(never());
-    }
-
 protected:
     uint32_t rankId_{0};
     std::shared_ptr<TransportManagerMock> transportManagerMock_;
@@ -416,310 +385,271 @@ protected:
 
 void *HybmDataOpDeviceRdmaTest::mockMemory = nullptr;
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapRegistersDeviceMemoryAndFreesWithAcl)
+TEST_F(HybmDataOpDeviceRdmaTest, LocalCopyInitFailureKeepsWrapperForAclFallback)
 {
-    InitHbmSwapEnv();
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
+    InitMockEnv();
+    MOCKER_CPP(&ock::mf::HybmLocalCopyWrapper::Init,
+               ock::mf::Result(*)(ock::mf::HybmLocalCopyWrapper *, const ock::mf::hybm_lcopy_config_t &))
         .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-
-    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    EXPECT_EQ(transportManagerMock_->registerMemoryRegionCount, 1ULL);
-    EXPECT_EQ(transportManagerMock_->lastRegisteredMemory.flags, ock::mf::transport::REG_MR_FLAG_HBM);
-    EXPECT_EQ(transportManagerMock_->lastRegisteredMemory.size, 32ULL * 1024ULL * 1024ULL);
-    constexpr uint64_t kCopySize = 2048ULL;
-    void *local[] = {mockMemory};
-    void *remote[] = {g_mockParamSpace};
-    const uint64_t sizes[] = {kCopySize};
-    hybm_batch_copy_params params{local, remote, sizes, 1U};
-    ock::mf::ExtOptions options{};
-    options.stream = mockMemory;
-    options.destRankId = rankId_ + 1U;
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
-    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0ULL);
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1ULL);
+        .will(returnValue(BM_ERROR));
+    EXPECT_EQ(dataOp_->Initialize(), BM_OK);
+    EXPECT_NE(dataOp_->localCopy_, nullptr);
+    EXPECT_NE(dataOp_->rdmaSwapBaseAddr_, nullptr);
+    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 0U);
     dataOp_->UnInitialize();
-    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 1ULL);
+    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 1U);
+    EXPECT_EQ(dataOp_->rdmaSwapBaseAddr_, nullptr);
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapRegistrationFailureStopsAndFreesAllocation)
+TEST_F(HybmDataOpDeviceRdmaTest, FailedUnregisterPreservesSwapForCleanupRetry)
 {
-    InitHbmSwapEnv();
+    InitMockEnv();
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    const auto *swap = dataOp_->rdmaSwapBaseAddr_;
+    ASSERT_NE(swap, nullptr);
+    transportManagerMock_->unregisterMemoryRegionResult = BM_ERROR;
+    dataOp_->UnInitialize();
+    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 1U);
+    EXPECT_EQ(dataOp_->rdmaSwapBaseAddr_, swap);
+
+    transportManagerMock_->unregisterMemoryRegionResult = BM_OK;
+    dataOp_->UnInitialize();
+    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 2U);
+    EXPECT_EQ(dataOp_->rdmaSwapBaseAddr_, nullptr);
+}
+
+TEST_F(HybmDataOpDeviceRdmaTest, A5HbmRegistrationFailureRollsBackDramSwap)
+{
+    InitMockEnv();
+    g_mockSocType = ock::mf::AscendSocType::ASCEND_950;
     transportManagerMock_->rejectHbmRegistration = true;
+    MOCKER_CPP(&ock::mf::AscendApiImpl::Malloc, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t, uint32_t))
+        .expects(once())
+        .will(invoke(+[](ock::mf::AscendApiImpl *, void **ptr, size_t, uint32_t) {
+            *ptr = mockMemory;
+            return BM_OK;
+        }));
     MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
         .expects(once())
         .will(returnValue(BM_OK));
 
     EXPECT_EQ(dataOp_->Initialize(), BM_MALLOC_FAILED);
-    EXPECT_EQ(transportManagerMock_->registerMemoryRegionCount, 1ULL);
-    EXPECT_EQ(transportManagerMock_->lastRegisteredMemory.flags, ock::mf::transport::REG_MR_FLAG_HBM);
-    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 0ULL);
-    dataOp_->UnInitialize();
-    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 0ULL);
+    EXPECT_EQ(transportManagerMock_->registerMemoryRegionCount, 2U);
+    EXPECT_EQ(transportManagerMock_->unregisterMemoryRegionCount, 1U);
+    EXPECT_EQ(dataOp_->rdmaSwapBaseAddr_, nullptr);
+    EXPECT_EQ(dataOp_->hbmSwapBaseAddr_, nullptr);
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapPipelineUsesAsyncDeviceCopiesForReadAndWrite)
+TEST_F(HybmDataOpDeviceRdmaTest, A5HbmPipelinePreservesDataAcrossSlotReuse)
 {
-    constexpr uint32_t kBatchSize = 2U;
-    constexpr uint64_t kCopySize = 2048ULL;
-    constexpr uintptr_t kAddressStride = 4096ULL;
-    InitHbmSwapEnv();
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyBatch,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t, void *,
-                                  size_t *, size_t, size_t *))
-        .expects(never());
+    constexpr uint64_t kSlotBytes = 1ULL << 20U;
+    constexpr uint64_t kItemBytes = kSlotBytes;
+    constexpr uint32_t kItems = 3U;
+    InitMockEnv();
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    dataOp_->isA5_ = true;
+    const auto dramSwapSize = dataOp_->rdmaSwapSpaceSize_;
+    dataOp_->rdmaSwapSpaceSize_ = 2ULL * kSlotBytes;
+    dataOp_->hbmSwapMemoryAllocator_ =
+        std::make_unique<ock::mf::RbtreeRangePool>(static_cast<uint8_t *>(mockMemory), dataOp_->rdmaSwapSpaceSize_);
+    transportManagerMock_->copyBatchMemory = true;
+    transportManagerMock_->queryHasRegisteredResult = true;
+
+    std::vector<uint8_t> local(kItems * kItemBytes);
+    std::vector<uint8_t> remote(local.size());
+    void *localAddrs[kItems];
+    void *remoteAddrs[kItems];
+    uint64_t sizes[kItems];
+    for (uint32_t i = 0; i < kItems; ++i) {
+        localAddrs[i] = local.data() + i * kItemBytes;
+        remoteAddrs[i] = remote.data() + i * kItemBytes;
+        sizes[i] = kItemBytes;
+        std::memset(localAddrs[i], static_cast<int>(i + 1U), kItemBytes);
+    }
+    struct PendingCopy {
+        void *dst{nullptr};
+        const void *src{nullptr};
+        size_t size{0};
+    };
+    static PendingCopy pending;
+    pending = {};
     MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(exactly(kBatchSize * 2U))
-        .will(invoke(+[](ock::mf::AscendApiImpl *, void *, size_t capacity, const void *, size_t count, uint32_t kind,
-                         void *stream) {
-            EXPECT_EQ(count, 2048UL);
-            EXPECT_EQ(capacity, count);
-            EXPECT_EQ(kind, ock::mf::ACL_MEMCPY_DEVICE_TO_DEVICE);
-            EXPECT_NE(stream, nullptr);
+        .expects(exactly(2U * kItems))
+        .will(invoke(
+            +[](ock::mf::AscendApiImpl *, void *dst, size_t, const void *src, size_t bytes, uint32_t kind, void *) {
+                EXPECT_EQ(kind, ock::mf::ACL_MEMCPY_DEVICE_TO_DEVICE);
+                EXPECT_EQ(pending.dst, nullptr);
+                pending = {dst, src, bytes};
+                return BM_OK;
+            }));
+    MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
+        .expects(exactly(2U * kItems))
+        .will(invoke(+[](ock::mf::AscendApiImpl *, void *) {
+            if (pending.dst != nullptr) {
+                std::memcpy(pending.dst, pending.src, pending.size);
+                pending = {};
+            }
             return BM_OK;
         }));
-    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    auto base = reinterpret_cast<uintptr_t>(mockMemory);
-    void *local[kBatchSize] = {reinterpret_cast<void *>(base), reinterpret_cast<void *>(base + kAddressStride)};
-    void *remote[kBatchSize] = {reinterpret_cast<void *>(base + kAddressStride * 2U),
-                                reinterpret_cast<void *>(base + kAddressStride * 2U + kCopySize)};
-    const uint64_t sizes[kBatchSize] = {kCopySize, kCopySize};
-    hybm_batch_copy_params write{local, remote, sizes, kBatchSize};
-    hybm_batch_copy_params read{remote, local, sizes, kBatchSize};
+
+    const auto expected = local;
+    hybm_batch_copy_params write{localAddrs, remoteAddrs, sizes, kItems};
+    hybm_batch_copy_params read{remoteAddrs, localAddrs, sizes, kItems};
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
+    options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1U;
-    EXPECT_EQ(dataOp_->BatchDataCopy(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
-    options.srcRankId = rankId_ + 1U;
-    options.destRankId = rankId_;
-    EXPECT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1ULL);
-    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 1ULL);
+    EXPECT_EQ(dataOp_->BatchCopyLD2GD(write, options), BM_OK);
+    EXPECT_EQ(remote, expected);
+    std::fill(local.begin(), local.end(), 0U);
+    std::swap(options.srcRankId, options.destRankId);
+    EXPECT_EQ(dataOp_->BatchCopyGD2LD(read, options), BM_OK);
+    EXPECT_EQ(local, expected);
+    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0U);
+    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, kItems);
+    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, kItems);
+    EXPECT_TRUE(dataOp_->hbmSwapMemoryAllocator_->CanAllocate(dataOp_->rdmaSwapSpaceSize_));
+    dataOp_->isA5_ = false;
+    dataOp_->rdmaSwapSpaceSize_ = dramSwapSize;
     dataOp_->UnInitialize();
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmAsyncStagingFailureStopsWithoutRetry)
+TEST_F(HybmDataOpDeviceRdmaTest, A5SmallDeviceHostBatchesUseDramSwap)
 {
-    constexpr uint64_t kCopySize = 2048ULL;
-    constexpr int32_t kAclCopyError = 107000;
-    InitHbmSwapEnv();
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyBatch,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t, void *,
-                                  size_t *, size_t, size_t *))
-        .expects(never());
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(once())
-        .will(returnValue(kAclCopyError));
+    constexpr uint32_t kItems = ock::mf::HYBM_LCOPY_MIN_BATCH;
+    constexpr uint64_t kItemBytes = 2048U;
+    InitMockEnv();
     ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    void *local[] = {mockMemory, static_cast<uint8_t *>(mockMemory) + kCopySize};
-    void *remote[] = {g_mockParamSpace, static_cast<uint8_t *>(g_mockParamSpace) + kCopySize};
-    const uint64_t sizes[] = {kCopySize, kCopySize};
-    hybm_batch_copy_params params{local, remote, sizes, 2U};
+    dataOp_->isA5_ = true;
+    transportManagerMock_->queryHasRegisteredResult = true;
+    std::vector<void *> local(kItems, mockMemory);
+    std::vector<void *> remote(kItems, g_mockParamSpace);
+    std::vector<uint64_t> sizes(kItems, kItemBytes);
+    hybm_batch_copy_params write{local.data(), remote.data(), sizes.data(), kItems};
+    hybm_batch_copy_params read{remote.data(), local.data(), sizes.data(), kItems};
+    ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
+    options.srcRankId = rankId_;
+    options.destRankId = rankId_ + 1U;
+    MOCKER_CPP(&ock::mf::HybmLocalCopyWrapper::BatchCopy,
+               ock::mf::Result(*)(ock::mf::HybmLocalCopyWrapper *, void **, const void **, const uint64_t *, uint32_t,
+                                  uint32_t, void *))
+        .expects(exactly(2U))
+        .will(invoke(+[](ock::mf::HybmLocalCopyWrapper *, void **dst, const void **src, const uint64_t *,
+                         uint32_t count, uint32_t direction, void *) {
+            EXPECT_EQ(count, ock::mf::HYBM_LCOPY_MIN_BATCH);
+            if (direction == ock::mf::HYBM_COPY_DEVICE_TO_HOST) {
+                EXPECT_EQ(dst[0], g_mockParamSpace);
+            } else {
+                EXPECT_EQ(direction, ock::mf::HYBM_COPY_HOST_TO_DEVICE);
+                EXPECT_EQ(src[0], g_mockParamSpace);
+            }
+            return BM_OK;
+        }));
+    EXPECT_EQ(dataOp_->BatchCopyLD2GH(write, options), BM_OK);
+    std::swap(options.srcRankId, options.destRankId);
+    EXPECT_EQ(dataOp_->BatchCopyGH2LD(read, options), BM_OK);
+    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0U);
+    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1U);
+    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 1U);
+    dataOp_->isA5_ = false;
+    dataOp_->UnInitialize();
+}
+
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapRejectsMissingTransportOrAllocator)
+{
+    constexpr uint32_t kBatchSize = 1U;
+    constexpr uint64_t kItemBytes = 64ULL;
+    InitMockEnv();
+    ock::mf::DataOpDeviceRDMA noTransport(rankId_, nullptr);
+    ASSERT_EQ(noTransport.Initialize(), BM_OK);
+    void *local[kBatchSize] = {mockMemory};
+    void *remote[kBatchSize] = {g_mockParamSpace};
+    const uint64_t sizes[kBatchSize] = {kItemBytes};
+    hybm_batch_copy_params params{local, remote, sizes, kBatchSize};
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
     options.destRankId = rankId_ + 1U;
-
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_DL_FUNCTION_FAILED);
+    EXPECT_EQ(noTransport.BatchCopyViaSwapDirect(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
     EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 0ULL);
-    dataOp_->UnInitialize();
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapSubmitFailureReleasesSlotsAfterSuccessfulDrain)
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapSplitsAtRecordLimit)
 {
-    constexpr uint64_t kCopySize = 2048ULL;
-    constexpr uint32_t kAttempts = 3U;
-    InitHbmSwapEnv(16ULL);
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .stubs()
-        .will(returnValue(BM_OK));
+    constexpr uint32_t kBatchSize = HYBM_LCOPY_MAX_BATCH + 1U;
+    constexpr uint64_t kItemBytes = 64ULL;
+    InitMockEnv();
     ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    void *local[] = {mockMemory};
-    void *remote[] = {g_mockParamSpace};
-    const uint64_t sizes[] = {kCopySize};
-    hybm_batch_copy_params write{local, remote, sizes, 1U};
-    hybm_batch_copy_params read{remote, local, sizes, 1U};
+    std::vector<void *> local(kBatchSize, mockMemory);
+    std::vector<void *> remote(kBatchSize, g_mockParamSpace);
+    std::vector<uint64_t> sizes(kBatchSize, kItemBytes);
+    hybm_batch_copy_params write{local.data(), remote.data(), sizes.data(), kBatchSize};
+    hybm_batch_copy_params read{remote.data(), local.data(), sizes.data(), kBatchSize};
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
     options.destRankId = rankId_ + 1U;
-    transportManagerMock_->writeRemoteBatchAsyncResult = BM_ERROR;
-    for (uint32_t attempt = 0U; attempt < kAttempts; ++attempt) {
-        EXPECT_EQ(dataOp_->BatchDataCopy(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
-    }
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, kAttempts);
+    MOCKER_CPP(&ock::mf::HybmLocalCopyWrapper::BatchCopy,
+               ock::mf::Result(*)(ock::mf::HybmLocalCopyWrapper *, void **, const void **, const uint64_t *, uint32_t,
+                                  uint32_t, void *))
+        .expects(exactly(4U))
+        .will(invoke(+[](ock::mf::HybmLocalCopyWrapper *, void **, const void **, const uint64_t *, uint32_t count,
+                         uint32_t, void *) {
+            EXPECT_TRUE(count == HYBM_LCOPY_MAX_BATCH || count == 1U);
+            return BM_OK;
+        }));
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
     options.srcRankId = rankId_ + 1U;
-    options.destRankId = rankId_;
-    transportManagerMock_->readRemoteBatchAsyncResult = BM_ERROR;
-    for (uint32_t attempt = 0U; attempt < kAttempts; ++attempt) {
-        EXPECT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_ERROR);
-    }
-    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, kAttempts);
-    transportManagerMock_->readRemoteBatchAsyncResult = BM_OK;
-    EXPECT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
-    dataOp_->UnInitialize();
-}
-
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapDrainFailureRetainsSlotsAndReturnsSubmitError)
-{
-    constexpr uint64_t kCopySize = 2048ULL;
-    InitHbmSwapEnv(16ULL);
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    void *local[] = {mockMemory};
-    void *remote[] = {g_mockParamSpace};
-    const uint64_t sizes[] = {kCopySize};
-    hybm_batch_copy_params params{local, remote, sizes, 1U};
-    ock::mf::ExtOptions options{};
-    options.stream = mockMemory;
-    options.destRankId = rankId_ + 1U;
-    transportManagerMock_->writeRemoteBatchAsyncResult = BM_ERROR;
-    transportManagerMock_->synchronizeResult = BM_DL_FUNCTION_FAILED;
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
-    transportManagerMock_->writeRemoteBatchAsyncResult = BM_OK;
-    transportManagerMock_->synchronizeResult = BM_OK;
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_MALLOC_FAILED);
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1ULL);
-    dataOp_->UnInitialize();
-}
-
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapSlotGrowsForUnalignedLargeItems)
-{
-    constexpr uint32_t kBatchSize = 2U;
-    constexpr uint64_t kSwapSizeMb = 64ULL;
-    constexpr uint64_t kCopySize = 9ULL * 1024ULL * 1024ULL + 1ULL;
-    constexpr uint64_t kAddressStride = 24ULL * 1024ULL * 1024ULL;
-    InitHbmSwapEnv(kSwapSizeMb);
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(exactly(kBatchSize * 2U))
-        .will(returnValue(BM_OK));
-    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    EXPECT_EQ(transportManagerMock_->lastRegisteredMemory.size, kSwapSizeMb * 1024ULL * 1024ULL);
-    auto *base = static_cast<uint8_t *>(mockMemory);
-    void *local[] = {base, base + kAddressStride};
-    void *remote[] = {base + kAddressStride * 2U, base + kAddressStride * 3U};
-    const uint64_t sizes[] = {kCopySize, kCopySize};
-    hybm_batch_copy_params write{local, remote, sizes, kBatchSize};
-    hybm_batch_copy_params read{remote, local, sizes, kBatchSize};
-    ock::mf::ExtOptions options{};
-    options.stream = mockMemory;
-    options.destRankId = rankId_ + 1U;
-
-    EXPECT_EQ(dataOp_->BatchDataCopy(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
-    options.srcRankId = rankId_ + 1U;
-    options.destRankId = rankId_;
-    EXPECT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
     EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 2ULL);
     EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 2ULL);
     dataOp_->UnInitialize();
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapSlotCannotGrowBeyondHalfThePool)
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapDrainsPartialLocalSubmission)
 {
-    constexpr uint64_t kSlotCapacity = 16ULL * 1024ULL * 1024ULL;
-    InitHbmSwapEnv();
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
+    constexpr uint32_t kBatchSize = 2U;
+    constexpr uint64_t kItemBytes = 64ULL;
+    InitMockEnv();
     ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    void *local[] = {mockMemory};
-    void *remote[] = {g_mockParamSpace};
-    uint64_t sizes[] = {kSlotCapacity};
-    hybm_batch_copy_params params{local, remote, sizes, 1U};
+    void *local[kBatchSize] = {mockMemory, mockMemory};
+    void *remote[kBatchSize] = {g_mockParamSpace, g_mockParamSpace};
+    const uint64_t sizes[kBatchSize] = {kItemBytes, kItemBytes};
+    hybm_batch_copy_params params{local, remote, sizes, kBatchSize};
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
     options.destRankId = rankId_ + 1U;
-
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
-    sizes[0] = kSlotCapacity + 1ULL;
-    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_INVALID_PARAM);
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1ULL);
+    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
+               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(exactly(kBatchSize))
+        .will(returnValue(BM_OK))
+        .then(returnValue(BM_ERROR));
+    MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
+    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 0ULL);
+    EXPECT_TRUE(dataOp_->rdmaSwapMemoryAllocator_->CanAllocate(dataOp_->rdmaSwapSpaceSize_));
     dataOp_->UnInitialize();
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapAsyncCopiesPreserveScatteredData)
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapPreservesScatteredData)
 {
-    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
-    constexpr uint64_t kStride = 12ULL * kMiB;
-    constexpr uint32_t kBatchSize = 5U;
-    constexpr uint64_t kTotalSize = 25ULL * kMiB;
-    const uint64_t sizes[] = {3ULL * kMiB, 4ULL * kMiB, 9ULL * kMiB, 5ULL * kMiB, 4ULL * kMiB};
-    InitHbmSwapEnv();
-    transportManagerMock_->copyBatchMemory = true;
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyBatch,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t, void *,
-                                  size_t *, size_t, size_t *))
-        .expects(never());
-    struct PendingCopy {
-        void *destination;
-        const void *source;
-        size_t size;
-    };
-    static std::vector<PendingCopy> pendingCopies;
-    pendingCopies.clear();
-    static std::vector<int32_t> copyKinds;
-    copyKinds.clear();
-    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
-               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(exactly(kBatchSize * 2U))
-        .will(invoke(+[](ock::mf::AscendApiImpl *, void *dst, size_t capacity, const void *src, size_t size,
-                         uint32_t kind, void *) {
-            EXPECT_EQ(capacity, size);
-            copyKinds.push_back(kind);
-            pendingCopies.push_back({dst, src, size});
-            return BM_OK;
-        }));
-    MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(atLeast(1U))
-        .will(invoke(+[](ock::mf::AscendApiImpl *, void *) {
-            for (const auto &copy : pendingCopies) {
-                std::memcpy(copy.destination, copy.source, copy.size);
-            }
-            pendingCopies.clear();
-            return BM_OK;
-        }));
+    constexpr uint32_t kBatchSize = 3U;
+    constexpr uint64_t kStride = 256ULL;
+    const uint64_t sizes[kBatchSize] = {64ULL, 32ULL, 96ULL};
+    InitMockEnv();
     ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    transportManagerMock_->copyBatchMemory = true;
     std::vector<uint8_t> local(kStride * kBatchSize, 0U);
-    std::vector<uint8_t> remote(kTotalSize, 0U);
+    std::vector<uint8_t> remote(kStride * kBatchSize, 0U);
     void *localAddrs[kBatchSize];
     void *remoteAddrs[kBatchSize];
-    uint64_t offset = 0;
-    for (uint32_t index = 0U; index < kBatchSize; ++index) {
-        localAddrs[index] = local.data() + kStride * index;
-        remoteAddrs[index] = remote.data() + offset;
-        std::memset(localAddrs[index], static_cast<int>(index + 1U), sizes[index]);
-        offset += sizes[index];
+    for (uint32_t i = 0U; i < kBatchSize; ++i) {
+        localAddrs[i] = local.data() + kStride * i;
+        remoteAddrs[i] = remote.data() + kStride * i;
+        std::memset(localAddrs[i], static_cast<int>(i + 1U), sizes[i]);
     }
     const auto expected = local;
     hybm_batch_copy_params write{localAddrs, remoteAddrs, sizes, kBatchSize};
@@ -727,17 +657,62 @@ TEST_F(HybmDataOpDeviceRdmaTest, HbmSwapAsyncCopiesPreserveScatteredData)
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
     options.destRankId = rankId_ + 1U;
-    ASSERT_EQ(dataOp_->BatchDataCopy(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
+    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
+               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(exactly(kBatchSize * 2U))
+        .will(invoke(+[](ock::mf::AscendApiImpl *, void *dst, size_t, const void *src, size_t bytes, uint32_t, void *) {
+            std::memcpy(dst, src, bytes);
+            return BM_OK;
+        }));
+    ASSERT_EQ(dataOp_->BatchCopyViaSwapDirect(write, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
     std::fill(local.begin(), local.end(), 0U);
     options.srcRankId = rankId_ + 1U;
-    options.destRankId = rankId_;
-    EXPECT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
     EXPECT_EQ(local, expected);
-    EXPECT_TRUE(pendingCopies.empty());
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 3ULL);
-    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 3ULL);
-    const std::vector<int32_t> expectedKinds(kBatchSize * 2U, ock::mf::ACL_MEMCPY_DEVICE_TO_DEVICE);
-    EXPECT_EQ(copyKinds, expectedKinds);
+    dataOp_->UnInitialize();
+}
+
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapReleasesMemoryAfterLocalCopyFailure)
+{
+    constexpr uint32_t kBatchSize = 1U;
+    constexpr uint64_t kItemBytes = 64ULL;
+    InitMockEnv();
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    void *local[kBatchSize] = {mockMemory};
+    void *remote[kBatchSize] = {g_mockParamSpace};
+    const uint64_t sizes[kBatchSize] = {kItemBytes};
+    hybm_batch_copy_params params{local, remote, sizes, kBatchSize};
+    ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
+    options.destRankId = rankId_ + 1U;
+    MOCKER_CPP(&ock::mf::HybmLocalCopyWrapper::BatchCopy,
+               ock::mf::Result(*)(ock::mf::HybmLocalCopyWrapper *, void **, const void **, const uint64_t *, uint32_t,
+                                  uint32_t, void *))
+        .expects(once())
+        .will(returnValue(BM_ERROR));
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
+    EXPECT_TRUE(dataOp_->rdmaSwapMemoryAllocator_->CanAllocate(dataOp_->rdmaSwapSpaceSize_));
+    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 0ULL);
+    dataOp_->UnInitialize();
+}
+
+TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapChunksReleaseMemoryAfterRemoteSyncFailure)
+{
+    constexpr uint32_t kBatchSize = HYBM_LCOPY_MAX_BATCH + 1U;
+    constexpr uint64_t kItemBytes = 64ULL;
+    InitMockEnv();
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    std::vector<void *> local(kBatchSize, mockMemory);
+    std::vector<void *> remote(kBatchSize, g_mockParamSpace);
+    std::vector<uint64_t> sizes(kBatchSize, kItemBytes);
+    hybm_batch_copy_params params{remote.data(), local.data(), sizes.data(), kBatchSize};
+    ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
+    options.srcRankId = rankId_ + 1U;
+    transportManagerMock_->synchronizeResult = BM_ERROR;
+    EXPECT_EQ(dataOp_->BatchCopyViaSwapDirect(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_ERROR);
+    EXPECT_TRUE(dataOp_->rdmaSwapMemoryAllocator_->CanAllocate(dataOp_->rdmaSwapSpaceSize_));
+    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 1ULL);
     dataOp_->UnInitialize();
 }
 
@@ -749,37 +724,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, initialize_success)
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
     dataOp_->UnInitialize();
-}
-
-TEST_F(HybmDataOpDeviceRdmaTest, A5UsesHbmWithForcedStagingDisabled)
-{
-    InitHbmSwapEnv(32ULL, 0U);
-    MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(once())
-        .will(returnValue(BM_OK));
-
-    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
-    EXPECT_EQ(transportManagerMock_->registerMemoryRegionCount, 1ULL);
-    EXPECT_EQ(transportManagerMock_->lastRegisteredMemory.flags, ock::mf::transport::REG_MR_FLAG_HBM);
-    dataOp_->UnInitialize();
-}
-
-TEST_F(HybmDataOpDeviceRdmaTest, DefaultsSkipSwapOnA5AndOtherPlatforms)
-{
-    InitMockEnv();
-    MOCKER(&ock::mf::MfEnvUtil::GetOptionalUintOrDefault<uint64_t>)
-        .stubs()
-        .will(invoke(+[](const std::string &, uint64_t value) { return value; }));
-    MOCKER(&ock::mf::MfEnvUtil::GetOptionalUintOrDefault<uint32_t>)
-        .stubs()
-        .will(invoke(+[](const std::string &, uint32_t value) { return value; }));
-
-    for (auto soc : {ock::mf::AscendSocType::ASCEND_910B, ock::mf::AscendSocType::ASCEND_950}) {
-        g_mockSocType = soc;
-        EXPECT_EQ(dataOp_->Initialize(), BM_OK);
-        EXPECT_EQ(transportManagerMock_->registerMemoryRegionCount, 0ULL);
-        dataOp_->UnInitialize();
-    }
 }
 
 TEST_F(HybmDataOpDeviceRdmaTest, initialize_already_inited)
@@ -1146,6 +1090,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_all_directions)
     // 即使初始化失败，我们也继续测试，因为主要目标是测试函数覆盖
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
 
     // 准备批量拷贝参数
     uint64_t hostGvaStart = 10000000ULL;
@@ -1246,6 +1191,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_all_directions)
     transportManagerMock_->readRemoteBatchAsyncCount = 0;
 
     ock::mf::ExtOptions remoteOptions{};
+    remoteOptions.stream = mockMemory;
     remoteOptions.srcRankId = rankId_;
     remoteOptions.destRankId = rankId_ + 1;
 
@@ -1272,17 +1218,13 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_all_directions)
     dataOp_->UnInitialize();
 }
 
-TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_force_unregistered)
+TEST_F(HybmDataOpDeviceRdmaTest, RemoteBatchAndSingleCopyUseSwapWhenRequired)
 {
-    ASSERT_EQ(0, setenv("MF_HYBM_RDMA_FORCE_UNREGISTERED", "1", 1));
-
     InitMockEnv();
-
-    // 关键：重新创建对象，保证后面第一次 Initialize 就读到 env=1
-    dataOp_ = std::make_shared<ock::mf::DataOpDeviceRDMA>(rankId_, transportManagerMock_);
 
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
+    dataOp_->useHcomm_ = true;
 
     uint64_t hostGvaStart = 10000000ULL;
     uint64_t spaceSize = 40960ULL;
@@ -1305,6 +1247,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_force_unregistered)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions remoteOptions{};
+    remoteOptions.stream = mockMemory;
     remoteOptions.srcRankId = rankId_;
     remoteOptions.destRankId = rankId_ + 1;
 
@@ -1340,7 +1283,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_force_unregistered)
     EXPECT_EQ(transportManagerMock_->writeRemoteCount, 1U);
 
     dataOp_->UnInitialize();
-    ASSERT_EQ(0, unsetenv("MF_HYBM_RDMA_FORCE_UNREGISTERED"));
 }
 
 // ── BatchMergedWrite/Read via BatchDataCopy (GLOBAL_HOST direction) ──
@@ -1366,6 +1308,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_contiguous_remote)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 0;
     options.destRankId = 1;
     options.flags = 0;
@@ -1398,6 +1341,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_noncontiguous_remote)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 0;
     options.destRankId = 1;
 
@@ -1427,6 +1371,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_remote_fail)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 0;
     options.destRankId = 1;
 
@@ -1455,6 +1400,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_sync_fail)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 0;
     options.destRankId = 1;
 
@@ -1484,6 +1430,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_contiguous_remote)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 1;
     options.destRankId = 0;
 
@@ -1514,6 +1461,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_noncontiguous_remote)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 1;
     options.destRankId = 0;
 
@@ -1543,6 +1491,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_remote_fail)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 1;
     options.destRankId = 0;
 
@@ -1571,6 +1520,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_sync_fail)
     params.dataSizes = dataSizes;
 
     ock::mf::ExtOptions options{};
+    options.stream = mockMemory;
     options.srcRankId = 1;
     options.destRankId = 0;
 

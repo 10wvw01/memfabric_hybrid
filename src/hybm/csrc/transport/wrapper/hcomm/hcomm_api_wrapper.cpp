@@ -460,7 +460,8 @@ Result HcommApiWrapper::RawMemReg(HcommEndpointHandle endpoint, const char *tag,
 {
     auto ret = DlHcommApi::HcommMemReg(endpoint, tag, &mem, &handle);
     if (ret != 0) {
-        BM_LOG_ERROR("HcommMemReg failed, addr: " << std::hex << mem.addr << " ret: " << ret);
+        BM_LOG_ERROR("HcommMemReg failed, addr: " << std::hex << mem.addr << " size: " << mem.size
+                                                  << " type: " << mem.type << std::dec << " ret: " << ret);
         return BM_DL_FUNCTION_FAILED;
     }
     return BM_OK;

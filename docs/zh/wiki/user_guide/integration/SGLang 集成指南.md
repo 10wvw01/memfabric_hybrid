@@ -264,18 +264,17 @@ else:
 
 | 环境变量 | 默认值 | 说明 | 多实例影响 |
 |----------|--------|------|-----------|
-| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 1024 (MB) | RDMA 交换空间大小 | 进程级隔离，每个进程独立分配 |
+| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0（device_rdma） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 | 进程级隔离，每个进程独立分配 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | HCOMM 传输开关 | 各实例独立设置 |
-| `MF_HYBM_RDMA_FORCE_UNREGISTERED` | 0 | 强制跳过内存注册路径 | 各实例独立设置 |
 | `HCOM_MAX_SLICE_SIZE` | NPU: 1MB | HCOM 传输最大切片大小 | 各实例独立设置 |
 | `HCOM_RECV_DATA_SIZE` | NPU: 1MB+1KB | HCOM 接收缓冲区大小 | 各实例独立设置 |
 
 ### RDMA 交换空间
 
-每个进程独立分配 RDMA swap 空间。多实例时，swap 空间的总占用量 = `MF_HYBM_RDMA_SWAP_SPACE_SIZE × 实例数`。确保系统 DRAM 充足：
+各通信实例独立分配交换池。A5 的 DEVICE_RDMA 分别分配 HBM 和 Host DRAM，两者各占配置的容量；其他 DEVICE_RDMA 仅分配 DRAM。部署时分别核算两类内存：
 
 ```bash
-# 每个实例 2GB swap 空间
+# 单池 2 GiB；A5 的 HBM 和 DRAM 各占 2 GiB
 export MF_HYBM_RDMA_SWAP_SPACE_SIZE=2048
 
 # 启动实例 A（进程 1）
@@ -285,7 +284,7 @@ python -m sglang.launch_server ... --disaggregation-mode prefill ...
 python -m sglang.launch_server ... --disaggregation-mode decode ...
 ```
 
-> **注意**：swap 空间按进程分配，同一进程内的多个 TransferEngine 共享同一份 swap 空间。当前 SGLang 集成中每个 sglang 进程内只有一个 `AscendTransferEngine` 实例。
+> **注意**：当前 SGLang 集成中每个 sglang 进程内只有一个 `AscendTransferEngine` 实例。
 
 ### HCOMM vs Native RDMA
 
@@ -293,7 +292,7 @@ python -m sglang.launch_server ... --disaggregation-mode decode ...
 |------|------|------|
 | 传输实现 | Native RDMA（`RdmaTransportManager`） | HCOMM（`DeviceRdmaHcommTransportManager`） |
 | 动态内存注册 | ✅ 天然支持 | ❌ A2 下需中转 |
-| A2（910B）推荐 | ✅ | ❌（需 `MF_HYBM_RDMA_FORCE_UNREGISTERED=1`） |
+| A2（910B）推荐 | ✅ | 不优先推荐（自动走中转） |
 | A5（950）URMA | ✅（自动使用 URMA 通道） | N/A |
 
 多实例下推荐所有实例统一使用 native RDMA（默认）以避免 HCOMM 通道 MR 快照问题。
@@ -588,9 +587,8 @@ export SGLANG_LOG=debug
 |------|--------|------|
 | `MF_CONFIG_STORE_PORT_START` | 9000 | Config Store 可用端口范围起始值 |
 | `MF_CONFIG_STORE_PORT_END` | 65535 | Config Store 可用端口范围结束值 |
-| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 1024 (MB) | RDMA 交换空间大小 |
+| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0（device_rdma） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | HCOMM 传输开关（0=Native RDMA, 1=HCOMM） |
-| `MF_HYBM_RDMA_FORCE_UNREGISTERED` | 0 | 强制跳过内存注册路径 |
 | `MF_LOG_LEVEL` | 3 | 日志级别（0=DEBUG, 1=INFO, 2=WARN, 3=ERROR, 4=OFF） |
 | `HCOM_MAX_SLICE_SIZE` | NPU: 1MB | HCOM 传输最大切片大小 |
 | `HCOM_RECV_DATA_SIZE` | NPU: 1MB+1KB | HCOM 接收缓冲区大小 |

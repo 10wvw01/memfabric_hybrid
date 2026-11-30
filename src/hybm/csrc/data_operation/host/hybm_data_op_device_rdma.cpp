@@ -11,9 +11,9 @@
 */
 #include "hybm_data_op_device_rdma.h"
 
+#include <sys/mman.h>
 #include <algorithm>
-#include <atomic>
-#include <cstdint>
+#include <cerrno>
 #include <utility>
 #include <vector>
 #include "vendor/vendor_api.h"
@@ -31,6 +31,10 @@
 
 namespace {
 constexpr uint64_t RDMA_SWAP_SPACE_SIZE = 0;
+constexpr uint64_t SWAP_SLOT_BYTES = 8ULL * ock::mf::MB;
+constexpr uint64_t SWAP_ALIGNMENT = 4096ULL;
+constexpr uint64_t HOST_SWAP_PAGE_BYTES = 2ULL * ock::mf::MB;
+constexpr uint64_t MAX_URMA_SWAP_ITEM_BYTES = 128ULL * ock::mf::KB;
 } // namespace
 
 namespace ock {
@@ -77,45 +81,52 @@ Result DataOpDeviceRDMA::Initialize() noexcept
     if (inited_) {
         return BM_OK;
     }
-    const bool isA5 = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
+    localCopy_ = std::make_unique<HybmLocalCopyWrapper>();
+    isA5_ = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
+    useHcomm_ = isA5_ ? true : MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_USE_HCOMM, 0u) != 0u;
     rdmaSwapSpaceSize_ =
         MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_SWAP_SPACE_SIZE, RDMA_SWAP_SPACE_SIZE) * MB;
-    forceUnregistered_ =
-        MfEnvUtil::GetOptionalUintOrDefault(
-            env::GetEnvStr("MF_HYBM_RDMA_FORCE_UNREGISTERED", "HYBM_RDMA_FORCE_UNREGISTERED"), 0U) != 0U;
-    rdmaSwapUseHbm_ = isA5;
-    if (forceUnregistered_ && rdmaSwapSpaceSize_ == 0) {
-        BM_LOG_ERROR("MF_HYBM_RDMA_FORCE_UNREGISTERED needs a non-zero MF_HYBM_RDMA_SWAP_SPACE_SIZE, swap size: "
-                     << rdmaSwapSpaceSize_ << " rankId: " << rankId_);
+    if (useHcomm_ && rdmaSwapSpaceSize_ == 0) {
+        BM_LOG_ERROR("invalid MF_HYBM_RDMA_SWAP_SPACE_SIZE, rankId: " << rankId_ << " sizeMiB: " << rdmaSwapSpaceSize_
+                                                                      << " useHcomm: " << useHcomm_
+                                                                      << " isA5: " << isA5_);
         return BM_INVALID_PARAM;
     }
-    if (rdmaSwapSpaceSize_ == 0) {
-        BM_LOG_INFO("HYBM_RDMA_SWAP_SPACE_SIZE is 0, skip swap memory allocation");
-        inited_ = true;
-        return BM_OK;
-    }
-    auto ret = PrepareSwapMemory();
+    auto ret = isA5_ ? PrepareA5SwapMemory() : PrepareSwapMemory();
     if (ret != BM_OK) {
+        UnInitialize();
         return ret;
     }
-    rdmaSwapMemoryAllocator_ = std::make_shared<RbtreeRangePool>((uint8_t *)rdmaSwapBaseAddr_, rdmaSwapSpaceSize_);
+    (void)InitLocalCopyWrapper();
     inited_ = true;
+    return BM_OK;
+}
+
+Result DataOpDeviceRDMA::InitLocalCopyWrapper() noexcept
+{
+    if (rdmaSwapBaseAddr_ == nullptr) {
+        return BM_OK;
+    }
+    hybm_lcopy_config_t config{};
+    config.deviceId = HybmGetInitedLogicDeviceId();
+    config.link = isA5_ ? HYBM_COPY_BY_URMA : HYBM_COPY_DEFAULT;
+    config.hostAddr = rdmaSwapBaseAddr_;
+    config.hostSize = rdmaSwapSpaceSize_;
+    const auto ret = localCopy_->Init(config);
+    if (ret != BM_OK) {
+        BM_LOG_WARN("local copy engine init failed, rankId: " << rankId_ << " link: " << config.link
+                                                              << " ret: " << ret);
+    }
+    BM_LOG_INFO("local copy initialized, rankId: " << rankId_);
     return BM_OK;
 }
 
 void DataOpDeviceRDMA::UnInitialize() noexcept
 {
-    if (inited_ && rdmaSwapBaseAddr_ != nullptr && transportManager_ != nullptr) {
-        const auto ret = transportManager_->UnregisterMemoryRegion(reinterpret_cast<uint64_t>(rdmaSwapBaseAddr_));
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("Failed to unregister swap memory, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
-                                                                      << " size: " << rdmaSwapSpaceSize_ << " useHbm: "
-                                                                      << rdmaSwapUseHbm_ << " ret: " << ret);
-            return;
-        }
-    }
     inited_ = false;
+    localCopy_.reset();
     FreeSwapMemory();
+    FreeHbmSwapMemory();
 }
 
 void DataOpDeviceRDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
@@ -134,106 +145,199 @@ void DataOpDeviceRDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_direct
     }
 }
 
-Result DataOpDeviceRDMA::PrepareSwapMemory()
+Result DataOpDeviceRDMA::RegisterSwapMemory(void *address, uint64_t size, uint32_t flags)
 {
-    auto ret = AllocSwapMemory();
-    if (ret != BM_OK) {
-        FreeSwapMemory();
-        return ret;
-    }
     if (transportManager_ == nullptr) {
         return BM_OK;
     }
     transport::TransportMemoryRegion region;
-    region.addr = reinterpret_cast<uint64_t>(rdmaSwapBaseAddr_);
-    region.size = rdmaSwapSpaceSize_;
-    region.flags = rdmaSwapUseHbm_ ? transport::REG_MR_FLAG_HBM : transport::REG_MR_FLAG_ACL_DRAM;
-    ret = transportManager_->RegisterMemoryRegion(region);
+    region.addr = reinterpret_cast<uint64_t>(address);
+    region.size = size;
+    region.flags = flags;
+    const auto ret = transportManager_->RegisterMemoryRegion(region);
     if (ret != BM_OK) {
-        BM_LOG_ERROR("swap registration failed, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
-                                                          << " size: " << rdmaSwapSpaceSize_
-                                                          << " flags: " << region.flags << " ret: " << ret);
-        FreeSwapMemory();
+        BM_LOG_ERROR("swap registration failed, rankId: " << rankId_ << " addr: " << address << " size: " << size
+                                                          << " flags: " << flags << " ret: " << ret);
         return BM_MALLOC_FAILED;
     }
-    BM_LOG_INFO("RDMA swap ready, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
-                                            << " size: " << rdmaSwapSpaceSize_ << " useHbm: " << rdmaSwapUseHbm_
-                                            << " flags: " << region.flags);
+    BM_LOG_INFO("RDMA swap ready, rankId: " << rankId_ << " addr: " << address << " size: " << size
+                                            << " flags: " << flags);
     return BM_OK;
+}
+
+Result DataOpDeviceRDMA::PrepareSwapMemory()
+{
+    if (rdmaSwapSpaceSize_ == 0) {
+        return BM_OK;
+    }
+    auto ret = AllocSwapMemory();
+    if (ret != BM_OK) {
+        return ret;
+    }
+    const auto flags = isA5_ ? transport::REG_MR_FLAG_DRAM : transport::REG_MR_FLAG_ACL_DRAM;
+    ret = RegisterSwapMemory(rdmaSwapBaseAddr_, rdmaSwapSpaceSize_, flags);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    rdmaSwapMemoryAllocator_ =
+        std::make_shared<RbtreeRangePool>(static_cast<uint8_t *>(rdmaSwapBaseAddr_), rdmaSwapSpaceSize_);
+    return BM_OK;
+}
+
+Result DataOpDeviceRDMA::PrepareHbmSwapMemory()
+{
+    if (rdmaSwapSpaceSize_ == 0) {
+        return BM_OK;
+    }
+    constexpr uint32_t policy = ACL_MEM_MALLOC_HUGE_FIRST | ACL_MEM_TYPE_HIGH_BAND_WIDTH;
+    auto ret = VendorApi::Api()->Malloc(&hbmSwapBaseAddr_, rdmaSwapSpaceSize_, policy);
+    if (ret != BM_OK || hbmSwapBaseAddr_ == nullptr) {
+        BM_LOG_ERROR("HBM swap allocation failed, rankId: " << rankId_ << " size: " << rdmaSwapSpaceSize_
+                                                            << " ret: " << ret);
+        return ret != BM_OK ? ret : BM_MALLOC_FAILED;
+    }
+    ret = RegisterSwapMemory(hbmSwapBaseAddr_, rdmaSwapSpaceSize_, transport::REG_MR_FLAG_HBM);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    hbmSwapMemoryAllocator_ =
+        std::make_unique<RbtreeRangePool>(static_cast<uint8_t *>(hbmSwapBaseAddr_), rdmaSwapSpaceSize_);
+    return BM_OK;
+}
+
+Result DataOpDeviceRDMA::PrepareA5SwapMemory()
+{
+    if (rdmaSwapSpaceSize_ == 0) {
+        return BM_OK;
+    }
+    auto ret = PrepareSwapMemory();
+    if (ret != BM_OK) {
+        return ret;
+    }
+    ret = PrepareHbmSwapMemory();
+    if (ret != BM_OK) {
+        return ret;
+    }
+    return BM_OK;
+}
+
+void DataOpDeviceRDMA::FreeHbmSwapMemory()
+{
+    if (hbmSwapBaseAddr_ == nullptr) {
+        return;
+    }
+    if (transportManager_ != nullptr && hbmSwapMemoryAllocator_ != nullptr) {
+        const auto ret = transportManager_->UnregisterMemoryRegion(reinterpret_cast<uint64_t>(hbmSwapBaseAddr_));
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HBM swap unregister failed, rankId: " << rankId_ << " addr: " << hbmSwapBaseAddr_
+                                                                << " size: " << rdmaSwapSpaceSize_ << " ret: " << ret);
+            return;
+        }
+    }
+    hbmSwapMemoryAllocator_.reset();
+    const auto ret = VendorApi::Api()->Free(hbmSwapBaseAddr_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("HBM swap free failed, rankId: " << rankId_ << " addr: " << hbmSwapBaseAddr_
+                                                      << " size: " << rdmaSwapSpaceSize_ << " ret: " << ret);
+        return;
+    }
+    hbmSwapBaseAddr_ = nullptr;
 }
 
 Result DataOpDeviceRDMA::AllocSwapMemory()
 {
-    if (rdmaSwapUseHbm_) {
-        constexpr uint32_t policy = ACL_MEM_MALLOC_HUGE_FIRST | ACL_MEM_TYPE_HIGH_BAND_WIDTH;
-        auto ret = VendorApi::Api()->Malloc(&rdmaSwapBaseAddr_, rdmaSwapSpaceSize_, policy);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("HBM swap allocation failed, rankId: "
-                         << rankId_ << " deviceId: " << HybmGetInitedLogicDeviceId() << " size: " << rdmaSwapSpaceSize_
-                         << " policy: " << policy << " ret: " << ret);
+    void *ptr = nullptr;
+    const auto mapSize = (rdmaSwapSpaceSize_ + HOST_SWAP_PAGE_BYTES - 1U) & ~(HOST_SWAP_PAGE_BYTES - 1U);
+    if (isA5_) {
+        ptr = mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+        const bool useTransparentHugePages = ptr == MAP_FAILED;
+        if (useTransparentHugePages) {
+            BM_LOG_WARN("hugetlb mapping unavailable, fall back to transparent huge page, rankId: "
+                        << rankId_ << " size: " << mapSize << " errno: " << errno);
+            ptr = mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        }
+        if (ptr == MAP_FAILED) {
+            BM_LOG_ERROR("mmap host swap failed, rankId: " << rankId_ << " size: " << mapSize << " errno: " << errno);
             return BM_MALLOC_FAILED;
         }
-        BM_LOG_INFO("HBM swap allocated, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
-                                                   << " size: " << rdmaSwapSpaceSize_ << " policy: " << policy);
-        return BM_OK;
-    }
-    void *ptr = nullptr;
-    uint64_t allocFlag = MEM_HOST | MEM_TYPE_DDR | MEM_PAGE_HUGE;
-    int ret = DlHalApi::HalMemAlloc(&ptr, rdmaSwapSpaceSize_, allocFlag);
-    if (ret != 0) {
-        BM_LOG_ERROR("Failed to HalMemAlloc rdma swap memory, size: " << rdmaSwapSpaceSize_ << " ret:" << ret);
-        return BM_MALLOC_FAILED;
+    } else {
+        uint64_t allocFlag = MEM_HOST | MEM_TYPE_DDR | MEM_PAGE_HUGE;
+        int ret = DlHalApi::HalMemAlloc(&ptr, rdmaSwapSpaceSize_, allocFlag);
+        if (ret != 0) {
+            BM_LOG_ERROR("Failed to HalMemAlloc rdma swap memory, rankId: "
+                         << rankId_ << " size: " << rdmaSwapSpaceSize_ << " flag: " << std::hex << allocFlag << std::dec
+                         << " ret:" << ret);
+            return BM_MALLOC_FAILED;
+        }
     }
 
-    void *output;
-    ret = DlHalApi::HalHostRegister(ptr, rdmaSwapSpaceSize_, HOST_MEM_MAP_DEV, HybmGetInitedLogicDeviceId(), &output);
-    if (ret != 0) {
-        BM_LOG_ERROR("Register swap mem failed, addr: " << ptr << " ret: " << ret);
-        auto ret2 = DlHalApi::HalMemFree(ptr);
-        if (ret2 != 0) {
-            BM_LOG_ERROR("Failed to HalMemFree swap memory, ret: " << ret2);
+    const auto freeHostSwap = [&]() {
+        const auto freeRet = isA5_ ? munmap(ptr, mapSize) : DlHalApi::HalMemFree(ptr);
+        if (freeRet != BM_OK) {
+            const auto error = isA5_ ? errno : freeRet;
+            BM_LOG_ERROR((isA5_ ? "swap rollback munmap failed" : "swap rollback HalMemFree failed")
+                         << ", rankId: " << rankId_ << " addr: " << ptr
+                         << " size: " << (isA5_ ? mapSize : rdmaSwapSpaceSize_) << " error: " << error);
         }
+    };
+    const auto deviceId = HybmGetInitedLogicDeviceId();
+    void *output = nullptr;
+    auto ret = DlHalApi::HalHostRegister(ptr, rdmaSwapSpaceSize_, HOST_MEM_MAP_DEV, deviceId, &output);
+    if (ret != 0) {
+        BM_LOG_ERROR("swap HalHostRegister failed, rankId: " << rankId_ << " addr: " << ptr
+                                                             << " size: " << rdmaSwapSpaceSize_
+                                                             << " deviceId: " << deviceId << " ret: " << ret);
+        freeHostSwap();
         return ret;
     }
     ret =
         HybmVaManager::GetInstance().AddVaInfo({0, reinterpret_cast<uint64_t>(output), reinterpret_cast<uint64_t>(ptr),
                                                 rdmaSwapSpaceSize_, HYBM_MEM_TYPE_HOST});
     if (ret != 0) {
-        BM_LOG_ERROR("add va info failed, va:" << ptr << " ret:" << ret);
-        DlHalApi::HalHostUnregisterEx(ptr, HybmGetInitedLogicDeviceId(), HOST_MEM_MAP_DEV);
-        const auto freeRet = DlHalApi::HalMemFree(ptr);
-        if (freeRet != 0) {
-            BM_LOG_ERROR("Failed to HalMemFree swap memory, ret: " << freeRet);
+        BM_LOG_ERROR("add va info failed, rankId: " << rankId_ << " va: " << ptr << " size: " << rdmaSwapSpaceSize_
+                                                    << " ret: " << ret);
+        const auto unregisterRet = DlHalApi::HalHostUnregisterEx(ptr, deviceId, HOST_MEM_MAP_DEV);
+        if (unregisterRet != BM_OK) {
+            BM_LOG_ERROR("swap rollback HalHostUnregisterEx failed, rankId: "
+                         << rankId_ << " addr: " << ptr << " size: " << rdmaSwapSpaceSize_ << " deviceId: " << deviceId
+                         << " ret: " << unregisterRet);
         }
+        freeHostSwap();
         return ret;
     }
-
     rdmaSwapBaseAddr_ = ptr;
     return BM_OK;
 }
 
 void DataOpDeviceRDMA::FreeSwapMemory()
 {
-    if (rdmaSwapBaseAddr_ != nullptr) {
-        if (rdmaSwapUseHbm_) {
-            const auto ret = VendorApi::Api()->Free(rdmaSwapBaseAddr_);
-            if (ret != BM_OK) {
-                BM_LOG_ERROR("HBM swap free failed, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
-                                                              << " size: " << rdmaSwapSpaceSize_ << " ret: " << ret);
-                return;
-            }
-        } else {
-            DlHalApi::HalHostUnregisterEx(rdmaSwapBaseAddr_, HybmGetInitedLogicDeviceId(), HOST_MEM_MAP_DEV);
-            const auto ret = DlHalApi::HalMemFree(rdmaSwapBaseAddr_);
-            if (ret != 0) {
-                BM_LOG_ERROR("Failed to HalMemFree swap memory, ret: " << ret);
-            }
-            HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(rdmaSwapBaseAddr_), HVM_HVA);
-        }
-        rdmaSwapBaseAddr_ = nullptr;
-        rdmaSwapMemoryAllocator_.reset();
-        rdmaSwapUseHbm_ = false;
+    if (rdmaSwapBaseAddr_ == nullptr) {
+        return;
     }
+    if (transportManager_ != nullptr && rdmaSwapMemoryAllocator_ != nullptr) {
+        const auto ret = transportManager_->UnregisterMemoryRegion(reinterpret_cast<uint64_t>(rdmaSwapBaseAddr_));
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Failed to unregister swap memory, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
+                                                                      << " size: " << rdmaSwapSpaceSize_
+                                                                      << " ret: " << ret);
+            return;
+        }
+    }
+    auto ret = DlHalApi::HalHostUnregisterEx(rdmaSwapBaseAddr_, HybmGetInitedLogicDeviceId(), HOST_MEM_MAP_DEV);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("swap HalHostUnregisterEx failed, rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
+                                                                 << " size: " << rdmaSwapSpaceSize_ << " ret: " << ret);
+    }
+    const auto mapSize = (rdmaSwapSpaceSize_ + HOST_SWAP_PAGE_BYTES - 1U) & ~(HOST_SWAP_PAGE_BYTES - 1U);
+    ret = isA5_ ? munmap(rdmaSwapBaseAddr_, mapSize) : DlHalApi::HalMemFree(rdmaSwapBaseAddr_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR((isA5_ ? "unmap host swap failed" : "swap HalMemFree failed")
+                     << ", rankId: " << rankId_ << " addr: " << rdmaSwapBaseAddr_
+                     << " size: " << (isA5_ ? mapSize : rdmaSwapSpaceSize_) << " ret: " << (isA5_ ? errno : ret));
+    }
+    HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(rdmaSwapBaseAddr_), HVM_HVA);
+    rdmaSwapBaseAddr_ = nullptr;
+    rdmaSwapMemoryAllocator_.reset();
 }
 
 DataOpDeviceRDMA::~DataOpDeviceRDMA()
@@ -332,7 +436,7 @@ Result DataOpDeviceRDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_direc
 Result DataOpDeviceRDMA::CopyLH2LH(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept
 {
     BM_LOG_DEBUG("SrcVA=" << VaToInfo(srcVA) << ", destVA=" << VaToInfo(destVA) << ", length=" << length);
-    auto ret = VendorApi::Api()->Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_HOST_TO_HOST);
+    auto ret = localCopy_->Copy(destVA, srcVA, length, HYBM_COPY_HOST_TO_HOST);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AclrtMemcpy failed, ret: " << ret << " Src=" << VaToInfo(srcVA) << " dest=" << VaToInfo(destVA)
                                                  << " length=" << length);
@@ -343,7 +447,7 @@ Result DataOpDeviceRDMA::CopyLH2LH(const void *srcVA, void *destVA, uint64_t len
 Result DataOpDeviceRDMA::CopyLD2LD(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept
 {
     BM_LOG_DEBUG("SrcVA=" << VaToInfo(srcVA) << ", destVA=" << VaToInfo(destVA) << ", length=" << length);
-    auto ret = VendorApi::Api()->Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_DEVICE_TO_DEVICE);
+    auto ret = localCopy_->Copy(destVA, srcVA, length, HYBM_COPY_DEVICE_TO_DEVICE);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AclrtMemcpy failed, ret: " << ret << " Src=" << VaToInfo(srcVA) << " dest=" << VaToInfo(destVA)
                                                  << " length=" << length);
@@ -355,7 +459,7 @@ Result DataOpDeviceRDMA::CopyLD2LD(const void *srcVA, void *destVA, uint64_t len
 Result DataOpDeviceRDMA::CopyLH2LD(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept
 {
     BM_LOG_DEBUG("SrcVA=" << VaToInfo(srcVA) << ", destVA=" << VaToInfo(destVA) << ", length=" << length);
-    auto ret = VendorApi::Api()->Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_HOST_TO_DEVICE);
+    auto ret = localCopy_->Copy(destVA, srcVA, length, HYBM_COPY_HOST_TO_DEVICE);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AclrtMemcpy failed, ret: " << ret << " Src=" << VaToInfo(srcVA) << " dest=" << VaToInfo(destVA)
                                                  << " length=" << length);
@@ -367,7 +471,7 @@ Result DataOpDeviceRDMA::CopyLH2LD(const void *srcVA, void *destVA, uint64_t len
 Result DataOpDeviceRDMA::CopyLD2LH(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept
 {
     BM_LOG_DEBUG("SrcVA=" << VaToInfo(srcVA) << ", destVA=" << VaToInfo(destVA) << ", length=" << length);
-    auto ret = VendorApi::Api()->Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_DEVICE_TO_HOST);
+    auto ret = localCopy_->Copy(destVA, srcVA, length, HYBM_COPY_DEVICE_TO_HOST);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AclrtMemcpy failed, ret: " << ret << " Src=" << VaToInfo(srcVA) << " dest=" << VaToInfo(destVA)
                                                  << " length=" << length);
@@ -598,11 +702,7 @@ Result DataOpDeviceRDMA::BatchMergedWrite(hybm_batch_copy_params &swapParams, hy
 {
     int32_t ret;
     // Batch copy local data to swap memory
-    if (rdmaSwapUseHbm_) {
-        const auto kind = HybmDirectionSrcMemType[direction] == HYBM_MEM_TYPE_HOST ? ACL_MEMCPY_HOST_TO_DEVICE
-                                                                                   : ACL_MEMCPY_DEVICE_TO_DEVICE;
-        ret = BatchDataCopyLocalBatch(swapParams, kind, options);
-    } else if (HybmDirectionSrcMemType[direction] == HYBM_MEM_TYPE_HOST) {
+    if (HybmDirectionSrcMemType[direction] == HYBM_MEM_TYPE_HOST) {
         ret = BatchDataCopyLocalSync(swapParams, ACL_MEMCPY_HOST_TO_HOST, options);
     } else {
         ret = BatchDataCopyLocalBatch(swapParams, ACL_MEMCPY_DEVICE_TO_HOST, options);
@@ -684,11 +784,7 @@ Result DataOpDeviceRDMA::BatchMergedRead(hybm_batch_copy_params &swapParams, hyb
         return errorCode;
     }
 
-    if (rdmaSwapUseHbm_) {
-        const auto kind = HybmDirectionDestMemType[direction] == HYBM_MEM_TYPE_HOST ? ACL_MEMCPY_DEVICE_TO_HOST
-                                                                                    : ACL_MEMCPY_DEVICE_TO_DEVICE;
-        ret = BatchDataCopyLocalBatch(swapParams, kind, options);
-    } else if (HybmDirectionDestMemType[direction] == HYBM_MEM_TYPE_HOST) {
+    if (HybmDirectionDestMemType[direction] == HYBM_MEM_TYPE_HOST) {
         ret = BatchDataCopyLocalSync(swapParams, ACL_MEMCPY_HOST_TO_HOST, options);
     } else {
         ret = BatchDataCopyLocalBatch(swapParams, ACL_MEMCPY_HOST_TO_DEVICE, options);
@@ -814,102 +910,35 @@ Result DataOpDeviceRDMA::BatchDataCopyLocal(hybm_batch_copy_params &params, int3
 Result DataOpDeviceRDMA::BatchDataCopyLocalSync(hybm_batch_copy_params &params, int32_t direction,
                                                 const ExtOptions &options) noexcept
 {
-    for (size_t i = 0; i < params.batchSize; ++i) {
-        auto destAddr = params.destinations[i];
-        auto srcAddr = params.sources[i];
-        auto count = params.dataSizes[i];
-        auto ret = VendorApi::Api()->Memcpy(destAddr, count, srcAddr, count, direction);
-        if (ret != 0) {
-            BM_LOG_ERROR("AclrtMemcpy failed, ret: " << ret << " direct: " << direction << std::hex
-                                                     << " src: " << srcAddr << " dst: " << destAddr << std::dec
-                                                     << " size: " << count);
-            return BM_DL_FUNCTION_FAILED;
-        }
-    }
-    return BM_OK;
+    return BatchDataCopyLocalBatch(params, direction, options);
 }
 
 Result DataOpDeviceRDMA::BatchDataCopyLocalAsync(hybm_batch_copy_params &params, int32_t direction,
                                                  const ExtOptions &options) noexcept
 {
-    void *st = options.stream;
-    auto ret = 0;
-    uint32_t batchNum = params.batchSize;
-    if (st == nullptr) {
-        st = HybmStreamManager::GetThreadAclStream();
+    auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
+    if (stream == nullptr) {
+        BM_LOG_ERROR("local copy stream unavailable, rankId: " << rankId_ << " direction: " << direction
+                                                               << " batchSize: " << params.batchSize);
+        return BM_DL_FUNCTION_FAILED;
     }
-
-    for (size_t i = 0; i < batchNum; ++i) {
-        auto destAddr = params.destinations[i];
-        auto srcAddr = params.sources[i];
-        auto count = params.dataSizes[i];
-        ret = VendorApi::Api()->MemcpyAsync(destAddr, count, srcAddr, count, direction, st);
-        if (ret != 0) {
-            (void)VendorApi::Api()->SynchronizeStream(st);
-            BM_LOG_ERROR("copy memory on local failed: " << ret << " stream:" << reinterpret_cast<uintptr_t>(st)
-                                                         << " direct:" << direction << std::hex << " src:" << srcAddr
-                                                         << " dst:" << destAddr);
-            return BM_DL_FUNCTION_FAILED;
-        }
-    }
-    ret = VendorApi::Api()->SynchronizeStream(st);
-    if (ret != 0) {
-        BM_LOG_ERROR("aclrtSynchronizeStream failed: " << ret << " stream:" << reinterpret_cast<uintptr_t>(st));
-    }
-    return ret;
+    std::vector<const void *> sources(params.sources, params.sources + params.batchSize);
+    return localCopy_->BatchCopyByAcl(params.destinations, sources.data(), params.dataSizes, params.batchSize,
+                                      direction, stream);
 }
 
 Result DataOpDeviceRDMA::BatchDataCopyLocalBatch(hybm_batch_copy_params &params, int32_t direction,
                                                  const ExtOptions &options) noexcept
 {
-    // A5(950) host RoCE：走 stream 逐笔异步 + 末尾一次同步，不使用批量接口。
-    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950) {
-        return BatchDataCopyLocalAsync(params, direction, options);
+    auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
+    if (stream == nullptr) {
+        BM_LOG_ERROR("local batch copy stream unavailable, rankId: " << rankId_ << " direction: " << direction
+                                                                     << " batchSize: " << params.batchSize);
+        return BM_DL_FUNCTION_FAILED;
     }
-
-    constexpr uint32_t kCapMin = 2048;
-    static std::atomic<uint32_t> batchCap{4096};
-    static std::atomic<bool> batchCapFixed{false};
-    if (batchCapFixed.load()) {
-        return BatchDataCopyLocalAsync(params, direction, options);
-    }
-
-    uint32_t batchNum = params.batchSize;
-    auto deviceLoc = aclrtMemLocation{static_cast<uint32_t>(HybmGetInitDeviceId()),
-                                      aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
-    auto hostLoc = aclrtMemLocation{0, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
-    for (uint32_t beg = 0; beg < batchNum;) {
-        uint32_t cap = std::min(batchCap.load(), batchNum - beg);
-        std::vector<aclrtMemcpyBatchAttr> attrs(cap);
-        std::vector<size_t> attrsIds(cap);
-        std::vector<size_t> sizes(cap);
-        for (uint32_t i = 0; i < cap; i++) {
-            if (direction == ACL_MEMCPY_HOST_TO_DEVICE) {
-                attrs[i] = aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}};
-            } else {
-                attrs[i] = aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
-            }
-            attrsIds[i] = i;
-            sizes[i] = params.dataSizes[beg + i];
-        }
-        size_t failIdx = 0;
-        auto ret = VendorApi::Api()->MemcpyBatch(params.destinations + beg, sizes.data(), params.sources + beg,
-                                                 sizes.data(), cap, attrs.data(), attrsIds.data(), cap, &failIdx);
-        if (ret == 0) {
-            beg += cap;
-            continue;
-        }
-        if (batchCap.load() > kCapMin) {
-            batchCap = kCapMin;
-            BM_LOG_WARN("AclrtMemcpyBatch failed at cap " << cap << ", ret: " << ret << ", retry with " << kCapMin);
-            continue;
-        }
-        batchCapFixed = true;
-        BM_LOG_WARN("AclrtMemcpyBatch failed, ret: " << ret << " failIdx: " << failIdx << " direction: " << direction
-                                                     << " batchSize: " << batchNum << ", fallback to async");
-        return BatchDataCopyLocalAsync(params, direction, options);
-    }
-    return BM_OK;
+    std::vector<const void *> sources(params.sources, params.sources + params.batchSize);
+    return localCopy_->BatchCopyByAcl(params.destinations, sources.data(), params.dataSizes, params.batchSize,
+                                      direction, stream);
 }
 
 void DataOpDeviceRDMA::ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts,
@@ -932,7 +961,7 @@ void DataOpDeviceRDMA::ClassifyDataAddr(void **globalAddrs, void **localAddrs, c
                 iter->second.globalAddrs.push_back(globalAddrs[i]);
                 iter->second.counts.push_back(counts[i]);
             }
-        } else if (forceUnregistered_ || !transportManager_->QueryHasRegistered((uint64_t)localAddrs[i], counts[i])) {
+        } else if (useHcomm_ || !transportManager_->QueryHasRegistered((uint64_t)localAddrs[i], counts[i])) {
             auto iter = notRegistered.find(globalRankId);
             if (iter == notRegistered.end()) {
                 CopyDescriptor desc{};
@@ -1073,69 +1102,25 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
     return BM_OK;
 }
 
-Result DataOpDeviceRDMA::BatchCopyViaSwap(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                                          const ExtOptions &options) noexcept
+DataOpDeviceRDMA::SwapBatch DataOpDeviceRDMA::PrepareSwapBatch(const hybm_batch_copy_params &params, bool isWrite,
+                                                               uint8_t *base, uint64_t capacity, uint32_t &cursor)
 {
-    if (params.batchSize == 0) {
-        return BM_OK;
-    }
-    if (transportManager_ == nullptr) {
-        BM_LOG_ERROR("transport manager is not initialized, batchSize: " << params.batchSize << " rankId: " << rankId_);
-        return BM_ERROR;
-    }
-    if (rdmaSwapMemoryAllocator_ == nullptr) {
-        BM_LOG_ERROR("swap memory allocator is not initialized, swap size: "
-                     << rdmaSwapSpaceSize_ << " batchSize: " << params.batchSize << " rankId: " << rankId_);
-        return BM_ERROR;
-    }
-
-    constexpr uint64_t DEFAULT_SLOT_SIZE = 8ULL * MB;
-    constexpr uint64_t SWAP_ALIGNMENT = 4096ULL;
-    const auto slotCapacity = (rdmaSwapSpaceSize_ / 2) & ~(SWAP_ALIGNMENT - 1);
-    auto slotSize = std::min(DEFAULT_SLOT_SIZE, slotCapacity);
-    if (slotSize == 0) {
-        BM_LOG_ERROR("swap pipeline slot capacity is zero, rankId: " << rankId_ << " swapSize: " << rdmaSwapSpaceSize_
-                                                                     << " batchSize: " << params.batchSize
-                                                                     << " direction: " << direction);
-        return BM_INVALID_PARAM;
-    }
-    for (uint32_t index = 0; index < params.batchSize; ++index) {
-        if (params.dataSizes[index] > slotCapacity) {
-            BM_LOG_ERROR("batch item exceeds swap slot capacity, rankId: "
-                         << rankId_ << " index: " << index << " size: " << params.dataSizes[index] << " slotCapacity: "
-                         << slotCapacity << " batchSize: " << params.batchSize << " direction: " << direction);
-            return BM_INVALID_PARAM;
-        }
-        slotSize = std::max(slotSize, (params.dataSizes[index] + SWAP_ALIGNMENT - 1) & ~(SWAP_ALIGNMENT - 1));
-    }
-    return BatchCopyViaSwapPipeline(params, direction, options, slotSize);
-}
-
-namespace {
-struct SwapBatch {
-    uint8_t *base{nullptr};
-    uint32_t begin{0U};
-    uint32_t end{0U};
-    CopyDescriptor remote;
-};
-
-void PrepareSwapBatch(const hybm_batch_copy_params &params, bool isWrite, uint64_t slotSize, uint32_t &cursor,
-                      SwapBatch &batch)
-{
+    SwapBatch batch;
     batch.begin = cursor;
-    batch.remote.localAddrs.clear();
-    batch.remote.globalAddrs.clear();
-    batch.remote.counts.clear();
     uint64_t offset = 0;
-    while (cursor < params.batchSize && params.dataSizes[cursor] <= slotSize - offset) {
+    while (cursor < params.batchSize && cursor - batch.begin < HYBM_LCOPY_MAX_BATCH &&
+           params.dataSizes[cursor] <= capacity - offset) {
         const auto size = params.dataSizes[cursor];
+        auto *swap = base + offset;
+        batch.sources.push_back(isWrite ? params.sources[cursor] : swap);
+        batch.destinations.push_back(isWrite ? swap : params.destinations[cursor]);
         auto *remote = isWrite ? params.destinations[cursor] : params.sources[cursor];
         if (!batch.remote.counts.empty() &&
             reinterpret_cast<uintptr_t>(batch.remote.globalAddrs.back()) + batch.remote.counts.back() ==
                 reinterpret_cast<uintptr_t>(remote)) {
             batch.remote.counts.back() += size;
         } else {
-            batch.remote.localAddrs.push_back(batch.base + offset);
+            batch.remote.localAddrs.push_back(swap);
             batch.remote.globalAddrs.push_back(remote);
             batch.remote.counts.push_back(size);
         }
@@ -1143,164 +1128,300 @@ void PrepareSwapBatch(const hybm_batch_copy_params &params, bool isWrite, uint64
         ++cursor;
     }
     batch.end = cursor;
+    return batch;
 }
 
-Result SubmitSwapStage(const hybm_batch_copy_params &params, const SwapBatch &batch, bool isWrite, uint32_t kind,
-                       void *stream, uint32_t rankId, uint32_t remoteRank)
-{
-    TP_TRACE_BEGIN(TP_HYBM_SWAP_STAGE_SUBMIT);
-    uint64_t offset = 0;
-    for (auto index = batch.begin; index < batch.end; ++index) {
-        auto *device = isWrite ? params.sources[index] : params.destinations[index];
-        auto *source = isWrite ? device : batch.base + offset;
-        auto *destination = isWrite ? batch.base + offset : device;
-        const auto size = params.dataSizes[index];
-        const auto ret = VendorApi::Api()->MemcpyAsync(destination, size, source, size, kind, stream);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("swap staging submit failed, rankId: "
-                         << rankId << " remoteRankId: " << remoteRank << " index: " << index << " size: " << size
-                         << " direction: " << kind << " src: " << source << " dst: " << destination << " ret: " << ret);
-            TP_TRACE_END(TP_HYBM_SWAP_STAGE_SUBMIT, BM_DL_FUNCTION_FAILED);
-            return BM_DL_FUNCTION_FAILED;
-        }
-        offset += size;
-    }
-    TP_TRACE_END(TP_HYBM_SWAP_STAGE_SUBMIT, BM_OK);
-    return BM_OK;
-}
-
-Result WaitSwapStage(void *stream, uint32_t rankId, uint32_t remoteRank)
-{
-    TP_TRACE_BEGIN(TP_HYBM_SWAP_STAGE_WAIT);
-    const auto ret = VendorApi::Api()->SynchronizeStream(stream);
-    TP_TRACE_END(TP_HYBM_SWAP_STAGE_WAIT, ret);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("swap staging synchronize failed, rankId: " << rankId << " remoteRankId: " << remoteRank
-                                                                 << " stream: " << stream << " ret: " << ret);
-    }
-    return ret;
-}
-
-Result TransferSwapBatch(transport::TransportManager &transport, const SwapBatch &batch, bool isWrite, uint32_t rankId,
-                         uint32_t remoteRank, Result &syncResult)
+Result DataOpDeviceRDMA::TransferSwapBatch(const SwapBatch &batch, bool isWrite, uint32_t remoteRank)
 {
     TP_TRACE_BEGIN(TP_HYBM_SWAP_REMOTE_TRANSFER);
-    auto ret = isWrite ? transport.WriteRemoteBatchAsync(remoteRank, batch.remote)
-                       : transport.ReadRemoteBatchAsync(remoteRank, batch.remote);
+    auto ret = isWrite ? transportManager_->WriteRemoteBatchAsync(remoteRank, batch.remote)
+                       : transportManager_->ReadRemoteBatchAsync(remoteRank, batch.remote);
     if (ret != BM_OK) {
         BM_LOG_ERROR("swap remote submit failed, rankId: "
-                     << rankId << " remoteRankId: " << remoteRank << " isWrite: " << isWrite
+                     << rankId_ << " remoteRankId: " << remoteRank << " isWrite: " << isWrite
                      << " begin: " << batch.begin << " end: " << batch.end << " count: " << batch.remote.counts.size()
                      << " ret: " << ret);
     }
-    syncResult = transport.Synchronize(remoteRank);
+    const auto syncResult = transportManager_->Synchronize(remoteRank);
     if (syncResult != BM_OK) {
-        BM_LOG_ERROR("swap remote synchronize failed, rankId: " << rankId << " remoteRankId: " << remoteRank
-                                                                << " isWrite: " << isWrite << " ret: " << syncResult);
+        BM_LOG_ERROR("swap remote synchronize failed, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                                << " isWrite: " << isWrite << " begin: " << batch.begin
+                                                                << " end: " << batch.end << " submitRet: " << ret
+                                                                << " ret: " << syncResult);
     }
     ret = ret != BM_OK ? ret : syncResult;
     TP_TRACE_END(TP_HYBM_SWAP_REMOTE_TRANSFER, ret);
     return ret;
 }
 
-} // namespace
-
-Result DataOpDeviceRDMA::BatchCopyViaSwapPipeline(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                                                  const ExtOptions &options, uint64_t slotSize) noexcept
+Result DataOpDeviceRDMA::RunDirectSwapBatch(const hybm_batch_copy_params &params, bool isWrite, uint32_t remoteRank,
+                                            AllocatedElement &memory, uint32_t &cursor, void *stream)
 {
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_PREPARE);
+    auto batch = PrepareSwapBatch(params, isWrite, memory.Address(), memory.Size(), cursor);
+    TP_TRACE_END(TP_HYBM_SWAP_PREPARE, BM_OK);
+    const auto count = batch.end - batch.begin;
+    if (!isWrite) {
+        const auto ret = TransferSwapBatch(batch, false, remoteRank);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    auto ret = localCopy_->BatchCopy(batch.destinations.data(), batch.sources.data(), params.dataSizes + batch.begin,
+                                     count, isWrite ? HYBM_COPY_DEVICE_TO_HOST : HYBM_COPY_HOST_TO_DEVICE, stream);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("direct swap local copy failed, rankId: "
+                     << rankId_ << " remoteRankId: " << remoteRank << " isWrite: " << isWrite << " count: " << count
+                     << " begin: " << batch.begin << " end: " << batch.end << " stream: " << stream << " ret: " << ret);
+        return ret;
+    }
+    return isWrite ? TransferSwapBatch(batch, true, remoteRank) : BM_OK;
+}
+
+Result DataOpDeviceRDMA::RunDirectSingleShot(const hybm_batch_copy_params &params, bool isWrite, uint32_t remoteRank,
+                                             uint64_t totalBytes, void *stream, bool &handled)
+{
+    handled = false;
+    if (totalBytes == 0 || totalBytes > rdmaSwapSpaceSize_ || params.batchSize > HYBM_LCOPY_MAX_BATCH) {
+        return BM_OK;
+    }
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_ALLOC);
+    auto memory = rdmaSwapMemoryAllocator_->Allocate(totalBytes);
+    TP_TRACE_END(TP_HYBM_SWAP_ALLOC, memory.Address() != nullptr ? BM_OK : BM_MALLOC_FAILED);
+    if (memory.Address() == nullptr) {
+        BM_LOG_WARN("direct swap single-shot allocation failed, fall back to chunks, localRank: "
+                    << rankId_ << " remoteRankId: " << remoteRank << " total: " << totalBytes);
+        return BM_OK;
+    }
+    handled = true;
+    uint32_t cursor = 0U;
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_COPY);
+    auto ret = RunDirectSwapBatch(params, isWrite, remoteRank, memory, cursor, stream);
+    TP_TRACE_END(TP_HYBM_SWAP_COPY, ret);
+    if (ret == BM_OK && cursor != params.batchSize) {
+        BM_LOG_ERROR("direct swap single-shot cursor mismatch, localRank: " << rankId_ << " cursor: " << cursor
+                                                                            << " batchSize: " << params.batchSize);
+        ret = BM_INVALID_PARAM;
+    }
+    return ret;
+}
+
+Result DataOpDeviceRDMA::ResolveDirectChunkSize(const hybm_batch_copy_params &params, uint64_t &chunkSize)
+{
+    const auto slotCapacity = rdmaSwapSpaceSize_ & ~(SWAP_ALIGNMENT - 1);
+    if (slotCapacity == 0) {
+        BM_LOG_ERROR("direct swap slot capacity is zero, localRank: " << rankId_
+                                                                      << " swapSize: " << rdmaSwapSpaceSize_);
+        return BM_INVALID_PARAM;
+    }
+    chunkSize = std::min(SWAP_SLOT_BYTES, slotCapacity);
+    for (uint32_t index = 0; index < params.batchSize; ++index) {
+        if (params.dataSizes[index] > slotCapacity) {
+            BM_LOG_ERROR("direct swap item exceeds slot capacity, localRank: " << rankId_ << " index: " << index
+                                                                               << " size: " << params.dataSizes[index]
+                                                                               << " slotCapacity: " << slotCapacity);
+            return BM_INVALID_PARAM;
+        }
+        chunkSize = std::max(chunkSize, (params.dataSizes[index] + SWAP_ALIGNMENT - 1) & ~(SWAP_ALIGNMENT - 1));
+    }
+    return BM_OK;
+}
+
+Result DataOpDeviceRDMA::BatchCopyViaSwapDirect(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                                const ExtOptions &options) noexcept
+{
+    if (params.batchSize == 0U) {
+        return BM_OK;
+    }
     const bool isWrite = direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST;
     const auto remoteRank = isWrite ? options.destRankId : options.srcRankId;
-    auto memory = rdmaSwapMemoryAllocator_->Allocate(slotSize * 2);
-    if (memory.Address() == nullptr) {
-        BM_LOG_ERROR("swap pipeline allocation failed, rankId: " << rankId_ << " remoteRankId: " << remoteRank
-                                                                 << " slotSize: " << slotSize
-                                                                 << " swapSize: " << rdmaSwapSpaceSize_);
-        return BM_MALLOC_FAILED;
+    if (transportManager_ == nullptr || rdmaSwapMemoryAllocator_ == nullptr || localCopy_ == nullptr) {
+        BM_LOG_ERROR("direct swap resources unavailable, rankId: "
+                     << rankId_ << " remoteRankId: " << remoteRank << " direction: " << direction
+                     << " batchSize: " << params.batchSize << " swapSize: " << rdmaSwapSpaceSize_ << " hasTransport: "
+                     << (transportManager_ != nullptr) << " hasAllocator: " << (rdmaSwapMemoryAllocator_ != nullptr)
+                     << " hasLocalCopy: " << (localCopy_ != nullptr));
+        return BM_ERROR;
     }
     auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
     if (stream == nullptr) {
-        BM_LOG_ERROR("swap pipeline stream unavailable, rankId: " << rankId_ << " remoteRankId: " << remoteRank
-                                                                  << " direction: " << direction
-                                                                  << " batchSize: " << params.batchSize);
+        BM_LOG_ERROR("direct swap stream unavailable, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                                << " batchSize: " << params.batchSize);
         return BM_DL_FUNCTION_FAILED;
     }
-    SwapBatch batches[2];
-    batches[0].base = memory.Address();
-    batches[1].base = memory.Address() + slotSize;
-    const auto hostKind = isWrite ? ACL_MEMCPY_DEVICE_TO_HOST : ACL_MEMCPY_HOST_TO_DEVICE;
-    const auto kind = rdmaSwapUseHbm_ ? ACL_MEMCPY_DEVICE_TO_DEVICE : hostKind;
-    Result remoteSyncResult = BM_OK;
+    uint64_t totalBytes = 0;
+    for (uint32_t index = 0; index < params.batchSize; ++index) {
+        totalBytes += params.dataSizes[index];
+    }
+    bool handled = false;
+    auto ret = RunDirectSingleShot(params, isWrite, remoteRank, totalBytes, stream, handled);
+    if (handled) {
+        return ret;
+    }
+    uint64_t chunkSize = 0;
+    ret = ResolveDirectChunkSize(params, chunkSize);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_ALLOC);
+    auto memory = rdmaSwapMemoryAllocator_->Allocate(chunkSize);
+    TP_TRACE_END(TP_HYBM_SWAP_ALLOC, memory.Address() != nullptr ? BM_OK : BM_MALLOC_FAILED);
+    if (memory.Address() == nullptr) {
+        BM_LOG_ERROR("direct swap allocation failed, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                               << " chunkSize: " << chunkSize
+                                                               << " swapSize: " << rdmaSwapSpaceSize_);
+        return BM_MALLOC_FAILED;
+    }
+    uint32_t cursor = 0U;
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_COPY);
+    while (cursor < params.batchSize) {
+        ret = RunDirectSwapBatch(params, isWrite, remoteRank, memory, cursor, stream);
+        if (ret != BM_OK) {
+            break;
+        }
+    }
+    TP_TRACE_END(TP_HYBM_SWAP_COPY, ret);
+    return ret;
+}
+
+Result DataOpDeviceRDMA::BatchCopyViaA5Swap(hybm_batch_copy_params &params, const ExtOptions &options, bool isWrite,
+                                            bool remoteIsHost)
+{
+    if (params.batchSize == 0U) {
+        return BM_OK;
+    }
+    const auto maxItem = *std::max_element(params.dataSizes, params.dataSizes + params.batchSize);
+    const auto slotCapacity = (rdmaSwapSpaceSize_ / 2U) & ~(SWAP_ALIGNMENT - 1U);
+    const bool preferUrma =
+        remoteIsHost && params.batchSize >= HYBM_LCOPY_MIN_BATCH && maxItem <= MAX_URMA_SWAP_ITEM_BYTES;
+    if (preferUrma || maxItem > slotCapacity) {
+        const auto stagingDirection = isWrite ? HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST : HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE;
+        return BatchCopyViaSwapDirect(params, stagingDirection, options);
+    }
+    const auto remoteRank = isWrite ? options.destRankId : options.srcRankId;
+    if (hbmSwapMemoryAllocator_ == nullptr) {
+        BM_LOG_ERROR("HBM swap pool unavailable, rankId: " << rankId_ << " remoteRankId: " << remoteRank << " isWrite: "
+                                                           << isWrite << " remoteIsHost: " << remoteIsHost);
+        return BM_NOT_INITIALIZED;
+    }
+    auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
+    if (stream == nullptr) {
+        BM_LOG_ERROR("HBM swap stream unavailable, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                             << " isWrite: " << isWrite
+                                                             << " remoteIsHost: " << remoteIsHost);
+        return BM_DL_FUNCTION_FAILED;
+    }
+    return BatchCopyViaHbmPipeline(params, isWrite, remoteRank, stream, maxItem);
+}
+
+Result DataOpDeviceRDMA::BatchCopyViaHbmPipeline(const hybm_batch_copy_params &params, bool isWrite,
+                                                 uint32_t remoteRank, void *stream, uint64_t maxItem)
+{
+    const auto halfPool = (rdmaSwapSpaceSize_ / 2U) & ~(SWAP_ALIGNMENT - 1U);
+    const auto alignedItem = (maxItem + SWAP_ALIGNMENT - 1U) & ~(SWAP_ALIGNMENT - 1U);
+    const auto slotBytes = std::max(alignedItem, std::min(SWAP_SLOT_BYTES, halfPool));
+    TP_TRACE_BEGIN(TP_HYBM_SWAP_ALLOC);
+    auto memory = hbmSwapMemoryAllocator_->Allocate(slotBytes * 2U);
+    TP_TRACE_END(TP_HYBM_SWAP_ALLOC, memory.Address() != nullptr ? BM_OK : BM_MALLOC_FAILED);
+    if (memory.Address() == nullptr) {
+        BM_LOG_ERROR("HBM swap pipeline allocation failed, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                                     << " slotBytes: " << slotBytes
+                                                                     << " poolBytes: " << rdmaSwapSpaceSize_);
+        return BM_MALLOC_FAILED;
+    }
+    bool localPending = false;
+    const auto submitLocal = [&](SwapBatch &batch) {
+        localPending = true;
+        TP_TRACE_BEGIN(TP_HYBM_SWAP_STAGE_SUBMIT);
+        const auto ret =
+            localCopy_->BatchCopyAsync(batch.destinations.data(), batch.sources.data(), params.dataSizes + batch.begin,
+                                       batch.end - batch.begin, HYBM_COPY_DEVICE_TO_DEVICE, stream);
+        TP_TRACE_END(TP_HYBM_SWAP_STAGE_SUBMIT, ret);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HBM swap local submit failed, rankId: " << rankId_ << " remoteRankId: " << remoteRank
+                                                                  << " isWrite: " << isWrite
+                                                                  << " begin: " << batch.begin << " end: " << batch.end
+                                                                  << " stream: " << stream << " ret: " << ret);
+        }
+        return ret;
+    };
+    const auto finishLocal = [&](Result ret) {
+        if (!localPending) {
+            return ret;
+        }
+        localPending = false;
+        TP_TRACE_BEGIN(TP_HYBM_SWAP_STAGE_WAIT);
+        const auto waitRet = localCopy_->Synchronize(stream);
+        TP_TRACE_END(TP_HYBM_SWAP_STAGE_WAIT, waitRet);
+        if (waitRet != BM_OK) {
+            BM_LOG_ERROR("HBM swap local synchronize failed, rankId: "
+                         << rankId_ << " remoteRankId: " << remoteRank << " isWrite: " << isWrite
+                         << " batchSize: " << params.batchSize << " stream: " << stream << " ret: " << waitRet);
+        }
+        return ret == BM_OK ? waitRet : ret;
+    };
 
     TP_TRACE_BEGIN(TP_HYBM_SWAP_PIPELINE);
-    Result ret = BM_OK;
+    SwapBatch previous;
     uint32_t cursor = 0U;
-    uint32_t current = 0U;
-    while (cursor < params.batchSize) {
-        auto &batch = batches[current];
-        PrepareSwapBatch(params, isWrite, slotSize, cursor, batch);
+    auto *slot = memory.Address();
+    Result ret = BM_OK;
+    while (cursor < params.batchSize && ret == BM_OK) {
+        TP_TRACE_BEGIN(TP_HYBM_SWAP_PREPARE);
+        auto batch = PrepareSwapBatch(params, isWrite, slot, slotBytes, cursor);
+        TP_TRACE_END(TP_HYBM_SWAP_PREPARE, BM_OK);
+        ret = isWrite ? submitLocal(batch) : TransferSwapBatch(batch, false, remoteRank);
+        if (ret == BM_OK && isWrite && previous.end != 0U) {
+            ret = TransferSwapBatch(previous, true, remoteRank);
+        }
+        ret = finishLocal(ret);
+        if (ret != BM_OK) {
+            break;
+        }
         if (isWrite) {
-            ret = SubmitSwapStage(params, batch, isWrite, kind, stream, rankId_, remoteRank);
-            if (ret == BM_OK && batch.begin != 0U) {
-                ret = TransferSwapBatch(*transportManager_, batches[current ^ 1U], isWrite, rankId_, remoteRank,
-                                        remoteSyncResult);
-            }
+            previous = std::move(batch);
         } else {
-            ret = TransferSwapBatch(*transportManager_, batch, isWrite, rankId_, remoteRank, remoteSyncResult);
+            ret = submitLocal(batch);
         }
-        if (ret != BM_OK) {
-            break;
-        }
-        ret = WaitSwapStage(stream, rankId_, remoteRank);
-        if (ret != BM_OK) {
-            break;
-        }
-        if (!isWrite) {
-            ret = SubmitSwapStage(params, batch, isWrite, kind, stream, rankId_, remoteRank);
-            if (ret != BM_OK) {
-                break;
-            }
-        }
-        current ^= 1U;
+        slot = slot == memory.Address() ? memory.Address() + slotBytes : memory.Address();
     }
+    ret = finishLocal(ret);
     if (ret == BM_OK && isWrite) {
-        ret = TransferSwapBatch(*transportManager_, batches[current ^ 1U], isWrite, rankId_, remoteRank,
-                                remoteSyncResult);
+        ret = TransferSwapBatch(previous, true, remoteRank);
     }
-    const auto stageRet = WaitSwapStage(stream, rankId_, remoteRank);
-    if (stageRet != BM_OK || remoteSyncResult != BM_OK) {
-        BM_LOG_ERROR("swap pipeline retains slots after synchronize failure, rankId: "
-                     << rankId_ << " remoteRankId: " << remoteRank << " slotSize: " << slotSize
-                     << " stageRet: " << stageRet << " remoteRet: " << remoteSyncResult);
-        memory.Reset();
-    }
-    ret = ret != BM_OK ? ret : stageRet;
     TP_TRACE_END(TP_HYBM_SWAP_PIPELINE, ret);
     return ret;
 }
 
 Result DataOpDeviceRDMA::BatchCopyLD2GD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
+    if (isA5_ && options.destRankId != rankId_) {
+        return BatchCopyViaA5Swap(params, options, true, false);
+    }
     return BatchCopyWrite(params, options, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE);
 }
 
 Result DataOpDeviceRDMA::BatchCopyLD2GH(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (forceUnregistered_ && options.destRankId != rankId_) {
-        return BatchCopyViaSwap(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options);
+    if (isA5_ && options.destRankId != rankId_) {
+        return BatchCopyViaA5Swap(params, options, true, true);
     }
     return BatchCopyWrite(params, options, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST);
 }
 
 Result DataOpDeviceRDMA::BatchCopyGH2LD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (forceUnregistered_ && options.srcRankId != rankId_) {
-        return BatchCopyViaSwap(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
+    if (isA5_ && options.srcRankId != rankId_) {
+        return BatchCopyViaA5Swap(params, options, false, true);
     }
     return BatchCopyRead(params, options, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE);
 }
 
 Result DataOpDeviceRDMA::BatchCopyGD2LD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
+    if (isA5_ && options.srcRankId != rankId_) {
+        return BatchCopyViaA5Swap(params, options, false, false);
+    }
     return BatchCopyRead(params, options, HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE);
 }
 
@@ -1374,10 +1495,7 @@ Result DataOpDeviceRDMA::SafePut(const void *srcVA, void *destVA, uint64_t lengt
     uintptr_t destBase = reinterpret_cast<uintptr_t>(destVA);
     uint64_t remainingLength = length;
     uint64_t offset = 0;
-    // 直传需要注册内存且未被 MF_HYBM_RDMA_FORCE_UNREGISTERED 强制走中转。
-    // A2 channel MR 表是创建时快照，join 后注册的内存不在快照里，直传会 0x2a；
-    // 强制中转可绕过：先拷到 swap（channel 前注册，在快照里），swap 再走 RDMA。
-    if (!forceUnregistered_ && transportManager_->QueryHasRegistered(srcBase, length)) {
+    if (!useHcomm_ && transportManager_->QueryHasRegistered(srcBase, length)) {
         ret = CopyRDMA(srcVA, destVA, length, options);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "Failed to copy rdma", ret);
         return ret;
@@ -1393,10 +1511,7 @@ Result DataOpDeviceRDMA::SafePut(const void *srcVA, void *destVA, uint64_t lengt
         BM_ASSERT_LOG_AND_RETURN(tmpHost != nullptr, "Failed to malloc temp buffer", BM_MALLOC_FAILED);
         const void *currentSrc = reinterpret_cast<const void *>(srcBase + offset);
         void *currentDest = reinterpret_cast<void *>(destBase + offset);
-        if (rdmaSwapUseHbm_) {
-            ret = srcIsHost ? CopyLH2LD(currentSrc, tmpHost, currentChunkSize, options)
-                            : CopyLD2LD(currentSrc, tmpHost, currentChunkSize, options);
-        } else if (srcIsHost) {
+        if (srcIsHost) {
             ret = CopyLH2LH(currentSrc, tmpHost, currentChunkSize, options);
         } else {
             ret = CopyLD2LH(currentSrc, tmpHost, currentChunkSize, options);
@@ -1418,8 +1533,7 @@ Result DataOpDeviceRDMA::SafeGet(const void *srcVA, void *destVA, uint64_t lengt
     uintptr_t destBase = reinterpret_cast<uintptr_t>(destVA);
     uint64_t remainingLength = length;
     uint64_t offset = 0;
-    // 同 SafePut：直传需注册内存且未被 MF_HYBM_RDMA_FORCE_UNREGISTERED 强制中转。
-    if (!forceUnregistered_ && transportManager_->QueryHasRegistered(destBase, length)) {
+    if (!useHcomm_ && transportManager_->QueryHasRegistered(destBase, length)) {
         ret = CopyRDMA(srcVA, destVA, length, options);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "Failed to copy rdma", ret);
         return ret;
@@ -1437,10 +1551,7 @@ Result DataOpDeviceRDMA::SafeGet(const void *srcVA, void *destVA, uint64_t lengt
         void *currentDest = reinterpret_cast<void *>(destBase + offset);
         ret = CopyRDMA(currentSrc, tmpHost, currentChunkSize, options);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "[SafeGet] Failed to copy src to tmp", ret);
-        if (rdmaSwapUseHbm_) {
-            ret = destIsHost ? CopyLD2LH(tmpHost, currentDest, currentChunkSize, options)
-                             : CopyLD2LD(tmpHost, currentDest, currentChunkSize, options);
-        } else if (destIsHost) {
+        if (destIsHost) {
             ret = CopyLH2LH(tmpHost, currentDest, currentChunkSize, options);
         } else {
             ret = CopyLH2LD(tmpHost, currentDest, currentChunkSize, options);

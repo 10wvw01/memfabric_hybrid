@@ -42,8 +42,8 @@
 
 | 候选假设 | 支持证据 | 反证 | 下一条判别证据 |
 |---|---|---|---|
-| HCOMM 路径 A2 MR 快照限制 | 实现类为 `DeviceRdmaHcommTransportManager` + 失败对象为 join 后新注册内存（如 KV cache） | 实现类为 `RdmaTransportManager`（native 实时查 MR） | 日志确认实现类；检查 `MF_HYBM_RDMA_FORCE_UNREGISTERED`/`MF_HYBM_RDMA_SWAP_SPACE_SIZE` |
-| 未注册内存且无 swap | 报错含未注册/swap 未分配语义 | swap 分配成功日志 | `MF_HYBM_RDMA_SWAP_SPACE_SIZE`（device_rdma 默认 0）/ `MF_HYBM_URMA_SWAP_SPACE_SIZE`（默认 0） |
+| HCOMM 路径 A2 MR 快照限制 | 实现类为 `DeviceRdmaHcommTransportManager` + 失败对象为 join 后新注册内存（如 KV cache） | 实现类为 `RdmaTransportManager`（native 实时查 MR） | 日志确认实现类；检查预注册 DRAM swap 的分配及注册日志 |
+| 未注册内存且无 swap | 报错含未注册/swap 未分配语义 | swap 分配成功日志 | `MF_HYBM_RDMA_SWAP_SPACE_SIZE`（默认 0，A5 远端传输或 A2 HCOMM 必须配置非零，A5 远端传输或 A2 HCOMM 必须配置非零）/ `MF_HYBM_URMA_SWAP_SPACE_SIZE`（默认 0） |
 | 4K 页被拦截 | 报错含页大小/地址对齐语义 | 页大小 ≥ 阈值 | `MF_HYBM_ENABLE_4K_PAGE` |
 | 对端进程退出/网络断 | 双端日志均有 `LinkBroken`/peer down 记录，且时间戳吻合 | 单端记录、时间差大 | 双端日志时间轴归并（注意时钟偏移） |
 | QoS/队列参数非法 | 参数校验回退日志（如 QoS 非法回退 0） | 无该日志 | `MF_DEVICE_UB_QOS`、CQ/WR 深度取值范围 |

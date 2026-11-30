@@ -14,10 +14,13 @@
 #define MF_HYBRID_HYBM_DATA_OP_DEVICE_RDMA_H
 
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "hybm_data_operator.h"
 #include "hybm_transport_manager.h"
+#include "hybm_local_copy_wrapper.h"
 #include "hybm_rbtree_range_pool.h"
 
 namespace ock {
@@ -38,6 +41,14 @@ public:
     Result Wait(int32_t waitId) noexcept override;
 
 private:
+    struct SwapBatch {
+        uint32_t begin{0U};
+        uint32_t end{0U};
+        CopyDescriptor remote;
+        std::vector<void *> destinations;
+        std::vector<const void *> sources;
+    };
+
     Result CopyLH2GH(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept;
     Result CopyLH2GD(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept;
     Result CopyLD2GH(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options) noexcept;
@@ -86,6 +97,10 @@ private:
 
     virtual Result AllocSwapMemory();
     Result PrepareSwapMemory();
+    Result PrepareHbmSwapMemory();
+    Result RegisterSwapMemory(void *address, uint64_t size, uint32_t flags);
+    Result PrepareA5SwapMemory();
+    void FreeHbmSwapMemory();
     void FreeSwapMemory();
 
     void ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts, uint32_t batchSize,
@@ -96,10 +111,21 @@ private:
                           hybm_data_copy_direction direction) noexcept;
     Result BatchCopyRead(hybm_batch_copy_params &params, const ExtOptions &options,
                          hybm_data_copy_direction direction) noexcept;
-    Result BatchCopyViaSwap(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                            const ExtOptions &options) noexcept;
-    Result BatchCopyViaSwapPipeline(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                                    const ExtOptions &options, uint64_t slotSize) noexcept;
+    Result BatchCopyViaSwapDirect(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                  const ExtOptions &options) noexcept;
+    Result BatchCopyViaA5Swap(hybm_batch_copy_params &params, const ExtOptions &options, bool isWrite,
+                              bool remoteIsHost);
+    Result BatchCopyViaHbmPipeline(const hybm_batch_copy_params &params, bool isWrite, uint32_t remoteRank,
+                                   void *stream, uint64_t maxItem);
+    SwapBatch PrepareSwapBatch(const hybm_batch_copy_params &params, bool isWrite, uint8_t *base, uint64_t capacity,
+                               uint32_t &cursor);
+    Result TransferSwapBatch(const SwapBatch &batch, bool isWrite, uint32_t remoteRank);
+    Result RunDirectSwapBatch(const hybm_batch_copy_params &params, bool isWrite, uint32_t remoteRank,
+                              AllocatedElement &memory, uint32_t &cursor, void *stream);
+    Result RunDirectSingleShot(const hybm_batch_copy_params &params, bool isWrite, uint32_t remoteRank,
+                               uint64_t totalBytes, void *stream, bool &handled);
+    Result ResolveDirectChunkSize(const hybm_batch_copy_params &params, uint64_t &chunkSize);
+    Result InitLocalCopyWrapper() noexcept;
     Result BatchCopyG2G(hybm_batch_copy_params &params, const ExtOptions &options,
                         hybm_data_copy_direction direction) noexcept;
     Result SafePut(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options, bool srcIsHost);
@@ -108,12 +134,15 @@ private:
 private:
     bool inited_{false};
     uint32_t rankId_{0};
+    bool isA5_{false};
+    bool useHcomm_{false};
     uint64_t rdmaSwapSpaceSize_{0};
-    bool forceUnregistered_{false};
     std::shared_ptr<transport::TransportManager> transportManager_;
     void *rdmaSwapBaseAddr_{nullptr};
-    bool rdmaSwapUseHbm_{false};
     std::shared_ptr<RbtreeRangePool> rdmaSwapMemoryAllocator_;
+    void *hbmSwapBaseAddr_{nullptr};
+    std::unique_ptr<RbtreeRangePool> hbmSwapMemoryAllocator_;
+    std::unique_ptr<HybmLocalCopyWrapper> localCopy_;
 };
 } // namespace mf
 } // namespace ock

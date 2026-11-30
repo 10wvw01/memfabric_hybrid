@@ -52,11 +52,10 @@ etcd 关键 key（`/memfabric_hybrid/config_store/` 前缀）：`leader/elected`
 | 路径 | 检查项 | 命令/判读 |
 |---|---|---|
 | DEVICE_RDMA（HCOMM） | 开关与 CANN 匹配 | `echo $MF_HYBM_RDMA_USE_HCOMM`；=1 时要求 CANN ≥ 9.1，否则实际仍走 native |
-| DEVICE_RDMA（HCOMM/A2） | MR 快照限制三件套 | `MF_HYBM_RDMA_USE_HCOMM=1` 时动态注册内存直传必失败，需同时 `MF_HYBM_RDMA_FORCE_UNREGISTERED=1` + `MF_HYBM_RDMA_SWAP_SPACE_SIZE=<MB>` |
-| DEVICE_RDMA | swap 空间 | `echo $MF_HYBM_RDMA_SWAP_SPACE_SIZE`；device_rdma 默认 0（不分配），未注册路径会直接报错 |
+| DEVICE_RDMA（HCOMM/A2） | MR 快照与自动中转 | A2 HCOMM 自动用预注册的 DRAM swap，必须设置非零的 `MF_HYBM_RDMA_SWAP_SPACE_SIZE` |
+| DEVICE_RDMA | swap 空间 | `echo $MF_HYBM_RDMA_SWAP_SPACE_SIZE`；device_rdma 默认 0；A5 远端传输需设置非零的单池容量，A2 HCOMM 需设置非零的 DRAM 池容量 |
 | DEVICE_URMA/UBOE | swap 与 QoS | `MF_HYBM_URMA_SWAP_SPACE_SIZE`（默认 0，未注册路径直接报错）；`MF_DEVICE_UB_QOS`（0-7，非法回退 0） |
 | 通用 RDMA | 4K 页拦截 | `echo $MF_HYBM_ENABLE_4K_PAGE`；默认拦截 4K 页，非 0 开放支持 |
-| 通用 RDMA | 强制未注册路径 | `echo $MF_HYBM_RDMA_FORCE_UNREGISTERED`；非 0 时 `BatchDataCopy` 直接走未注册路径 |
 | HOST_* | HCOM 是否编译 | wheel 已含；源码运行需 `--build_hcom ON`；RDMA 需 `libibverbs-dev` |
 | HOST_* | 切片与收包缓冲 | `HCOM_MAX_SLICE_SIZE`（NPU 默认 1MB）、`HCOM_RECV_DATA_SIZE`（建议 slice+1024，默认 NPU 1MB+1KB） |
 | HOST_SHM | memfd 与容器 | `MF_HOST_SHM_USE_MEMFD=1` 时跨进程 import 要求 `--pid=host` 且 uid 一致；`ls -l /proc/<pid>/fd` 看匿名 fd |
