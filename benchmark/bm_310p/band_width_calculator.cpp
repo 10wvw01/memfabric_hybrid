@@ -21,6 +21,8 @@
 #include <cstring>
 #include <string>
 #include <cstdio>
+#include <set>
+#include <signal.h>
 #include "band_width_calculator.h"
 
 const uint32_t POOL_ALIGN_SIZE = 2UL * 1024UL * 1024UL; // HAL VMM 段要求 2M 对齐
@@ -64,6 +66,9 @@ int64_t CheckData(void *base, void *ptr, uint32_t len)
     int32_t *arr2 = (int32_t *)ptr;
     for (uint32_t i = 0; i < len / sizeof(int); i++) {
         if (arr1[i] != arr2[i]) {
+            if (wrongNum == 0) {
+                LOG_ERROR("first data mismatch, word:" << i << " expected:" << arr1[i] << " actual:" << arr2[i]);
+            }
             wrongNum++;
         }
     }
@@ -181,28 +186,45 @@ void BandWidthCalculator::RunSubProcess(uint32_t idx, int32_t pipeFdWrite)
     std::exit(ret != 0 ? 1 : 0);
 }
 
-int32_t BandWidthCalculator::CollectSubProcessResults(std::vector<pid_t> &pids, std::vector<std::array<int, 2>> &pipes)
+int32_t BandWidthCalculator::WaitSubProcesses(const std::vector<pid_t> &pids)
 {
-    int32_t ret = 0;
-    for (uint32_t i = 0; i < cmdParam_.localRankSize; ++i) {
+    std::set<pid_t> remaining(pids.begin(), pids.end());
+    while (!remaining.empty()) {
         int status = 0;
-        pid_t waited;
-        do {
-            waited = waitpid(pids[i], &status, 0);
-        } while (waited < 0 && errno == EINTR);
-        if (waited < 0) {
-            const int waitError = errno;
-            LOG_ERROR("waitpid failed, pid:" << pids[i] << " rank:" << i + cmdParam_.localRankStart
-                                             << " errno:" << waitError);
-            ret = -1;
+        auto child = waitpid(-1, &status, 0);
+        if (child < 0 && errno == EINTR) {
             continue;
         }
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-            LOG_ERROR("subprocess failed, pid:" << pids[i] << " rank:" << i + cmdParam_.localRankStart
+        if (child > 0) {
+            remaining.erase(child);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                continue;
+            }
+            LOG_ERROR("subprocess failed, pid:" << child
                                                 << " exitCode=" << (WIFEXITED(status) ? WEXITSTATUS(status) : -1)
                                                 << " signal=" << (WIFSIGNALED(status) ? WTERMSIG(status) : 0));
-            ret = -1;
+        } else {
+            LOG_ERROR("waitpid failed, errno:" << errno);
         }
+        for (auto pid : remaining) {
+            kill(pid, SIGKILL);
+        }
+        for (auto pid : remaining) {
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        }
+        return -1;
+    }
+    return 0;
+}
+
+int32_t BandWidthCalculator::CollectSubProcessResults(std::vector<pid_t> &pids, std::vector<std::array<int, 2>> &pipes)
+{
+    auto ret = WaitSubProcesses(pids);
+    if (ret != 0) {
+        for (const auto &pipe : pipes) {
+            close(pipe[0]);
+        }
+        return ret;
     }
     std::vector<BwTestResult> resultVec;
     for (uint32_t i = 0; i < cmdParam_.localRankSize; ++i) {
@@ -210,7 +232,19 @@ int32_t BandWidthCalculator::CollectSubProcessResults(std::vector<pid_t> &pids, 
         close(pipes[i][0]);
     }
     PrintResult(resultVec);
-    return ret;
+    const size_t directions = cmdParam_.type == CopyType::ALL_DIRECTION ? DIRECTION_TYPE_NUM_MAX : 1;
+    if (resultVec.size() != directions * cmdParam_.localRankSize) {
+        LOG_ERROR("incomplete results, received:" << resultVec.size()
+                                                  << " expected:" << directions * cmdParam_.localRankSize);
+        return -1;
+    }
+    for (const auto &result : resultVec) {
+        if (result.wrongNum != 0) {
+            LOG_ERROR("data check failed, rank:" << result.rankId << " wrongNum:" << result.wrongNum);
+            return -1;
+        }
+    }
+    return 0;
 }
 
 void BandWidthCalculator::ReadPipeResult(int32_t fd, std::vector<BwTestResult> &resultVec)
@@ -296,7 +330,7 @@ void BandWidthCalculator::FinalizeAll(uint32_t deviceId, BarrierUtil *&barrier, 
     }
     smem_bm_uninit(0);
     if (stream != nullptr) {
-        aclrtDestroyStream(stream);
+        aclrtDestroyStream(*stream);
     }
     aclrtResetDevice(deviceId);
     aclFinalize();
@@ -360,9 +394,6 @@ int32_t BandWidthCalculator::PrepareLocalMem(uint32_t rankId)
 
 int32_t BandWidthCalculator::PrepareLocalHostMem(const void *dataPtr, uint64_t len)
 {
-    // 两种口径: pinned(aclrtMallocHost, 对齐 01 探针高速路径)/pageable(posix_memalign, 驱动内部
-    // staging 中转两次拷贝)。pinned VA 落 SVM 统一窗口被分类为 LOCAL_DEVICE, copyType 由
-    // localHostPinned_ 自动切换为 device 侧(见 BatchCopyPut/Get)
     if (cmdParam_.hostMemPinned) {
         localHostPinned_ = true;
         auto ret = aclrtMallocHost(&localDram_, len);
@@ -479,7 +510,7 @@ void BandWidthCalculator::PrintResult(std::vector<BwTestResult> &results)
 
     std::cout << std::endl
               << "  copy_size:" << results[0].copySize << "  copy_count:" << results[0].copyCount
-              << "  batch_size:" << results[0].batchSize
+              << "  warmup_count:" << cmdParam_.warmupCount << "  batch_size:" << results[0].batchSize
               << "  host_mem:" << (cmdParam_.hostMemPinned ? "pinned" : "pageable") << std::endl;
     std::cout << "----------------------------------------------------------"
                  "Band Width Test(310P dual pool)----------------------------------------------------------\n";
@@ -563,7 +594,7 @@ int32_t BandWidthCalculator::Execute(uint32_t deviceId, uint32_t rankId, uint32_
     }
     DestroyPools();
     FinalizeAll(deviceId, barrier, &stream);
-    return 0;
+    return ret;
 }
 
 int32_t BandWidthCalculator::BandWidthCalculation(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId,
@@ -616,18 +647,18 @@ void BandWidthCalculator::BatchCopyPut(smem_bm_mem_type localMemType, smem_bm_me
     param.dataSizes = tmpParam.dataSizes;
     param.batchSize = tmpParam.batchSize;
 
-    // copyType 选择: pinned host 缓冲(aclrtMallocHost)的 VA 落在 SVM 统一地址窗口内,
-    // hybm 分类器按地址范围判为 LOCAL_DEVICE(hybm_va_manager.cpp:256), 故 copyType 须用
-    // device 侧类型(L2G/L2GH/G2L/GH2L), 走 async D2D(实测 x16 23.8 GB/s)或 HostShm 算子;
-    // pageable(普通 malloc)才可用 H2G/H2GH/G2H/GH2H 的 host 侧类型
     smem_bm_copy_type copyType = SMEMB_COPY_L2G;
     if (localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE) {
         copyType = SMEMB_COPY_L2G;
     } else if (localMemType == SMEM_MEM_TYPE_LOCAL_HOST) {
-        copyType = localHostPinned_ ? SMEMB_COPY_L2G : SMEMB_COPY_H2G;
+        copyType = SMEMB_COPY_H2G;
     } else {
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
+    }
+    for (uint64_t i = 0; i < cmdParam_.warmupCount; ++i) {
+        ret = smem_bm_copy_batch(handle, &param, copyType, 0);
+        CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
     }
     uint64_t startTime = TimeNs();
     for (uint64_t i = 0; i < cmdParam_.copyCount; i++) {
@@ -673,10 +704,14 @@ void BandWidthCalculator::BatchCopyGet(smem_bm_mem_type localMemType, smem_bm_me
     if (localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE) {
         copyType = SMEMB_COPY_G2L;
     } else if (localMemType == SMEM_MEM_TYPE_LOCAL_HOST) {
-        copyType = localHostPinned_ ? SMEMB_COPY_G2L : SMEMB_COPY_G2H;
+        copyType = SMEMB_COPY_G2H;
     } else {
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
+    }
+    for (uint64_t i = 0; i < cmdParam_.warmupCount; ++i) {
+        ret = smem_bm_copy_batch(handle, &param, copyType, 0);
+        CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
     }
     uint64_t startTime = TimeNs();
     for (uint64_t i = 0; i < cmdParam_.copyCount; i++) {

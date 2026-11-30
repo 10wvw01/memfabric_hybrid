@@ -32,4 +32,5 @@
 可在命令末尾追加PoolFallbackTest.test_same_card_injected_fallback等用例名运行单项。
 日志写入--log-dir指定目录。测试失败返回非零。
 
-双rank跨卡组合由UT验证在导入前拒绝，实机双rank用例仅使用同卡两个die。
+双rank跨卡池使用P2P_DDR共享；本地或对端回退普通DDR时在导入前拒绝，UT覆盖混合分配和旧描述符。
+本目录的实机双rank用例使用同卡两个die，跨卡带宽测试使用benchmark/bm_310p/run_perf.py。

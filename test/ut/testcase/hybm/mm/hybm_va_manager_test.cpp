@@ -1393,3 +1393,31 @@ TEST_F(HybmVaManagerTest, GetRankByGva_Registered)
     EXPECT_TRUE(found);
     EXPECT_EQ(rank, 1U);
 }
+
+TEST_F(HybmVaManagerTest, GetLocalMemoryType_310P_UsesActualPinnedAndDeviceAttributes)
+{
+    ASSERT_EQ(manager.Initialize(AscendSocType::ASCEND_310P), BM_OK);
+    MOCKER(&ock::mf::DlHalApi::DrvMemGetAttribute).stubs().will(invoke(MockDrvMemGetAttribute));
+    const auto address = HYBM_HBM_START_ADDR + 4096;
+    hybm_mem_type type = HYBM_MEM_TYPE_BUTT;
+    for (uint32_t hostType : {0x0002U, 0x0008U, 0x0080U}) {
+        g_mockAttrMemType = hostType;
+        EXPECT_EQ(manager.GetLocalMemoryType(address, type), BM_OK);
+        EXPECT_EQ(type, HYBM_MEM_TYPE_HOST);
+        EXPECT_EQ(manager.ClassifyAddressMask(address), HybmVaManager::BIT_LOCAL_HOST);
+    }
+    for (uint32_t deviceType : {DV_MEM_SVM_DEVICE, DV_MEM_LOCK_DEV, DV_MEM_LOCK_DEV_DVPP}) {
+        g_mockAttrMemType = deviceType;
+        EXPECT_EQ(manager.GetLocalMemoryType(address, type), BM_OK);
+        EXPECT_EQ(type, HYBM_MEM_TYPE_DEVICE);
+    }
+}
+
+TEST_F(HybmVaManagerTest, GetLocalMemoryType_310P_PropagatesAttributeFailure)
+{
+    ASSERT_EQ(manager.Initialize(AscendSocType::ASCEND_310P), BM_OK);
+    MOCKER(&ock::mf::DlHalApi::DrvMemGetAttribute).stubs().will(invoke(MockDrvMemGetAttributeUnload));
+    hybm_mem_type type = HYBM_MEM_TYPE_BUTT;
+    EXPECT_EQ(manager.GetLocalMemoryType(HYBM_HBM_START_ADDR + 4096, type), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(type, HYBM_MEM_TYPE_BUTT);
+}

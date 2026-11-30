@@ -11,7 +11,7 @@
 """检查310P benchmark的主进程退出码。
 
 用法：python3 test_exit_status.py --binary /path/to/bm_perf_benchmark_310p
-需要C编译器及benchmark依赖库。故障在aclInit入口注入，测试使用设备参数0/1。
+需要C编译器及benchmark依赖库。--hardware额外检查拷贝失败和数据不一致，可用--device-start选择设备。
 """
 
 import argparse
@@ -31,6 +31,9 @@ INJECTOR_SOURCE = r"""
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
+#include <stdbool.h>
+#include "smem_bm_def.h"
 
 int aclInit(const char *config)
 {
@@ -38,7 +41,43 @@ int aclInit(const char *config)
     if (strcmp(getenv("MF_BM_TEST_MODE"), "signal") == 0) {
         raise(SIGTERM);
     }
+    const char *mode = getenv("MF_BM_TEST_MODE");
+    if (strcmp(mode, "peer_wait") == 0) return 0;
+    if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0) {
+        int (*real_init)(const char *) = dlsym(RTLD_NEXT, "aclInit");
+        return real_init(config);
+    }
     return 107001;
+}
+
+int aclrtSetDevice(int device)
+{
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "peer_wait") == 0) {
+        if (device == atoi(getenv("MF_BM_DEVICE_START"))) return 107001;
+        for (;;) pause();
+    }
+    int (*real_set)(int) = dlsym(RTLD_NEXT, "aclrtSetDevice");
+    return real_set(device);
+}
+
+int32_t smem_bm_copy_batch(smem_bm_t handle, smem_batch_copy_params_t *params,
+                          smem_bm_copy_type_t type, uint32_t flags)
+{
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "copy_error") == 0) return -1;
+    int32_t (*real_copy)(smem_bm_t, smem_batch_copy_params_t *, smem_bm_copy_type_t, uint32_t) =
+        dlsym(RTLD_NEXT, "smem_bm_copy_batch");
+    return real_copy(handle, params, type, flags);
+}
+
+int32_t smem_bm_copy(smem_bm_t handle, smem_copy_params_t *params, smem_bm_copy_type_t type, uint32_t flags)
+{
+    int32_t (*real_copy)(smem_bm_t, smem_copy_params_t *, smem_bm_copy_type_t, uint32_t) =
+        dlsym(RTLD_NEXT, "smem_bm_copy");
+    int32_t result = real_copy(handle, params, type, flags);
+    if (result == 0 && strcmp(getenv("MF_BM_TEST_MODE"), "data_error") == 0) {
+        ((unsigned char *)params->dest)[0] ^= 1;
+    }
+    return result;
 }
 
 pid_t waitpid(pid_t pid, int *status, int options)
@@ -67,7 +106,19 @@ class BenchmarkExitStatusTest(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="bm-310p-exit-")
         cls.injector = Path(cls.temp.name) / "injector.so"
         subprocess.run(
-            ["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", str(cls.injector), "-ldl"],
+            [
+                "cc",
+                "-shared",
+                "-fPIC",
+                "-I",
+                str(Path(__file__).resolve().parents[3] / "src/smem/include/host"),
+                "-x",
+                "c",
+                "-",
+                "-o",
+                str(cls.injector),
+                "-ldl",
+            ],
             input=INJECTOR_SOURCE,
             text=True,
             check=True,
@@ -77,21 +128,22 @@ class BenchmarkExitStatusTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def run_failure(self, mode):
+    def run_failure(self, mode, hardware=False):
         env = os.environ.copy()
         env["MF_BM_TEST_MODE"] = mode
+        env["MF_BM_DEVICE_START"] = str(ARGS.device_start)
         env["LD_PRELOAD"] = str(self.injector) + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
         command = [
             str(ARGS.binary),
             "-bw",
             "-t",
-            "all",
+            "h2d" if hardware else "all",
             "-s",
             "4096",
             "-cc",
             "1",
             "-d",
-            "0",
+            str(ARGS.device_start),
             "-ws",
             "2",
             "-lrs",
@@ -101,7 +153,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             "-hbm-size",
             "268435456",
             "-dram-size",
-            "268435456",
+            "2097152",
         ]
         result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
         output = result.stdout + result.stderr
@@ -115,7 +167,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
 
     def test_initialization_failure(self):
         output = self.run_failure("init_error")
-        self.assertEqual(output.count("acl init failed"), 2, output)
+        self.assertIn("acl init failed", output)
 
     def test_child_terminated_by_signal(self):
         output = self.run_failure("signal")
@@ -130,6 +182,21 @@ class BenchmarkExitStatusTest(unittest.TestCase):
         output = self.run_failure("wait_error")
         self.assertIn("waitpid failed", output)
 
+    def test_failed_rank_terminates_waiting_peer(self):
+        self.run_failure("peer_wait")
+
+    def test_copy_failure_rejects_incomplete_results(self):
+        if not ARGS.hardware:
+            self.skipTest("requires --hardware")
+        output = self.run_failure("copy_error", hardware=True)
+        self.assertIn("incomplete results", output)
+
+    def test_data_mismatch_fails(self):
+        if not ARGS.hardware:
+            self.skipTest("requires --hardware")
+        output = self.run_failure("data_error", hardware=True)
+        self.assertIn("data check failed", output)
+
     def test_help_succeeds(self):
         result = subprocess.run([str(ARGS.binary), "--help"], text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -139,6 +206,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--log-dir", type=Path)
+    parser.add_argument("--device-start", type=int, default=0)
+    parser.add_argument("--hardware", action="store_true")
     ARGS = parser.parse_args()
     ARGS.binary = ARGS.binary.resolve(strict=True)
     if ARGS.log_dir:

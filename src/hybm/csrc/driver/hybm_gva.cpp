@@ -34,8 +34,12 @@ Result GetHalDeviceId(uint32_t userDeviceId, uint32_t &driverDeviceId)
     return BM_OK;
 }
 
-Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **handle, bool allowDdrFallback)
+Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **handle, bool allowDdrFallback,
+                       bool *usedDdrFallback)
 {
+    if (usedDdrFallback != nullptr) {
+        *usedDdrFallback = false;
+    }
     const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
     drv_mem_prop prop{MEM_DEV_SIDE, driverDeviceId, 0, MEM_HUGE_PAGE_TYPE, is310P ? MEM_P2P_DDR_TYPE : MEM_HBM_TYPE, 0};
     auto ret = DlHalApi::HalMemCreate(handle, size, &prop, 0);
@@ -47,6 +51,9 @@ Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **
     if (ret != BM_OK || (is310P && *handle == nullptr)) {
         BM_LOG_ERROR("HalMemCreate失败 driver:" << driverDeviceId << " size:" << size << " ret:" << ret);
         return ret != BM_OK ? ret : BM_DL_FUNCTION_FAILED;
+    }
+    if (usedDdrFallback != nullptr) {
+        *usedDdrFallback = is310P && prop.mem_type == MEM_DDR_TYPE;
     }
     return BM_OK;
 }

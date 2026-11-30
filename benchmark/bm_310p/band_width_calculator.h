@@ -57,6 +57,7 @@ typedef struct {
     uint32_t localRankSize{2};
     uint32_t localRankStart{0};
     uint64_t copyCount{1000};
+    uint64_t warmupCount{5};
     uint64_t copySize{1024};
     uint64_t batchSize{1};
     uint32_t deviceId{0};
@@ -92,6 +93,7 @@ private:
 
     int32_t ForkSubProcesses(std::vector<pid_t> &pids, std::vector<std::array<int, 2>> &pipes);
     void RunSubProcess(uint32_t idx, int32_t pipeFdWrite);
+    int32_t WaitSubProcesses(const std::vector<pid_t> &pids);
     int32_t CollectSubProcessResults(std::vector<pid_t> &pids, std::vector<std::array<int, 2>> &pipes);
     void ReadPipeResult(int32_t fd, std::vector<BwTestResult> &resultVec);
 
@@ -139,7 +141,7 @@ private:
     void *localHbm_ = nullptr;
     smem_bm_t hbmHandle_ = nullptr;   // entity 0: HBM 池(SDMA op 位, 310P HAL VMM 链路)
     smem_bm_t dramHandle_ = nullptr;  // entity 1: DRAM 池(HOST_SHM, 独立 entity)
-    bool localHostPinned_ = false;    // localDram_ 为 aclrtMallocHost pinned(SVM VA, 按 DEVICE 分类)
+    bool localHostPinned_ = false;    // localDram_ 使用 aclrtFreeHost 释放。
 };
 
 #endif
