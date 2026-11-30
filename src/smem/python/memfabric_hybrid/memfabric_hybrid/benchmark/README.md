@@ -133,3 +133,18 @@ v5 用 `requested` 记录命令解析后的选项，用 `parameters` 记录实�
 - BM/Trans 的 `块大小 × batch` 和 `--transfer-size` 上限均为 20 GiB；Trans 每个 rank 的每种内存缓冲区（最大单批字节数 × `--copy-count`）也以 20 GiB 为上限；实际运行需有足够内存，Trans SDMA Host 池按 GiB 分配。
 - K/M/G按1024进制解析（KiB/MiB/GiB），如`8MB`与`8M`相同；带宽GB/s仍按10^9字节计算。
 - Trans 支持 `sdma`、`device_rdma`、`device_urma`、`host_rdma`，使用一对一批量传输。
+
+## 比较带宽基线
+
+在当前工作目录执行下列命令。第一条比较两份已有的 v5 JSON，第二条在本机按基线参数复跑并保存新结果。
+
+```bash
+mfcli benchmark compare --base base.json --current current.json --display both
+mfcli benchmark compare --base base.json --result current.json
+```
+
+默认显示相对基线的带宽变化百分比。用 `--display delta` 查看 GB/s 差值，或用 `both` 同时显示两者。矩阵之后逐项列出达到回退阈值的可比测点，包含块大小、方向、有效 batch、基线和当前带宽及变化百分比。默认阈值为 5%，下降恰好达到阈值也算回退，可通过 `--threshold` 调整。
+
+比较时核对硬件代际、后端、协议、rank 和卡对数量、计时及预热次数，并按块大小匹配有效 batch。缺失或不可比的方向和块大小显示 `/`。软件版本可以不同。A5 标准报告无法确认平台子型和网络子协议。
+
+退出码 0 表示基线测点完整且通过，1 表示基线测点完整且 D2rD、rD2D、D2rH、rH2D 中至少一个方向发生回退，2 表示不可比、输入错误或复跑失败。汇总中的 `regressions` 为上述四个方向达到阈值的测点数，`drops` 为全部方向达到阈值的测点数。新结果独有的测点不计入回退。跨机测试请分别归档后用 `--current` 离线比较；单机复跑使用基线实际生效的协议、方向、块大小及 batch 模式。启动 worker 前核对本机硬件代际、rank 数和各块大小的有效 batch，配置不符时退出 2。可用 `--device`、`--nic` 和 `--local-ip` 指定本机参数。

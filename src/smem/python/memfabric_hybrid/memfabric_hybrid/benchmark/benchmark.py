@@ -20,7 +20,7 @@ from .common.runtime import BenchmarkRunner
 LOGGER = logging.getLogger(__name__)
 
 
-def run(args):
+def run(args, *, baseline=None):
     logging.getLogger().setLevel(logging.DEBUG if args.log else logging.ERROR)
     result_path = getattr(args, "result", None)
     requested = None
@@ -45,6 +45,8 @@ def run(args):
             getattr(args, "transfer_size", None),
         )
         return 1
+    if baseline is not None:
+        baseline.validate_replay(params)
     if params.backend == "trans":
         from .trans.pairwise import run_rank
     else:

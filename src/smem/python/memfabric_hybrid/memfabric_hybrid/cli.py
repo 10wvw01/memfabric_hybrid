@@ -211,8 +211,8 @@ def _register_benchmark_command(components) -> None:
     benchmark.add_argument(
         "target",
         nargs="?",
-        choices=("bm", "trans", "write", "read"),
-        help="API backend (default: bm), or write/read using the default backend",
+        choices=("bm", "trans", "write", "read", "compare"),
+        help="API backend (default: bm), write/read, or compare --base FILE",
     )
     benchmark.add_argument("operation", nargs="?", choices=("write", "read"), help="select write or read directions")
     benchmark.add_argument("--backend", choices=("bm", "trans"), help="compatibility option for the API backend")
@@ -307,6 +307,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _parse_args(argv=None) -> argparse.Namespace:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:2] == ["benchmark", "compare"]:
+        from .benchmark.compare import parse_args
+
+        return parse_args(argv[2:], parse_benchmark=_parse_args)
     parser = _parser()
     args, remaining = parser.parse_known_args(argv)
     if args.component == "logs":
@@ -320,6 +325,8 @@ def _parse_args(argv=None) -> argparse.Namespace:
 
 def _resolve_benchmark_selectors(args, parser):
     target = args.target
+    if target == "compare":
+        parser.error("use mfcli benchmark compare --base FILE")
     operation = args.operation
     if target in ("write", "read"):
         if operation:
