@@ -160,7 +160,7 @@ bash script/ci-pre-commit-pr.sh
 一个 PR 聚焦一个逻辑改动，提交说明清楚表达改动目的；较大的工作可拆成独立、可评审的步骤。
 提交前检查 diff，避免带入与任务无关的修改、敏感信息，以及 `build/`、`output/`、`wheels/` 等生成产物。
 
-按照现有 [GitCode PR 模板](./.gitcode/PULL_REQUEST_TEMPLATE.md)填写说明和开发自检项，至少包含：
+按照现有 [GitCode PR 模板](./.gitcode/PULL_REQUEST_TEMPLATE.md)填写说明和检查清单，至少包含：
 
 - 改了什么、为什么改，以及关联 Issue、里程碑或具体使用场景。
 - 修改方案、影响范围，必要时说明兼容性和性能影响。
