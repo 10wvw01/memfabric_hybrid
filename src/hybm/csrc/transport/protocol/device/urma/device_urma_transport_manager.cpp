@@ -1475,17 +1475,12 @@ Result DeviceUrmaTransportManager::FindLocalRegistrationLocked(uint64_t addr, ui
 {
     auto pos = localRegistrations_.upper_bound(addr);
     if (pos == localRegistrations_.begin()) {
-        BM_LOG_ERROR("device_urma FindLocalRegistrationLocked: no registration found, addr: " << VaToStr(addr)
-                                                                                              << " size: " << size);
         return BM_INVALID_PARAM;
     }
     --pos;
 
     const bool containsRange = ContainsAddressRange(pos->second.mr.addr, pos->second.mr.size, addr, size);
     if (!containsRange) {
-        BM_LOG_ERROR("device_urma FindLocalRegistrationLocked: registration does not contain range, addr: "
-                     << VaToStr(addr) << " size: " << size << " registeredAddr: " << VaToStr(pos->second.mr.addr)
-                     << " registeredSize: " << pos->second.mr.size);
         return BM_INVALID_PARAM;
     }
     if (pos->second.unregistering) {

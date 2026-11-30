@@ -3812,6 +3812,43 @@ TEST(DeviceUrmaTransportManagerTest, RemoteIoZeroSizeAndFindRegistrationEdges)
     EXPECT_EQ(manager.FindRemoteRegistrationLocked(1, UINT64_MAX, 2, nullptr), BM_INVALID_PARAM);
 }
 
+TEST(DeviceUrmaTransportManagerTest, LocalRegistrationLookupHandlesRanges)
+{
+    DeviceUrmaTransportManager manager;
+    EXPECT_FALSE(manager.QueryHasRegistered(MOCK_LOCAL_ADDR, MOCK_SIZE));
+
+    auto &registration = manager.localRegistrations_[MOCK_LOCAL_ADDR];
+    registration.mr.addr = MOCK_LOCAL_ADDR;
+    registration.mr.size = MOCK_SIZE;
+    DeviceUrmaTransportManager::LocalRegistration found{};
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(MOCK_LOCAL_ADDR, MOCK_SIZE, &found), BM_OK);
+    EXPECT_EQ(found.mr.addr, MOCK_LOCAL_ADDR);
+    EXPECT_EQ(found.mr.size, MOCK_SIZE);
+    EXPECT_TRUE(manager.QueryHasRegistered(MOCK_LOCAL_ADDR + MOCK_SIZE - 1, 1));
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(MOCK_LOCAL_ADDR - 1, 1, nullptr), BM_INVALID_PARAM);
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(MOCK_LOCAL_ADDR + MOCK_SIZE, 1, nullptr), BM_INVALID_PARAM);
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(MOCK_LOCAL_ADDR + MOCK_SIZE - 1, 2, nullptr), BM_INVALID_PARAM);
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(UINT64_MAX, 2, nullptr), BM_INVALID_PARAM);
+    EXPECT_FALSE(manager.QueryHasRegistered(MOCK_LOCAL_ADDR + MOCK_SIZE, 1));
+    EXPECT_FALSE(manager.QueryHasRegistered(UINT64_MAX, 2));
+
+    uint64_t correctedAddr = 0;
+    EXPECT_EQ(manager.CorrectLocalRegAddressLocked(MOCK_LOCAL_ADDR + MOCK_SIZE, 1, correctedAddr), BM_INVALID_PARAM);
+    EXPECT_EQ(correctedAddr, MOCK_LOCAL_ADDR + MOCK_SIZE);
+    manager.opened_ = true;
+    TransportMemoryKey key{};
+    EXPECT_EQ(manager.QueryMemoryKey(MOCK_LOCAL_ADDR + MOCK_SIZE, key), BM_INVALID_PARAM);
+
+    registration.unregistering = true;
+    EXPECT_EQ(manager.FindLocalRegistrationLocked(MOCK_LOCAL_ADDR, MOCK_SIZE, nullptr), BM_ERROR);
+    EXPECT_FALSE(manager.QueryHasRegistered(MOCK_LOCAL_ADDR, MOCK_SIZE));
+    EXPECT_EQ(manager.CorrectLocalRegAddressLocked(MOCK_LOCAL_ADDR, MOCK_SIZE, correctedAddr), BM_ERROR);
+    EXPECT_EQ(manager.QueryMemoryKey(MOCK_LOCAL_ADDR, key), BM_ERROR);
+    registration.unregistering = false;
+    manager.cleanupFailed_ = true;
+    EXPECT_FALSE(manager.QueryHasRegistered(MOCK_LOCAL_ADDR, MOCK_SIZE));
+}
+
 TEST(DeviceUrmaTransportManagerTest, FindRemoteRegistrationReturnsStoredRegistration)
 {
     constexpr uint32_t CONST_REMOTE_RANK = 1U;
