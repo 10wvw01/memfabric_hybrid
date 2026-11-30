@@ -232,6 +232,10 @@ protected:
         guard_.reset();
         aclGuard_.reset();
         TeardownEidFile();
+        // RoCE channel 优先级相关的环境变量由各用例自行设置，这里统一清理，避免用例间串扰
+        unsetenv("HCCL_RDMA_TC");
+        unsetenv("HCCL_RDMA_SL");
+        unsetenv("MF_DEVICE_RDMA_QOS");
     }
 
     void SetupEidFile()
@@ -1011,4 +1015,146 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, ConvertGvaToDva_KnownAddr)
     // Unknown address → returns input address unchanged
     uint64_t result = mgr->ConvertGvaToDva(0xABCD0000UL);
     ASSERT_EQ(result, 0xABCD0000UL);
+}
+
+// ── RoCE channel 的 QoS / TC / SL 环境变量 ──
+
+namespace {
+HcommChannelDesc gLastChannelDesc{};
+bool gLastChannelDescValid = false;
+
+int32_t CaptureChannelDescCreate(EndpointHandle, CommEngine, HcommChannelDesc *desc, uint32_t, ChannelHandle *ch)
+{
+    if (desc != nullptr) {
+        gLastChannelDesc = *desc;
+        gLastChannelDescValid = true;
+    }
+    *ch = MOCK_CHANNEL;
+    return 0;
+}
+
+// 三个变量分别传 nullptr 表示 unsetenv
+void SetChannelQosEnv(const char *tc, const char *sl, const char *qos)
+{
+    if (tc != nullptr) {
+        setenv("HCCL_RDMA_TC", tc, 1);
+    } else {
+        unsetenv("HCCL_RDMA_TC");
+    }
+    if (sl != nullptr) {
+        setenv("HCCL_RDMA_SL", sl, 1);
+    } else {
+        unsetenv("HCCL_RDMA_SL");
+    }
+    if (qos != nullptr) {
+        setenv("MF_DEVICE_RDMA_QOS", qos, 1);
+    } else {
+        unsetenv("MF_DEVICE_RDMA_QOS");
+    }
+}
+
+int32_t StubEndpointCreateForQos(const EndpointDesc *, EndpointHandle *handle)
+{
+    *handle = MOCK_ENDPOINT;
+    return 0;
+}
+
+RdmaHcommPeerPrivateInfo MakePeerPrivateInfoForQos()
+{
+    RdmaHcommPeerPrivateInfo info{};
+    info.devPhyId = 0U;
+    info.sdid = 0U;
+    info.listenPort = MOCK_PORT;
+    return info;
+}
+} // namespace
+
+// A2(910B)：HCOMM 不做 qos 映射，tc/sl 由环境变量决定，qos 显式 unset
+TEST_F(DeviceRdmaHcommTransportManagerTest, ChannelQos_A2DevicePathUsesTcSlEnv)
+{
+    SetChannelQosEnv("160", "2", "4");
+    gLastChannelDescValid = false;
+    DlHcommApi::gHcommEndpointCreate = StubEndpointCreateForQos;
+    DlHcommApi::gHcommChannelCreate = CaptureChannelDescCreate;
+
+    auto mgr = CreateHcommMgr();
+    ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
+    ASSERT_FALSE(mgr->hostRocePath_);
+    EXPECT_EQ(mgr->channelTc_, 160U);
+    EXPECT_EQ(mgr->channelSl_, 2U);
+    EXPECT_EQ(mgr->channelQos_, 4U);
+
+    auto peer = MakePeerPrivateInfoForQos();
+    ASSERT_EQ(mgr->CreatePeerResources(1U, peer), BM_OK);
+    ASSERT_TRUE(gLastChannelDescValid);
+    EXPECT_EQ(gLastChannelDesc.qos, 0xFFFFFFFFU);
+    EXPECT_EQ(gLastChannelDesc.roceAttr.tc, 160U);
+    EXPECT_EQ(gLastChannelDesc.roceAttr.sl, 2U);
+}
+
+// A5(950)：qos 已配置时优先，desc 里透传 qos（tc/sl 同时写入，但会被 HCOMM 覆盖）
+TEST_F(DeviceRdmaHcommTransportManagerTest, ChannelQos_A5HostPathQosTakesPrecedence)
+{
+    SetChannelQosEnv("160", "2", "4");
+    gLastChannelDescValid = false;
+    MOCKER_CPP(&ock::mf::AscendApiImpl::GetSocName, ock::mf::AscendSocType(*)(ock::mf::AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ock::mf::AscendSocType::ASCEND_950));
+    DlHcommApi::gHcommEndpointCreate = StubEndpointCreateForQos;
+    DlHcommApi::gHcommChannelCreate = CaptureChannelDescCreate;
+
+    auto mgr = CreateHcommMgr();
+    ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
+    ASSERT_TRUE(mgr->hostRocePath_);
+
+    auto peer = MakePeerPrivateInfoForQos();
+    ASSERT_EQ(mgr->CreatePeerResources(1U, peer), BM_OK);
+    ASSERT_TRUE(gLastChannelDescValid);
+    EXPECT_EQ(gLastChannelDesc.qos, 4U);
+    // qos 生效时不再读 tc/sl 环境变量，desc 里填默认值占位（最终由 HCOMM 按 qos 覆盖）
+    EXPECT_EQ(gLastChannelDesc.roceAttr.tc, 132U);
+    EXPECT_EQ(gLastChannelDesc.roceAttr.sl, 4U);
+
+    GlobalMockObject::verify();
+    GlobalMockObject::reset();
+}
+
+// A5(950)：未配置 qos 时回退 tc/sl
+TEST_F(DeviceRdmaHcommTransportManagerTest, ChannelQos_A5HostPathWithoutQosUsesTcSl)
+{
+    SetChannelQosEnv("160", "2", nullptr);
+    gLastChannelDescValid = false;
+    MOCKER_CPP(&ock::mf::AscendApiImpl::GetSocName, ock::mf::AscendSocType(*)(ock::mf::AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ock::mf::AscendSocType::ASCEND_950));
+    DlHcommApi::gHcommEndpointCreate = StubEndpointCreateForQos;
+    DlHcommApi::gHcommChannelCreate = CaptureChannelDescCreate;
+
+    auto mgr = CreateHcommMgr();
+    ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
+    ASSERT_TRUE(mgr->hostRocePath_);
+    EXPECT_EQ(mgr->channelQos_, 0xFFFFFFFFU);
+
+    auto peer = MakePeerPrivateInfoForQos();
+    ASSERT_EQ(mgr->CreatePeerResources(1U, peer), BM_OK);
+    ASSERT_TRUE(gLastChannelDescValid);
+    EXPECT_EQ(gLastChannelDesc.qos, 0xFFFFFFFFU);
+    EXPECT_EQ(gLastChannelDesc.roceAttr.tc, 160U);
+    EXPECT_EQ(gLastChannelDesc.roceAttr.sl, 2U);
+
+    GlobalMockObject::verify();
+    GlobalMockObject::reset();
+}
+
+// 非法值（qos>7、tc 非 4 的倍数、sl>7）一律告警并回退默认值
+TEST_F(DeviceRdmaHcommTransportManagerTest, ChannelQos_InvalidValuesFallBackToDefaults)
+{
+    SetChannelQosEnv("999", "9", "9");
+    DlHcommApi::gHcommEndpointCreate = StubEndpointCreateForQos;
+
+    auto mgr = CreateHcommMgr();
+    ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
+    EXPECT_EQ(mgr->channelTc_, 132U);
+    EXPECT_EQ(mgr->channelSl_, 4U);
+    EXPECT_EQ(mgr->channelQos_, 0xFFFFFFFFU);
 }

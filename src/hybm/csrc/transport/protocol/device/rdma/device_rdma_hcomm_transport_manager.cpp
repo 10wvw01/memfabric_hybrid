@@ -34,6 +34,7 @@
 #include "mf_env_util.h"
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
+#include "mf_env_util.h"
 #include "urma_topo_helper.h"
 #include "hybm_batch_transfer.h"
 
@@ -75,6 +76,47 @@ void UpgradeChannelDescToV4(HcommChannelDesc &chDesc)
 bool IsValidMem(const TransportMemoryRegion &mr)
 {
     return mr.addr != 0 && mr.size != 0;
+}
+
+// 读取 RoCE channel 的 qos（0-7）。未设置或非法返回 UNSET，表示改用 tc/sl。
+uint32_t ResolveChannelQos()
+{
+    const char *rawValue = std::getenv(DEVICE_RDMA_QOS_ENV);
+    if (rawValue == nullptr || rawValue[0] == '\0') {
+        return DEVICE_RDMA_HCOMM_QOS_UNSET;
+    }
+    uint32_t qos = 0;
+    if (!MfEnvUtil::GetOptionalUint(std::string(rawValue), qos) || qos > DEVICE_RDMA_HCOMM_QOS_MAX) {
+        BM_LOG_WARN("environment variable " << DEVICE_RDMA_QOS_ENV << " has invalid value '" << rawValue
+                                            << "', valid range [0, " << DEVICE_RDMA_HCOMM_QOS_MAX
+                                            << "], fallback to tc/sl");
+        return DEVICE_RDMA_HCOMM_QOS_UNSET;
+    }
+    return qos;
+}
+
+// 读取 RoCE channel 的 tc/sl。未设置用默认值；非法值告警并回退默认。
+void ResolveChannelTcSl(uint32_t &tc, uint32_t &sl)
+{
+    const char *rawTc = std::getenv(DEVICE_RDMA_TC_ENV);
+    const char *rawSl = std::getenv(DEVICE_RDMA_SL_ENV);
+    tc = (rawTc == nullptr || rawTc[0] == '\0')
+             ? DEVICE_RDMA_HCOMM_DEFAULT_TC
+             : MfEnvUtil::GetOptionalUintOrDefault(std::string(rawTc), DEVICE_RDMA_HCOMM_DEFAULT_TC);
+    sl = (rawSl == nullptr || rawSl[0] == '\0')
+             ? DEVICE_RDMA_HCOMM_DEFAULT_SL
+             : MfEnvUtil::GetOptionalUintOrDefault(std::string(rawSl), DEVICE_RDMA_HCOMM_DEFAULT_SL);
+    // tc 是 RoCE Traffic Class，必须是 4 的倍数（DSCP << 2）
+    if (tc > HCCL_RDMA_TC_MAX || tc % HCCL_RDMA_TC_BASE != 0U) {
+        BM_LOG_WARN("environment variable " << DEVICE_RDMA_TC_ENV << " is invalid: " << tc << ", fallback to default "
+                                            << DEVICE_RDMA_HCOMM_DEFAULT_TC);
+        tc = DEVICE_RDMA_HCOMM_DEFAULT_TC;
+    }
+    if (sl > HCCL_RDMA_SL_MAX) {
+        BM_LOG_WARN("environment variable " << DEVICE_RDMA_SL_ENV << " is invalid: " << sl << ", fallback to default "
+                                            << DEVICE_RDMA_HCOMM_DEFAULT_SL);
+        sl = DEVICE_RDMA_HCOMM_DEFAULT_SL;
+    }
 }
 
 // Read NPU IP from EID file (devPhyId:IP format, one per line).
@@ -403,6 +445,25 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
     // RoCE：HOST 端点 + COMM_ENGINE_CPU + 主机侧 Nbi 提交（不下发 AICPU 算子）；其它 SoC 保持
     // 原有 DEVICE 形态实现，行为不变。
     hostRocePath_ = (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950);
+
+    // RoCE channel 优先级参数只解析一次：qos 有效时不再读 tc/sl 环境变量（避免两套配置同时下发）；
+    // A2 上 HCOMM 不做 qos 映射，qos 无意义，仍按 tc/sl 处理。
+    channelQos_ = ResolveChannelQos();
+    if (hostRocePath_ && channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
+        // desc 里仍填默认 tc/sl 占位（HCOMM 会按 qos 覆盖），不读 HCCL_RDMA_TC/SL
+        channelTc_ = DEVICE_RDMA_HCOMM_DEFAULT_TC;
+        channelSl_ = DEVICE_RDMA_HCOMM_DEFAULT_SL;
+        BM_LOG_INFO("RoCE channel qos: " << channelQos_
+                                         << " (overrides tc/sl on 950/960), hostRoce: " << hostRocePath_);
+    } else {
+        if (channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
+            BM_LOG_WARN("environment variable " << DEVICE_RDMA_QOS_ENV
+                                                << " is not supported on current device, ignored; use "
+                                                << DEVICE_RDMA_TC_ENV << "/" << DEVICE_RDMA_SL_ENV << " instead");
+        }
+        ResolveChannelTcSl(channelTc_, channelSl_);
+        BM_LOG_INFO("RoCE channel tc: " << channelTc_ << ", sl: " << channelSl_ << ", hostRoce: " << hostRocePath_);
+    }
 
     // Get local device info
     auto ret = InitLocalDeviceInfo(phyDeviceId_, sdid_, serverId_, superPodId_);
@@ -880,8 +941,8 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
     }
     chDesc.channelName = channelNameStore_.c_str();
 
-    chDesc.roceAttr.tc = DEVICE_RDMA_HCOMM_DEFAULT_TC;
-    chDesc.roceAttr.sl = DEVICE_RDMA_HCOMM_DEFAULT_SL;
+    chDesc.roceAttr.tc = static_cast<uint8_t>(channelTc_);
+    chDesc.roceAttr.sl = static_cast<uint8_t>(channelSl_);
     chDesc.roceAttr.queueNum = 1;
 
     if (hostRocePath_) {
@@ -890,8 +951,8 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
         // 显式设置重传参数，不设会留下 0xFF 的脏值
         chDesc.roceAttr.retryCnt = DEVICE_RDMA_HCOMM_DEFAULT_RETRY_CNT;
         chDesc.roceAttr.retryInterval = DEVICE_RDMA_HCOMM_DEFAULT_RETRY_INTERVAL_MS;
-        // qos 保持 unset（kQosUnset 语义）
-        chDesc.qos = 0xFFFFFFFFU;
+        // A5/950：qos 已配置时由 HCOMM 换算成 sl/tc 并覆盖上面的 roceAttr；未配置则沿用 tc/sl
+        chDesc.qos = channelQos_;
         // port 语义是「监听端口或目标端口」：SERVER 用本端监听端口，CLIENT 用对端监听端口
         chDesc.port =
             static_cast<uint16_t>(chDesc.role == HCOMM_SOCKET_ROLE_SERVER ? localListenPort_ : peerData.listenPort);
@@ -899,6 +960,8 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
                                                  << " localPort=" << localListenPort_ << " peerListenPort="
                                                  << peerData.listenPort << " for peer rank=" << peerRank);
     } else {
+        // A2/910B：HCOMM 不做 qos→sl/tc 映射，qos 无意义；显式置 unset，优先级完全由 tc/sl 决定
+        chDesc.qos = DEVICE_RDMA_HCOMM_QOS_UNSET;
         // Set port from peer's listen port (critical for QP to enter RTS state)
         chDesc.port = static_cast<uint16_t>(peerData.listenPort);
         BM_LOG_INFO("CreatePeerResources: using peer listenPort=" << peerData.listenPort

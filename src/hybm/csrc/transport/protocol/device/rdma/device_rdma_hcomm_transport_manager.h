@@ -25,6 +25,14 @@ namespace device {
 
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_TC = 132;
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_SL = 4;
+// RoCE channel 的 qos 档位（0-7）：仅 950/960 上由 HCOMM 映射成 sl/tc 并覆盖 roceAttr；
+// A2(910B) 不做该映射，qos 会被忽略。0xFFFFFFFF 表示未配置，此时使用 roceAttr.tc/sl。
+constexpr uint32_t DEVICE_RDMA_HCOMM_QOS_UNSET = 0xFFFFFFFFU;
+constexpr uint32_t DEVICE_RDMA_HCOMM_QOS_MAX = 7U;
+// tc/sl 复用 native RDMA 的环境变量名，避免同一张卡上两条路径配置不一致
+constexpr const char *DEVICE_RDMA_TC_ENV = "HCCL_RDMA_TC";
+constexpr const char *DEVICE_RDMA_SL_ENV = "HCCL_RDMA_SL";
+constexpr const char *DEVICE_RDMA_QOS_ENV = "MF_DEVICE_RDMA_QOS";
 // 显式设置重传参数；不设会留下 0xFF 的脏值
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_RETRY_CNT = 7;
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_RETRY_INTERVAL_MS = 20;
@@ -252,6 +260,12 @@ private:
     // A5(950) 走主机侧 RoCE（ROCE + HOST 端点 + 主机侧 Nbi 提交，不下发 AICPU 算子），
     // 其它 SoC 保持原有 DEVICE 形态实现（各分支点在 cpp 里以 hostRocePath_ 区分）。
     bool hostRocePath_{false};
+    // RoCE channel 的优先级参数：OpenDevice 时解析一次。
+    // A5(950/960)：qos 已配置时优先（HCOMM 映射成 sl/tc）；否则用 tc/sl。
+    // A2(910B)：HCOMM 忽略 qos，只用 tc/sl。
+    uint32_t channelQos_{DEVICE_RDMA_HCOMM_QOS_UNSET};
+    uint32_t channelTc_{DEVICE_RDMA_HCOMM_DEFAULT_TC};
+    uint32_t channelSl_{DEVICE_RDMA_HCOMM_DEFAULT_SL};
     // trans 场景（双 entity，本地 rank 为 0/1023）两端无法拼出一致的 channel 名，
     // 需要结合 entity 类型（0=recv，1=send）拼 tag。
     hybm_scene scene_{HYBM_SCENE_DEFAULT};
