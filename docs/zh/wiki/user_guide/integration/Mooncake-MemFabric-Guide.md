@@ -21,12 +21,33 @@ Mooncake TENT 的 MemFabric Transport 已通过 [Mooncake PR #4682](https://gith
 
 | 阶段 | 主要命令 | 结果 |
 |---|---|---|
+| 直接安装 | `pip install memfabric_hybrid mooncake-transfer-engine-memfabric` | 从软件源安装预编译包，跳过编译和打包 |
 | 编译 | `cmake --build build -j$(nproc)` | 在 `build/` 中生成库、二进制和 Python 扩展 |
 | 打包 | `MEMFABRIC_BUILD=1 bash scripts/build_wheel.sh` | 在 `mooncake-wheel/dist/` 中生成 MemFabric 版 wheel |
-| 安装 | `pip install mooncake-wheel/dist/mooncake_transfer_engine_memfabric-*.whl` | 安装到当前 Python 环境的 `site-packages/` |
+| 安装 | `pip install mooncake-wheel/dist/mooncake_transfer_engine_memfabric-*.whl`、`pip install memfabric_hybrid` | 安装到当前 Python 环境的 `site-packages/`；源码编译路径同样需要安装 MemFabric 运行时 |
 | 卸载 | `pip uninstall mooncake-transfer-engine-memfabric` | 根据 wheel 的 `RECORD` 清理安装文件 |
 
-### 1.2 获取代码与依赖
+### 1.2 直接安装（pip）
+
+不需要自行编译时，可直接从软件源安装预编译的 MemFabric 运行时和 MemFabric 版 Mooncake。
+
+```bash
+pip install memfabric_hybrid
+pip install mooncake-transfer-engine-memfabric
+source /usr/local/Ascend/cann/set_env.sh
+```
+
+`set_env.sh` 的路径以实际 CANN 安装位置为准，部分环境为 `/usr/local/Ascend/ascend-toolkit/set_env.sh`。
+
+两个包会安装到当前 Python 解释器对应的 `site-packages`，可以直接执行第二章的检查项，并按第三章配置环境变量，无需执行后续编译和打包步骤。
+
+需要卸载时执行以下命令。
+
+```bash
+pip uninstall memfabric_hybrid mooncake-transfer-engine-memfabric
+```
+
+### 1.3 获取代码与依赖
 
 ```bash
 git clone https://github.com/kvcache-ai/Mooncake.git
@@ -51,7 +72,7 @@ apt-get install -y libcli11-dev
 apt-get install -y file patchelf
 ```
 
-### 1.3 编译与主要产物
+### 1.4 编译与主要产物
 
 在源码根目录执行以下命令。
 
@@ -79,9 +100,9 @@ cmake --build build -j$(nproc)
 | `mooncake-common/src/libmooncake_common.so`、`mooncake-common/libasio.so` | 公共库 |
 | `mooncake-store/src/libmooncake_store.so`、`mooncake_master`、`mooncake_client` | Store 库和二进制 |
 
-### 1.4 wheel 打包与安装
+### 1.5 wheel 打包与安装
 
-#### 1.4.1 构建 MemFabric 版 wheel
+#### 1.5.1 构建 MemFabric 版 wheel
 
 在 Mooncake 源码根目录执行以下命令。
 
@@ -96,7 +117,7 @@ wheel 输出到 `mooncake-wheel/dist/`。wheel 文件名会使用下划线形式
 ls -lh mooncake-wheel/dist/mooncake_transfer_engine_memfabric-*.whl
 ```
 
-#### 1.4.2 安装与卸载
+#### 1.5.2 安装与卸载
 
 使用 pip 安装刚生成的 wheel。
 
@@ -106,15 +127,20 @@ pip install mooncake-wheel/dist/mooncake_transfer_engine_memfabric-*.whl --force
 
 wheel 的包名为 `mooncake-transfer-engine-memfabric`，导入包名为 `mooncake`。pip 会将包安装到当前解释器对应的 `site-packages`，并生成包含 `RECORD` 的 `dist-info` 元数据。
 
-运行 wheel 中的 NPU 组件仍需要匹配的 Ascend 驱动、CANN 和 MemFabric 运行时。厂商库不由该 wheel 提供。
+MemFabric 运行时也不会随该 wheel 安装，需要单独安装。
+
+```bash
+pip install memfabric_hybrid
+```
 
 需要卸载时执行以下命令。
 
 ```bash
 pip uninstall mooncake-transfer-engine-memfabric
+pip uninstall memfabric_hybrid
 ```
 
-### 1.5 卸载自检
+### 1.6 卸载自检
 
 ```bash
 pip show mooncake-transfer-engine-memfabric 2>/dev/null
@@ -123,7 +149,7 @@ python3 -c "import mooncake; print(mooncake.__file__)"
 
 `pip show` 无输出时，说明 pip 已不再记录该 wheel。如果仍能导入 `mooncake`，应继续检查输出路径，确认它是否来自 CANN 目录或其他 Python 环境中的副本。
 
-### 1.6 常见问题
+### 1.7 常见问题
 
 **Q1 安装 CLI11 后仍提示找不到开发文件**
 
