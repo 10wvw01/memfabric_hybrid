@@ -15,9 +15,6 @@
 #include <cstring>
 #include <exception>
 #include <limits>
-#include <sstream>
-#include <cstdlib>
-#include <string_view>
 
 #include "compose_transport_manager.h"
 #include "vendor/vendor_api.h"
@@ -458,104 +455,17 @@ uint16_t MemEntityDefault::LocalPhyDevId() const noexcept
 }
 
 namespace {
-// Upper bound for the expansion of MEMFABRIC_PROVIDER_DEVICES, so a typo like "0-4294967295" stays bounded.
-constexpr uint32_t kMaxProviderDeviceIds = 1024U;
-
-// std::strtoul accepts " 3", "+3", "3abc" and returns 0 for garbage, which would silently pick the wrong NPU.
-bool ParseProviderDeviceId(std::string_view text, uint32_t &id)
-{
-    if (text.empty() || text.size() > 10U) {
-        return false;
-    }
-    uint32_t value = 0;
-    for (char ch : text) {
-        if (ch < '0' || ch > '9') {
-            return false;
-        }
-        const auto digit = static_cast<uint32_t>(ch - '0');
-        if (value > (UINT32_MAX - digit) / 10U) {
-            return false;
-        }
-        value = value * 10U + digit;
-    }
-    id = value;
-    return true;
-}
-
-bool ParseProviderDeviceToken(std::string_view token, std::vector<uint32_t> &ids)
-{
-    // Keeps the caller's list bounded no matter how many comma-separated ids the environment holds.
-    if (ids.size() >= kMaxProviderDeviceIds) {
-        return false;
-    }
-    const auto dash = token.find('-');
-    uint32_t begin = 0;
-    uint32_t end = 0;
-    if (dash == std::string_view::npos) {
-        if (!ParseProviderDeviceId(token, begin)) {
-            return false;
-        }
-        ids.push_back(begin);
-        return true;
-    }
-    if (!ParseProviderDeviceId(token.substr(0, dash), begin) || !ParseProviderDeviceId(token.substr(dash + 1), end) ||
-        begin > end) {
-        return false;
-    }
-    if (end - begin >= kMaxProviderDeviceIds || end - begin + 1U > kMaxProviderDeviceIds - ids.size()) {
-        return false;
-    }
-    // 用不会回绕的计数器迭代：begin == end == UINT32_MAX 时 ++id 会回绕成 0，id <= end 恒成立。
-    for (uint64_t id = begin; id <= static_cast<uint64_t>(end); ++id) {
-        ids.push_back(static_cast<uint32_t>(id));
-    }
-    return true;
-}
-
+// Provider 绑定进程当前可见的全部 NPU；多个 Provider 共机时通过 ASCEND_RT_VISIBLE_DEVICES 划分可见设备。
 std::vector<uint32_t> ProviderDeviceIds()
 {
-    std::vector<uint32_t> ids;
-    const char *env = std::getenv("MEMFABRIC_PROVIDER_DEVICES");
-    if (env != nullptr && *env != '\0') {
-        const std::string spec(env);
-        std::stringstream ss(spec);
-        std::string token;
-        while (std::getline(ss, token, ',')) {
-            std::vector<uint32_t> parsed;
-            if (!ParseProviderDeviceToken(token, parsed)) {
-                // Fail closed: falling back to every NPU would take over cards owned by another provider instance.
-                BM_LOG_ERROR("invalid MEMFABRIC_PROVIDER_DEVICES token '["
-                             << token << "]', expect \"0,1\" or \"0-7\" with ids <= " << kMaxProviderDeviceIds
-                             << ", device list ignored.");
-                return {};
-            }
-            // 单个 token 的解析结果各自受 kMaxProviderDeviceIds 限制，合并后的总数必须单独把关，
-            // 否则 "0,1,...,n" 这类多 token 配置可以突破文档承诺的上限。
-            if (ids.size() + parsed.size() > kMaxProviderDeviceIds) {
-                BM_LOG_ERROR("MEMFABRIC_PROVIDER_DEVICES lists more than " << kMaxProviderDeviceIds
-                                                                           << " device ids, device list ignored.");
-                return {};
-            }
-            for (auto id : parsed) {
-                if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
-                    ids.push_back(id);
-                }
-            }
-        }
-        if (!ids.empty()) {
-            return ids;
-        }
-        BM_LOG_ERROR("MEMFABRIC_PROVIDER_DEVICES is set but lists no device id, refusing to bind every NPU.");
+    uint32_t count = 0;
+    if (VendorApi::Api()->GetDeviceCount(&count) != BM_OK || count == 0) {
+        BM_LOG_ERROR("provider found no visible NPU, check ASCEND_RT_VISIBLE_DEVICES and the driver.");
         return {};
     }
-    uint32_t count = 0;
-    if (VendorApi::Api()->GetDeviceCount(&count) == BM_OK && count > 0) {
-        ids.resize(count);
-        for (uint32_t i = 0; i < count; ++i) {
-            ids[i] = i;
-        }
-    } else {
-        ids.push_back(0);
+    std::vector<uint32_t> ids(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        ids[i] = i;
     }
     return ids;
 }
@@ -1828,7 +1738,7 @@ Result MemEntityDefault::InitTransManager()
             }
             const auto providerDevices = ProviderDeviceIds();
             if (providerDevices.empty()) {
-                BM_LOG_ERROR("provider has no device to bind, check MEMFABRIC_PROVIDER_DEVICES and the visible NPUs.");
+                BM_LOG_ERROR("provider has no device to bind, check ASCEND_RT_VISIBLE_DEVICES and the visible NPUs.");
                 return BM_ERROR;
             }
             if (!providerServer_->Init({providerDevices, proxyOptions})) {
