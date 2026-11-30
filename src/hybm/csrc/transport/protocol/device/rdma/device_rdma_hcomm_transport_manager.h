@@ -102,6 +102,8 @@ struct RdmaHcommPrivateDataHost {
     uint32_t devPhyId{0};
     uint32_t sdid{0};
     uint32_t listenPort{0};
+    uint32_t entityKind{0};
+    uint64_t instanceId{0};
 };
 static_assert(std::is_trivially_copyable<RdmaHcommPrivateDataHost>::value,
               "RdmaHcommPrivateDataHost must be trivially copyable for byte serialization");

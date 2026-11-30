@@ -744,6 +744,8 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
             peerData.devPhyId = hostData.devPhyId;
             peerData.sdid = hostData.sdid;
             peerData.listenPort = hostData.listenPort;
+            peerData.entityKind = hostData.entityKind;
+            peerData.instanceId = hostData.instanceId;
         } else {
             RdmaHcommPrivateData devData{};
             if (!ReadStructFromKey(privKey, devData) || devData.magic != RDMA_HCOMM_PRIVATE_DATA_MAGIC ||
@@ -862,7 +864,7 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
 
     // channelName 是 HCOMM 的 socket 配对 tag：两端必须一致，且同一对端的多条 channel 不能重名。
     // trans 的本地 rank 是 0/1023 不对称，改用两端交换的实例号排序 + 较小一侧的 entity 类型拼名。
-    if (!hostRocePath_ && scene_ == HYBM_SCENE_TRANS) {
+    if (scene_ == HYBM_SCENE_TRANS) {
         const bool localIsLower = instanceId_ <= peerData.instanceId;
         const uint64_t lowerId = localIsLower ? instanceId_ : peerData.instanceId;
         const uint64_t higherId = localIsLower ? peerData.instanceId : instanceId_;
@@ -1156,6 +1158,10 @@ const TransportPrivateData DeviceRdmaHcommTransportManager::GetPrivateData() con
         priv.devPhyId = phyDeviceId_;
         priv.sdid = sdid_;
         priv.listenPort = localListenPort_;
+        if (scene_ == HYBM_SCENE_TRANS) {
+            priv.entityKind = entityKind_;
+            priv.instanceId = instanceId_;
+        }
         WriteStructToKey(priv, data.key);
         return data;
     }
