@@ -26,6 +26,7 @@
 #include <bitset>
 #include <cerrno>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -74,7 +75,11 @@ Result ReleaseProviderMapping(void *base, uint64_t mapLen, bool enable56BitsGva)
 std::string HybmConnBasedSegment::GetProviderShmFilePath(bool useHugetlbfs) const noexcept
 {
     const char *baseDir = useHugetlbfs ? HOST_PROVIDER_HUGEPAGE_DIR : HOST_PROVIDER_FALLBACK_DIR;
-    return std::string(baseDir) + HOST_PROVIDER_SHM_NAME;
+    // 后缀为节点身份哈希的 16 位小写十六进制：身份相同则池路径相同。
+    char suffix[17] = {0};
+    (void)std::snprintf(suffix, sizeof(suffix), "%016llx",
+                        static_cast<unsigned long long>(IdentityHash(selfIdentity_)));
+    return std::string(baseDir) + HOST_PROVIDER_SHM_NAME + "_" + suffix;
 }
 
 Result HybmConnBasedSegment::OpenProviderShm(const std::string &shmPath, ProviderShmFile &file) noexcept
@@ -154,6 +159,7 @@ Result HybmConnBasedSegment::OpenLocalProviderShm(ProviderShmFile &file, uint32_
             auto ret = OpenProviderShm(shmPath, file);
             if (ret == BM_OK) {
                 useHugetlbfs_ = (shmPath == GetProviderShmFilePath(true));
+                BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=open");
                 if (attempt > 0) {
                     BM_LOG_INFO("provider shm " << shmPath << " ready after " << (attempt + 1) << " attempt(s).");
                 }
@@ -232,7 +238,7 @@ Result HybmConnBasedSegment::PreOpenLocalProviderShm(const std::vector<HostExpor
                                                      ProviderShmFile &file) noexcept
 {
     for (const auto &info : infos) {
-        if (info.memSegType != HYBM_DRAM_PROVIDER || info.machineId != machineId_) {
+        if (info.memSegType != HYBM_DRAM_PROVIDER || !IsSameNode(info.identity)) {
             continue;
         }
         auto ret = OpenLocalProviderShm(file, info.rankId);
@@ -263,7 +269,7 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
     if (it != importedProviders_.end()) {
         const auto &first = it->second;
         const bool sameDesc = first.gva == info.gva && first.size == info.size && first.sliceIndex == info.sliceIndex &&
-                              first.machineId == info.machineId;
+                              first.identity == info.identity;
         if (!sameDesc) {
             BM_LOG_ERROR("provider description conflict, providerRank:"
                          << info.rankId << ", keep first gva:" << reinterpret_cast<void *>(first.gva)
@@ -271,7 +277,7 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
                          << " size:" << info.size);
             return BM_INVALID_PARAM;
         }
-        if (info.machineId == machineId_) {
+        if (IsSameNode(info.identity)) {
             bool needRemap = !LocalProviderMapped();
             if (!needRemap) {
                 auto ret = VerifyMappedProviderShm(info, file);
@@ -299,7 +305,7 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
         }
     } else {
         importedProviders_.emplace(info.rankId, info);
-        if (info.machineId == machineId_) {
+        if (IsSameNode(info.identity)) {
             auto ret = MapLocalProviderShmInternal(info, file);
             if (ret != BM_OK) {
                 // 典型场景：proxy 早于 provider 启动，等待文件超时。摘掉登记后重试可重新走映射。
@@ -557,6 +563,7 @@ Result HybmConnBasedSegment::MapProviderShm() noexcept
 {
     useHugetlbfs_ = TryHugetlbfsAvailable();
     auto shmPath = GetProviderShmFilePath(useHugetlbfs_);
+    BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=create");
     auto ret = AcquireProviderShm(shmPath);
     if (ret != BM_OK) {
         BM_LOG_ERROR("Failed to open provider shm " << shmPath << " error:" << errno);

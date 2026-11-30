@@ -14,52 +14,39 @@
 #define MEM_FABRIC_HYBRID_HYBM_NETWORKS_COMMON_H
 
 #include <cstdint>
-#include <iomanip>
 #include <ostream>
+#include <string>
 #include <vector>
 
 namespace ock {
 namespace mf {
 
-// Machine identity used to distinguish local provider pools.
-struct MachineId {
-    uint64_t major;
-    uint64_t minor;
+// Node identity used to distinguish provider pools: reachable local IP for the cluster plus the meta IP.
+// Addresses are stored in network byte order; IPv4 uses the first word, IPv6 fills all four.
+struct NodeIdentity {
+    uint32_t localIp[4]{};
+    uint32_t metaIp[4]{};
 
-    constexpr MachineId() : major(0), minor(0) {}
+    bool operator==(const NodeIdentity &other) const noexcept;
+    bool operator!=(const NodeIdentity &other) const noexcept;
 
-    constexpr explicit MachineId(uint64_t mj, uint64_t mn) : major(mj), minor(mn) {}
-
-    bool operator==(const MachineId &other) const noexcept
-    {
-        return major == other.major && minor == other.minor;
-    }
-
-    bool operator!=(const MachineId &other) const noexcept
-    {
-        return !(*this == other);
-    }
-
-    // Print the ID as zero-padded hexadecimal major-minor.
-    friend std::ostream &operator<<(std::ostream &output, const MachineId &machineId)
-    {
-        const auto flags = output.flags();
-        const auto fill = output.fill();
-        output << std::hex << std::setfill('0') << std::setw(16) << machineId.major << "-" << std::setw(16)
-               << machineId.minor << std::dec;
-        output.flags(flags);
-        output.fill(fill);
-        return output;
-    }
+    friend std::ostream &operator<<(std::ostream &output, const NodeIdentity &identity);
 };
+
+static_assert(sizeof(NodeIdentity) == 32U, "NodeIdentity must be 32 bytes for stable hashing");
+
+// Print the dotted IPv4 form (or the IPv6 form when the upper words are used).
+std::string IpToString(const uint32_t ip[4]);
+
+// Both addresses must be non-zero.
+bool IsIdentityValid(const NodeIdentity &identity) noexcept;
+
+// FNV-1a 64 over the 32 identity bytes.
+uint64_t IdentityHash(const NodeIdentity &identity) noexcept;
 
 // Return usable IPv4 addresses in host byte order, sorted ascending.
 // Place the default-route interface first when available.
 std::vector<uint32_t> NetworkGetIpAddresses() noexcept;
-
-// Cache machine-id, falling back to boot-id.
-// Return true only for a successfully parsed, non-zero identity.
-bool ReadMachineId(MachineId &machineId) noexcept;
 } // namespace mf
 } // namespace ock
 

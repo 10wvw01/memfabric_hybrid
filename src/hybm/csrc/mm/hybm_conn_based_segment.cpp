@@ -65,11 +65,9 @@ Result HybmConnBasedSegment::ValidateOptions() noexcept
             BM_LOG_ERROR("HOST_SHM can only pair with one device transport, dataOpType=" << options_.dataOpType);
             return BM_INVALID_PARAM;
         }
-        // A zero identity would make unrelated hosts look local and select the wrong shared pool.
-        // Reject startup when neither machine-id nor boot-id was readable.
-        if (machineId_.major == 0UL && machineId_.minor == 0UL) {
-            BM_LOG_ERROR("machine id is all zero, failed to read /etc/machine-id, "
-                         "check the file is mounted and readable in the container.");
+        if (!IsIdentityValid(options_.identity)) {
+            BM_LOG_ERROR("invalid node identity, localIp=" << IpToString(options_.identity.localIp)
+                                                           << " metaIp=" << IpToString(options_.identity.metaIp));
             return BM_NOT_INITIALIZED;
         }
         if (options_.size > options_.maxSize) {
@@ -276,7 +274,7 @@ Result HybmConnBasedSegment::Export(const MemSlicePtr &slice, std::string &exInf
     info.deviceId = static_cast<uint16_t>(options_.devId);
     const int32_t localPhy = devicePhyId_ >= 0 ? devicePhyId_ : static_cast<int32_t>(options_.devId);
     info.phyDevId = clusterRole_ == HYBM_CLUSTER_ROLE_PROVIDER ? 0U : static_cast<uint16_t>(localPhy);
-    info.machineId = machineId_;
+    info.identity = selfIdentity_;
     auto ret = LiteralExInfoTranslater<HostExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
         BM_LOG_ERROR("export info failed: " << ret);
@@ -363,6 +361,8 @@ Result HybmConnBasedSegment::Import(const std::vector<std::string> &allExInfo, v
             if (infos[i].memSegType != HYBM_DRAM_PROVIDER) {
                 continue;
             }
+            BM_LOG_INFO("import provider rank=" << infos[i].rankId << " identity=" << infos[i].identity
+                                                << " verdict=" << (IsSameNode(infos[i].identity) ? "LOCAL" : "REMOTE"));
             ret = ImportHostProvider(i, infos[i], entryKinds, preopened);
             if (ret != BM_OK) {
                 return ret;
@@ -507,6 +507,7 @@ void HybmConnBasedSegment::FreeMemory() noexcept
     if (localShmFd_ >= 0) {
         if (clusterRole_ == HYBM_CLUSTER_ROLE_PROVIDER) {
             auto shmPath = GetProviderShmFilePath(useHugetlbfs_);
+            BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=unlink");
             if (unlink(shmPath.c_str()) != 0 && errno != ENOENT) {
                 BM_LOG_WARN("Failed to unlink provider shm " << shmPath << " error:" << errno);
             }

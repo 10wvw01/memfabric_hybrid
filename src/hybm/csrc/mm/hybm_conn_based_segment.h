@@ -42,8 +42,8 @@ struct HostExportInfo {
     // Physical device ID used for peer matching; falls back to devId when unavailable.
     // Provider pool exports use zero.
     uint16_t phyDevId{0};
-    MachineId machineId{};
-    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 72]{};
+    NodeIdentity identity{};
+    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 88]{};
 };
 
 static_assert(sizeof(HostExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
@@ -51,7 +51,10 @@ static_assert(sizeof(HostExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
 
 class HybmConnBasedSegment : public MemSegment {
 public:
-    explicit HybmConnBasedSegment(const MemSegmentOptions &options, int eid) : MemSegment{options, eid} {}
+    explicit HybmConnBasedSegment(const MemSegmentOptions &options, int eid) : MemSegment{options, eid}
+    {
+        selfIdentity_ = options.identity;
+    }
     ~HybmConnBasedSegment() override
     {
         FreeMemory();
@@ -137,6 +140,10 @@ public:
     {
         return clusterRole_ == HYBM_CLUSTER_ROLE_PROXY;
     }
+    bool IsSameNode(const NodeIdentity &other) const noexcept
+    {
+        return selfIdentity_ == other;
+    }
     void *GetHostShmBase() const noexcept
     {
         return localShmBase_;
@@ -184,6 +191,7 @@ private:
     std::set<uint64_t> mappedGvaMem_; // gva sets
 
     hybm_cluster_role_type clusterRole_{HYBM_CLUSTER_ROLE_DEFAULT};
+    NodeIdentity selfIdentity_{};
     int localShmFd_{-1};
     uint8_t *localShmBase_{nullptr}; // 映射基址：provider 是自己的池，proxy 是映射进来的同机池
     uint64_t localShmSize_{0UL}; // 映射长度：实际 mmap 的长度（共享内存文件长度），与切片长度无关

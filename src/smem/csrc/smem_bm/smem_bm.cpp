@@ -25,6 +25,7 @@
 #include "mf_env_define.h"
 #include "mf_env_util.h"
 #include "mf_fault_injection_point_registry.h"
+#include "network_endpoint_util.h"
 #include "smem_bm.h"
 
 using namespace ock::smem;
@@ -316,6 +317,30 @@ static int32_t SmemBmResolveClusterRole(const smem_bm_create_option_t &option, b
     return SM_INVALID_PARAM;
 }
 
+static int32_t SmemBmFillNodeIdentity(const SmemBmEntryManager &manager, hybm_options &options)
+{
+    if (options.clusterRole == HYBM_CLUSTER_ROLE_DEFAULT) {
+        return SM_OK;
+    }
+
+    const auto metaIp = manager.GetMetaIp();
+    std::string localIp;
+    if (metaIp.empty() || !NetworkEndpointUtil::GetLocalIpWithTarget(metaIp, localIp)) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_NOT_INITIALIZED,
+                                       "resolve node identity failed: metaIp="
+                                           << metaIp << " localIp=" << localIp
+                                           << " reason=" << (metaIp.empty() ? "empty meta ip" : "meta ip unreachable"));
+        return SM_NOT_INITIALIZED;
+    }
+    if (!SmemHybmHelper::FillIpAddr(localIp, options.localIp) || !SmemHybmHelper::FillIpAddr(metaIp, options.metaIp)) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
+                                       "resolve node identity failed: metaIp=" << metaIp << " localIp=" << localIp
+                                                                               << " reason=invalid ip literal");
+        return SM_INVALID_PARAM;
+    }
+    return SM_OK;
+}
+
 static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t *option, smem_bm_t *out)
 {
     *out = nullptr;
@@ -394,6 +419,12 @@ static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t 
         return ret;
     }
     options.flags = SmemHybmHelper::TransHybmFlags(option->flags);
+
+    ret = SmemBmFillNodeIdentity(manager, options);
+    if (ret != SM_OK) {
+        (void)manager.RemoveEntryByPtr(reinterpret_cast<uintptr_t>(entry.Get()));
+        return ret;
+    }
 
     constexpr uint64_t SMEM_56BITS_GVA_REQUIRED_THRESHOLD = 32ULL << 40; // 32TB
     const uint64_t totalAddrSpace =

@@ -166,6 +166,8 @@ typedef struct {
     hybm_scene scene;
     bool enable56BitsGva;
     hybm_cluster_role_type clusterRole;
+    uint32_t localIp[4];
+    uint32_t metaIp[4];
     uint32_t flags;
     char transUrl[64];
     char tag[32];

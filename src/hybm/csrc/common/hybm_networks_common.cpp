@@ -62,55 +62,64 @@ std::string GetDefaultRouteNetwork()
     return "";
 }
 
-bool ParseMachineId(const std::string &content, MachineId &machineId)
+bool HasNonZeroAddress(const uint32_t (&ip)[4]) noexcept
 {
-    constexpr size_t machineIdHexLen = 32U;
-    constexpr size_t machineIdHalfHexLen = 16U;
-
-    std::string hexStr;
-    hexStr.reserve(machineIdHexLen);
-    for (char ch : content) {
-        if (std::isxdigit(static_cast<unsigned char>(ch)) != 0) {
-            hexStr.push_back(ch);
-            if (hexStr.size() == machineIdHexLen) {
-                break;
-            }
-        } else if (ch != '-') {
-            break;
+    for (uint32_t word : ip) {
+        if (word != 0U) {
+            return true;
         }
     }
-
-    if (hexStr.size() < machineIdHexLen) {
-        return false;
-    }
-
-    try {
-        auto major = std::stoull(hexStr.substr(0U, machineIdHalfHexLen), nullptr, 16);
-        auto minor = std::stoull(hexStr.substr(machineIdHalfHexLen, machineIdHalfHexLen), nullptr, 16);
-        machineId = MachineId(major, minor);
-    } catch (...) {
-        return false;
-    }
-    return true;
-}
-
-bool ReadMachineIdFromFile(const char *path, MachineId &machineId)
-{
-    std::ifstream file(path);
-    if (!file.is_open()) {
-        BM_LOG_DEBUG("open machine id file failed: " << path << " : " << SafeStrError(errno));
-        return false;
-    }
-
-    std::string content;
-    std::getline(file, content);
-    if (!ParseMachineId(content, machineId)) {
-        BM_LOG_DEBUG("invalid machine id from " << path);
-        return false;
-    }
-    return true;
+    return false;
 }
 } // namespace
+
+bool NodeIdentity::operator==(const NodeIdentity &other) const noexcept
+{
+    return std::memcmp(localIp, other.localIp, sizeof(localIp)) == 0 &&
+           std::memcmp(metaIp, other.metaIp, sizeof(metaIp)) == 0;
+}
+
+bool NodeIdentity::operator!=(const NodeIdentity &other) const noexcept
+{
+    return !(*this == other);
+}
+
+std::ostream &operator<<(std::ostream &output, const NodeIdentity &identity)
+{
+    output << IpToString(identity.localIp) << "/" << IpToString(identity.metaIp);
+    return output;
+}
+
+std::string IpToString(const uint32_t ip[4])
+{
+    char buffer[INET6_ADDRSTRLEN] = {0};
+    if (ip[1] == 0U && ip[2] == 0U && ip[3] == 0U) {
+        if (ip[0] == 0U || inet_ntop(AF_INET, &ip[0], buffer, sizeof(buffer)) == nullptr) {
+            return "<invalid>";
+        }
+    } else if (inet_ntop(AF_INET6, ip, buffer, sizeof(buffer)) == nullptr) {
+        return "<invalid>";
+    }
+    return buffer;
+}
+
+bool IsIdentityValid(const NodeIdentity &identity) noexcept
+{
+    return HasNonZeroAddress(identity.localIp) && HasNonZeroAddress(identity.metaIp);
+}
+
+uint64_t IdentityHash(const NodeIdentity &identity) noexcept
+{
+    constexpr uint64_t fnvOffsetBasis = 14695981039346656037ULL;
+    constexpr uint64_t fnvPrime = 1099511628211ULL;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(&identity);
+    uint64_t hash = fnvOffsetBasis;
+    for (size_t i = 0U; i < sizeof(NodeIdentity); ++i) {
+        hash ^= bytes[i];
+        hash *= fnvPrime;
+    }
+    return hash;
+}
 std::vector<uint32_t> NetworkGetIpAddresses() noexcept
 {
     std::vector<uint32_t> addresses;
@@ -159,30 +168,6 @@ std::vector<uint32_t> NetworkGetIpAddresses() noexcept
         addresses.insert(addresses.begin(), routeIp);
     }
     return addresses;
-}
-
-bool ReadMachineId(MachineId &machineId) noexcept
-{
-    static std::mutex machineIdMutex;
-    static bool machineIdCached = false;
-    static MachineId machineIdCache{};
-
-    std::lock_guard<std::mutex> lock(machineIdMutex);
-    if (!machineIdCached) {
-        constexpr const char *machineIdPath = "/etc/machine-id";
-        constexpr const char *bootIdPath = "/proc/sys/kernel/random/boot_id";
-
-        if (!ReadMachineIdFromFile(machineIdPath, machineIdCache)) {
-            BM_LOG_WARN("read machine id from " << machineIdPath << " failed, fallback to boot id: " << bootIdPath);
-            if (!ReadMachineIdFromFile(bootIdPath, machineIdCache)) {
-                BM_LOG_ERROR("failed to read machine identity from " << machineIdPath << " and " << bootIdPath);
-            }
-        }
-        machineIdCached = true;
-    }
-
-    machineId = machineIdCache;
-    return machineIdCache.major != 0UL || machineIdCache.minor != 0UL;
 }
 } // namespace mf
 } // namespace ock

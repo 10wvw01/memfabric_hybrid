@@ -242,7 +242,6 @@ protected:
     static uint32_t bootIdHead_;
     static std::string sysBoolId_;
     static AscendSocType socType_;
-    static MachineId machineId_;
     uint32_t sliceCount_{0};
 
 private:

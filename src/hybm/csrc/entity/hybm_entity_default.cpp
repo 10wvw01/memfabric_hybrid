@@ -120,6 +120,11 @@ int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
     BM_ASSERT_LOG_AND_RETURN(InitDataOperator() == BM_OK, "Failed to init data operator.", BM_ERROR);
 
     initialized_ = true;
+    const char *role = options_.clusterRole == HYBM_CLUSTER_ROLE_PROVIDER ? "provider"
+                       : options_.clusterRole == HYBM_CLUSTER_ROLE_PROXY  ? "proxy"
+                                                                          : "default";
+    BM_LOG_INFO("node identity localIp=" << IpToString(options_.localIp) << " metaIp=" << IpToString(options_.metaIp)
+                                         << " role=" << role << " rank=" << options_.rankId);
     BM_LOG_INFO("Initialize success: " << options_);
     return BM_OK;
 }
@@ -1695,6 +1700,8 @@ Result MemEntityDefault::InitDramSegment()
     segmentOptions.shmFd = options_.dramShmFd;
     segmentOptions.enable56BitsGva = options_.enable56BitsGva;
     segmentOptions.scene = options_.scene;
+    std::copy_n(options_.localIp, 4, segmentOptions.identity.localIp);
+    std::copy_n(options_.metaIp, 4, segmentOptions.identity.metaIp);
     constexpr auto deviceTransportMask = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
     if ((options_.bmDataOpType & deviceTransportMask) != 0U && (options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0U) {
         segmentOptions.shared = false;

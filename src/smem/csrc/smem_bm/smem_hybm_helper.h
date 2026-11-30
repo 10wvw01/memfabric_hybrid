@@ -12,7 +12,11 @@
 #ifndef MF_HYBRID_SMEM_HYBM_HELPER_H
 #define MF_HYBRID_SMEM_HYBM_HELPER_H
 
+#include <arpa/inet.h>
+
 #include <cstdint>
+#include <cstring>
+#include <string>
 
 #include "hybm_def.h"
 #include "smem_bm_def.h"
@@ -21,6 +25,23 @@ namespace ock {
 namespace smem {
 class SmemHybmHelper {
 public:
+    // IPv4 occupies the first word; IPv6 fills all four. Stored in network byte order.
+    static inline bool FillIpAddr(const std::string &ip, uint32_t address[4]) noexcept
+    {
+        std::memset(address, 0, sizeof(uint32_t) * 4U);
+        struct in_addr ipv4 {};
+        if (inet_pton(AF_INET, ip.c_str(), &ipv4) == 1) {
+            address[0] = ipv4.s_addr;
+            return true;
+        }
+        struct in6_addr ipv6 {};
+        if (inet_pton(AF_INET6, ip.c_str(), &ipv6) == 1) {
+            std::memcpy(address, &ipv6, sizeof(ipv6));
+            return true;
+        }
+        return false;
+    }
+
     static inline hybm_mem_type TransHybmMemType(uint64_t localDRAMSize, uint64_t localHBMSize)
     {
         uint32_t resultMemType = 0;

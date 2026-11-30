@@ -21,8 +21,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
+
 #include <array>
 #include <cerrno>
+#include <cstddef>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -52,6 +56,14 @@ protected:
         options.rankId = rankId;
         options.dataOpType = HYBM_DOP_TYPE_SDMA;
         return options;
+    }
+
+    static NodeIdentity MakeIdentity(const char *localIp, const char *metaIp)
+    {
+        NodeIdentity identity{};
+        EXPECT_EQ(inet_pton(AF_INET, localIp, &identity.localIp[0]), 1);
+        EXPECT_EQ(inet_pton(AF_INET, metaIp, &identity.metaIp[0]), 1);
+        return identity;
     }
 
     static MemSlicePtr MakeHostSlice(uint16_t index, uint64_t gva, uint64_t hva, uint64_t size = HYBM_LARGE_PAGE_SIZE)
@@ -820,16 +832,15 @@ TEST_F(HybmConnBasedSegmentTest, ReplacedInodeRemapsNewPoolDespitePreopenedOldDe
     auto options = MakeOptions(2, 1);
     options.size = 0;
     options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
     HybmConnBasedSegment segment(options, 0);
-    auto identityGuard = make_scope_guard(segment.machineId_, [](MachineId saved) { MemSegment::machineId_ = saved; });
-    segment.machineId_ = MachineId{1, 2};
     void *base = nullptr;
     ASSERT_EQ(segment.ReserveMemorySpace(&base), BM_OK);
     HostExportInfo info{};
     info.gva = reinterpret_cast<uint64_t>(base);
     info.size = size;
     info.rankId = 0;
-    info.machineId = segment.machineId_;
+    info.identity = segment.selfIdentity_;
     info.memSegType = HYBM_DRAM_PROVIDER;
     std::vector<ImportEntryKind> kinds(1);
     HybmConnBasedSegment::ProviderShmFile first;
@@ -899,4 +910,146 @@ TEST_F(HybmConnBasedSegmentTest, ProviderPoolFilesDistinguishNotReadyLiveAndStal
     EXPECT_FALSE(segment.CleanupStaleLocalShm(path));
     close(acquired);
     EXPECT_TRUE(segment.CleanupStaleLocalShm(path));
+}
+
+TEST_F(HybmConnBasedSegmentTest, NodeIdentity_LayoutEqualityAndHash)
+{
+    static_assert(sizeof(NodeIdentity) == 32U, "identity must stay 32 bytes");
+    static_assert(sizeof(HostExportInfo) == 192U, "HostExportInfo layout must stay stable");
+    static_assert(offsetof(HostExportInfo, identity) == 56U, "identity offset must stay stable");
+    static_assert(offsetof(HostExportInfo, padding_) == 88U, "padding must follow identity");
+
+    auto first = MakeIdentity("192.168.1.10", "192.168.1.1");
+    auto second = first;
+    EXPECT_TRUE(first == second);
+    EXPECT_FALSE(first != second);
+    EXPECT_EQ(IdentityHash(first), IdentityHash(second));
+
+    second.localIp[0] ^= 0x1U;
+    EXPECT_FALSE(first == second);
+    EXPECT_NE(IdentityHash(first), IdentityHash(second));
+
+    EXPECT_EQ(IpToString(first.localIp), "192.168.1.10");
+    EXPECT_EQ(IpToString(first.metaIp), "192.168.1.1");
+    EXPECT_TRUE(IsIdentityValid(first));
+
+    NodeIdentity empty{};
+    EXPECT_FALSE(IsIdentityValid(empty));
+    EXPECT_EQ(IpToString(empty.localIp), "<invalid>");
+    EXPECT_EQ(IdentityHash(empty), IdentityHash(empty));
+}
+
+TEST_F(HybmConnBasedSegmentTest, NodeIdentity_HashIsStable)
+{
+    auto identity = MakeIdentity("10.0.0.8", "10.0.0.1");
+    const auto hash = IdentityHash(identity);
+    for (int i = 0; i < 100; ++i) {
+        EXPECT_EQ(IdentityHash(identity), hash);
+    }
+    auto swapped = MakeIdentity("10.0.0.1", "10.0.0.8");
+    EXPECT_NE(IdentityHash(swapped), hash);
+}
+
+TEST_F(HybmConnBasedSegmentTest, ValidateOptions_RejectsInvalidNodeIdentityForHostCombo)
+{
+    auto options = MakeOptions();
+    options.size = 0;
+    options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    HybmConnBasedSegment empty(options, 0);
+    EXPECT_EQ(empty.ValidateOptions(), BM_NOT_INITIALIZED);
+
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    options.identity.metaIp[0] = 0U;
+    HybmConnBasedSegment noMeta(options, 0);
+    EXPECT_EQ(noMeta.ValidateOptions(), BM_NOT_INITIALIZED);
+
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    options.identity.localIp[0] = 0U;
+    HybmConnBasedSegment noLocal(options, 0);
+    EXPECT_EQ(noLocal.ValidateOptions(), BM_NOT_INITIALIZED);
+}
+
+TEST_F(HybmConnBasedSegmentTest, ProviderShmPathIsStablePerIdentity)
+{
+    auto options = MakeOptions();
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    HybmConnBasedSegment first(options, 0);
+    HybmConnBasedSegment second(options, 0);
+    EXPECT_EQ(first.GetProviderShmFilePath(false), second.GetProviderShmFilePath(false));
+    EXPECT_EQ(first.GetProviderShmFilePath(true), second.GetProviderShmFilePath(true));
+    EXPECT_NE(first.GetProviderShmFilePath(false), first.GetProviderShmFilePath(true));
+
+    char expected[17] = {0};
+    (void)std::snprintf(expected, sizeof(expected), "%016llx",
+                        static_cast<unsigned long long>(IdentityHash(options.identity)));
+    EXPECT_NE(first.GetProviderShmFilePath(false).find(expected), std::string::npos);
+
+    options.identity = MakeIdentity("192.168.1.11", "192.168.1.1");
+    HybmConnBasedSegment other(options, 0);
+    EXPECT_NE(first.GetProviderShmFilePath(false), other.GetProviderShmFilePath(false));
+
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.2");
+    HybmConnBasedSegment otherMeta(options, 0);
+    EXPECT_NE(first.GetProviderShmFilePath(false), otherMeta.GetProviderShmFilePath(false));
+}
+
+TEST_F(HybmConnBasedSegmentTest, IsSameNodeOnlyMatchesFullIdentity)
+{
+    auto options = MakeOptions();
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    HybmConnBasedSegment segment(options, 0);
+
+    EXPECT_TRUE(segment.IsSameNode(options.identity));
+
+    auto otherLocal = MakeIdentity("192.168.1.11", "192.168.1.1");
+    EXPECT_FALSE(segment.IsSameNode(otherLocal));
+
+    auto otherMeta = MakeIdentity("192.168.1.10", "192.168.1.2");
+    EXPECT_FALSE(segment.IsSameNode(otherMeta));
+
+    NodeIdentity empty{};
+    EXPECT_FALSE(segment.IsSameNode(empty));
+}
+
+TEST_F(HybmConnBasedSegmentTest, HostExportInfoIdentitySurvivesSerializeDeserialize)
+{
+    HostExportInfo info{};
+    info.gva = 0x1000U;
+    info.size = HYBM_LARGE_PAGE_SIZE;
+    info.rankId = 3U;
+    info.memSegType = HYBM_DRAM_PROVIDER;
+    info.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+
+    LiteralExInfoTranslater<HostExportInfo> translator;
+    std::string exInfo;
+    ASSERT_EQ(translator.Serialize(info, exInfo), BM_OK);
+
+    HostExportInfo decoded{};
+    ASSERT_EQ(translator.Deserialize(exInfo, decoded), 0);
+    EXPECT_TRUE(decoded.identity == info.identity);
+    EXPECT_TRUE(decoded.identity.localIp[0] == info.identity.localIp[0]);
+    EXPECT_EQ(IpToString(decoded.identity.metaIp), "192.168.1.1");
+}
+
+TEST_F(HybmConnBasedSegmentTest, PreOpenProviderShmIsRemoteUnlessFullIdentityMatches)
+{
+    auto options = MakeOptions();
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    HybmConnBasedSegment segment(options, 0);
+
+    HostExportInfo info{};
+    info.gva = 0x1000U;
+    info.size = HYBM_LARGE_PAGE_SIZE;
+    info.rankId = 0U;
+    info.memSegType = HYBM_DRAM_PROVIDER;
+
+    HybmConnBasedSegment::ProviderShmFile remoteMeta;
+    info.identity = MakeIdentity("192.168.1.10", "192.168.1.2");
+    ASSERT_EQ(segment.PreOpenLocalProviderShm({info}, remoteMeta), BM_OK);
+    EXPECT_EQ(remoteMeta.fd, -1);
+
+    HybmConnBasedSegment::ProviderShmFile remoteLocal;
+    info.identity = MakeIdentity("192.168.1.11", "192.168.1.1");
+    ASSERT_EQ(segment.PreOpenLocalProviderShm({info}, remoteLocal), BM_OK);
+    EXPECT_EQ(remoteLocal.fd, -1);
 }

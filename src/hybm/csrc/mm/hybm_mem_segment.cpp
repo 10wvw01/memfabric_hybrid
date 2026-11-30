@@ -119,7 +119,6 @@ uint32_t MemSegment::superPodId_{0};
 std::string MemSegment::sysBoolId_{};
 uint32_t MemSegment::bootIdHead_{0};
 AscendSocType MemSegment::socType_{AscendSocType::ASCEND_UNKNOWN};
-MachineId MemSegment::machineId_{};
 bool MemSegment::atforkRegistered_{false};
 
 void MemSegment::ResetDeviceInfoInChild() noexcept
@@ -363,10 +362,6 @@ Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePt
 
 Result MemSegment::InitDeviceInfo(int devId)
 {
-    if (!ReadMachineId(machineId_)) {
-        BM_LOG_ERROR("failed to read machine id from /etc/machine-id.");
-    }
-
 #if !defined(ASCEND_NPU)
     return BM_OK;
 #endif

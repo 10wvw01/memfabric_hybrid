@@ -33,8 +33,11 @@
 #define private public
 #include "smem_bm_entry.h"
 #include "smem_bm_entry_manager.h"
+#include "smem_hybm_helper.h"
 #include "smem_store_factory.h"
 #undef private
+
+#include "hybm_networks_common.h"
 
 #include "hybm_data_op.h"
 
@@ -2318,4 +2321,27 @@ TEST_F(SmemBmTest, smem_bm_update_store_server_null_ip)
 TEST_F(SmemBmTest, smem_bm_set_group_event_handler_noop_stub)
 {
     EXPECT_EQ(smem_bm_set_group_event_handler(nullptr, nullptr, nullptr), ock::smem::SM_OK);
+}
+
+// UT-04: IPv4 uses the first word, IPv6 fills all four words; both stay in network byte order.
+TEST_F(SmemBmTest, NodeIdentityIpEncoding)
+{
+    uint32_t address[4] = {1U, 2U, 3U, 4U};
+    EXPECT_TRUE(SmemHybmHelper::FillIpAddr("192.168.1.10", address));
+    EXPECT_EQ(ock::mf::IpToString(address), "192.168.1.10");
+    EXPECT_EQ(address[1], 0U);
+    EXPECT_EQ(address[2], 0U);
+    EXPECT_EQ(address[3], 0U);
+
+    ock::mf::NodeIdentity identity{};
+    EXPECT_TRUE(SmemHybmHelper::FillIpAddr("192.168.1.10", identity.localIp));
+    EXPECT_TRUE(SmemHybmHelper::FillIpAddr("fd00::1", identity.metaIp));
+    EXPECT_TRUE(ock::mf::IsIdentityValid(identity));
+    EXPECT_EQ(ock::mf::IpToString(identity.metaIp), "fd00::1");
+    EXPECT_NE(identity.metaIp[0], 0U);
+
+    uint32_t invalid[4] = {1U, 2U, 3U, 4U};
+    EXPECT_FALSE(SmemHybmHelper::FillIpAddr("not-an-ip", invalid));
+    EXPECT_EQ(invalid[0], 0U);
+    EXPECT_EQ(invalid[3], 0U);
 }

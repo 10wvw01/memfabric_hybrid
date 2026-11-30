@@ -135,6 +135,11 @@ public:
         return config_.hcomUrl;
     }
 
+    inline std::string GetMetaIp() const
+    {
+        return storeUrlExtraction_.ip;
+    }
+
     inline smem_tls_config GetHcomTlsOption() const
     {
         return config_.hcomTlsConfig;
