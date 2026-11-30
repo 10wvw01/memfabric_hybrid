@@ -1224,7 +1224,8 @@ int32_t MemEntityDefault::CopyData(hybm_copy_params &params, hybm_data_copy_dire
 
     ret = BM_OK;
     std::pair<uint32_t, uint32_t> p2pInfo;
-    ret = LocateAddrAndRank(params.src, params.dest, p2pInfo);
+    auto connSegment = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
+    ret = LocateAddrAndRank(params.src, params.dest, p2pInfo, connSegment.get());
     if (ret != BM_OK) {
         BM_LOG_ERROR("failed to locate addr and rank, ret:" << ret << ", src:" << VaToStr(params.src) << ", dest:"
                                                             << VaToStr(params.dest) << ", size:" << params.dataSize);
@@ -1235,7 +1236,6 @@ int32_t MemEntityDefault::CopyData(hybm_copy_params &params, hybm_data_copy_dire
     options.stream = stream;
     options.srcRankId = p2pInfo.first;
     options.destRankId = p2pInfo.second;
-    auto connSegment = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
     if (connSegment != nullptr && connSegment->IsHostCombo()) {
         const bool local =
             IsLocalCopyAddress(params.src, *connSegment) && IsLocalCopyAddress(params.dest, *connSegment);
@@ -1285,7 +1285,7 @@ int32_t MemEntityDefault::BatchCopyData(hybm_batch_copy_params &params, hybm_dat
     TP_TRACE_BEGIN(TP_HYBM_BATCH_BUILD_GROUP_MAP);
     for (uint32_t i = 0; i < params.batchSize; ++i) {
         std::pair<uint32_t, uint32_t> p2pInfo;
-        ret = LocateAddrAndRank(params.sources[i], params.destinations[i], p2pInfo);
+        ret = LocateAddrAndRank(params.sources[i], params.destinations[i], p2pInfo, connSegment.get());
         if (ret != BM_OK) {
             TP_TRACE_END(TP_HYBM_BATCH_BUILD_GROUP_MAP, ret);
             BM_LOG_ERROR("failed to locate addr and rank, ret:"
@@ -1593,17 +1593,17 @@ int32_t MemEntityDefault::ImportForTransport() noexcept
     return BM_OK;
 }
 
-Result MemEntityDefault::LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo) noexcept
+Result MemEntityDefault::LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo,
+                                           const HybmConnBasedSegment *connSegment) noexcept
 {
     // va -> remote rank: resolve by the GVA layout of this entity's segments (gva<->rank is computed by the
     // segment itself, see MemSegment::FindRemoteRankByVa). A miss means local memory, fall back to options_.rankId.
-    auto resolveRank = [this](uint64_t va) {
+    auto resolveRank = [this, connSegment](uint64_t va) {
         uint32_t rank = 0;
         if ((hbmSegment_ != nullptr && hbmSegment_->FindRemoteRankByVa(va, rank)) ||
             (dramSegment_ != nullptr && dramSegment_->FindRemoteRankByVa(va, rank))) {
-            auto conn = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
-            if (conn != nullptr && conn->IsHostProxy() &&
-                conn->GetAddressScope(va) == HybmConnBasedSegment::AddressScope::LOCAL_PROVIDER_SHM) {
+            if (connSegment != nullptr && connSegment->IsHostProxy() &&
+                connSegment->GetAddressScope(va) == HybmConnBasedSegment::AddressScope::LOCAL_PROVIDER_SHM) {
                 return options_.rankId;
             }
             return rank;

@@ -111,7 +111,8 @@ private:
     uint16_t LocalPhyDevId() const noexcept;
     int32_t ImportForSegment(const ExchangeInfoReader desc[], uint32_t count, void *addresses[], uint32_t overrideRank,
                              std::vector<ImportEntryKind> &entryKinds) noexcept;
-    Result LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo) noexcept;
+    Result LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo,
+                             const HybmConnBasedSegment *connSegment) noexcept;
     bool IsLocalCopyAddress(void *addr, const HybmConnBasedSegment &segment) noexcept;
 
     Result InitSegment();
