@@ -186,7 +186,7 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--port', type=int, default=4217)
     parser.add_argument('--samples', type=int, default=3)
-    parser.add_argument('--output-tokens', type=int, default=2048)
+    parser.add_argument('--output-tokens', type=int, default=10)
     parser.add_argument('--ratios', type=int, nargs='+', default=list(RATIOS))
     args = parser.parse_args()
     result_dir = Path(args.result_dir)

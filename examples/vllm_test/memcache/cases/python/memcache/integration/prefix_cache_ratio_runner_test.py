@@ -76,6 +76,7 @@ def test_cli_records_log_path_when_service_start_fails(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="startup failed"):
         ratio.main()
     result = json.loads((tmp_path / "results.json").read_text())
+    assert result["output_tokens"] == 10
     assert result["server_log"] == str(log_path)
     assert result["errors"] == ["RuntimeError('startup failed')"]
     assert create.call_args.kwargs["log_dir"] == str(tmp_path)
