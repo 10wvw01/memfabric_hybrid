@@ -291,7 +291,14 @@ def _register_benchmark_command(components) -> None:
         "on one machine or when detection is wrong)",
     )
     benchmark.add_argument("--result", metavar="FILE", help="write the full benchmark result as JSON on group 0")
-    benchmark.add_argument("--log", action="store_true", help="show runtime logs and per-rank details")
+    benchmark.add_argument(
+        "--log",
+        nargs="?",
+        type=int,
+        choices=range(4),
+        const=2,
+        help="0 DEBUG, 1 INFO, 2 WARN, 3 ERROR; explicit levels include native TRACE; bare --log selects WARN; omit for ERROR/FATAL only",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -312,6 +319,11 @@ def _parse_args(argv=None) -> argparse.Namespace:
         from .benchmark.compare import parse_args
 
         return parse_args(argv[2:], parse_benchmark=_parse_args)
+    if argv[:1] == ["benchmark"]:
+        # Preserve bare --log immediately before a positional benchmark selector.
+        for index, following in enumerate(argv[1:]):
+            if argv[index] == "--log" and following in ("bm", "trans", "read", "write"):
+                argv[index] = "--log=2"
     parser = _parser()
     args, remaining = parser.parse_known_args(argv)
     if args.component == "logs":

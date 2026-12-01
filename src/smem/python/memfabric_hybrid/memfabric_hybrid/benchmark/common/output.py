@@ -107,7 +107,7 @@ def build_matrix(results, params):
     return matrix
 
 
-def print_matrix(results, params, matrix):
+def print_matrix(params, matrix):
     """One column per direction in plan order and one row per block size."""
     if not matrix:
         print("[benchmark] PASS: this command initiated no copies; the machine that owns --ip prints the results.")
@@ -118,8 +118,6 @@ def print_matrix(results, params, matrix):
     rows = [(format_size(size), *(formatted.get((size, name), "-") for name in names)) for size in params.block_sizes]
     print()
     print_table(("Block", *(f"{name}(GB/s)" for name in names)), rows)
-    if params.log:
-        _print_details(results, names)
     sys.stdout.flush()
 
 

@@ -12,6 +12,7 @@
 
 import logging
 
+from .common import PYTHON_LOG_LEVELS
 from .common.config import _parse_npu_devices, _resolve_protocol
 from .common.params import build_params
 from .common.result import requested_options
@@ -21,7 +22,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def run(args, *, baseline=None):
-    logging.getLogger().setLevel(logging.DEBUG if args.log else logging.ERROR)
+    logging.getLogger().setLevel(PYTHON_LOG_LEVELS[args.log])
     result_path = getattr(args, "result", None)
     requested = None
     devices = _parse_npu_devices()

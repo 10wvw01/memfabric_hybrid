@@ -84,7 +84,7 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 | `--ip` | `tcp://127.0.0.1:12050` | 配置存储地址，跨机时填 A 机地址；端口 +1 用于同步 |
 | `--nic`（兼容 `--rdma`） | `tcp://0.0.0.0:10005` | 本机传输 NIC 地址；host 协议跨机时需填本机可达的 NIC IP，与两端相同的 `--ip` 不同 |
 | `--group` | 自动 | 一般不需要。默认按 `--ip` 是否属于本机判断；同一台机器起两条命令时用 `0`/`1` 区分 |
-| `--log` | 关闭 | 打印底层日志和每个 rank 的明细表 |
+| `--log [0-3]` | 省略时仅 ERROR、FATAL | 0 DEBUG、1 INFO、2 WARN、3 ERROR。单写 `--log` 等同于 `--log 2`。显式指定时使用 MF 原生输出，包含 TRACE 和原生 PID/TID。 |
 | `--result FILE` | 关闭 | 运行成功后将完整结果写入 UTF-8 JSON 文件，目录须已存在 |
 
 ## 保存基线结果
@@ -104,7 +104,7 @@ BM 和 Trans 使用同一格式。单机由本次命令写入，双端由 group 
 | `parameters` | 生效的协议、方向、块大小（字节）、每块对应的 batch、复制与预热次数、rank 布局等；网络地址由运行节点提供 |
 | `matrix` | 每个实际方向及块大小一行，包含 `direction`、`block_size_bytes`、`bandwidth_gbps`（卡对平均带宽，十进制 GB/s），保存未取整数值 |
 
-v5 用 `requested` 记录命令解析后的选项，用 `parameters` 记录实际生效的测试配置。`parameters.pair_count` 记录本次运行的卡对数，适用于全部矩阵单元；归档省略具体卡对映射。查看逐 rank 明细使用 `--log`。
+v5 用 `requested` 记录命令解析后的选项，用 `parameters` 记录实际生效的测试配置。`parameters.pair_count` 记录本次运行的卡对数，适用于全部矩阵单元；归档省略具体卡对映射。
 
 ## 读结果
 
@@ -126,7 +126,7 @@ v5 用 `requested` 记录命令解析后的选项，用 `parameters` 记录实�
 
 - host 协议（`host_rdma`、`host_urma`、`host_tcp`）不能访问对端 HBM，只能选 `*2rH` 和 `rH2*` 方向。
 - `--sdma-aicpu` 只影响本端 buffer 在 device 的同步拷贝；本端在 host 的四个方向走 staging（D2H/H2D + SDMA）路径，flag 不生效。AICPU 引擎不可用（非 A3、算子未安装或初始化失败）时复制返回 `NOT_SUPPORTED`，benchmark 直接判失败。
-- 不加 `--log` 时只打印 ERROR 及以上级别的底层日志。`--log` 配合默认的 8 方向 16K-2M 会产生很大的日志量，建议只配合单个方向和单个块大小使用。
+- 不加 `--log` 时只打印 ERROR 及以上级别的底层日志。`--log 0` 配合默认的 8 方向 16K-2M 会产生很大的日志量，建议只配合单个方向和单个块大小使用。
 - 默认端口 12050 被占用时，用 `--ip` 换一个端口。
 - 自动协议选择仅依据机型，不会检查互联拓扑或在失败后切换协议；无法识别机型时需显式指定 `--protocol`。
 - BM 每个 rank 的 DRAM 池至少为 4 GiB，随最大测试 payload 按整 GiB 扩容；HBM 池容量按测试数据量自动推导。

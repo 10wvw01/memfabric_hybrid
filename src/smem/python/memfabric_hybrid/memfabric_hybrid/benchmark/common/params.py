@@ -78,7 +78,7 @@ class BenchmarkParams:
     sync_port: int
     sync_timeout: float
     phases: tuple
-    log: bool
+    log: int | None  # None selects quiet native output (ERROR and FATAL only).
     backend: str = "bm"
     local_ip: str = ""
     transfer_size: int = _DEFAULT_TRANSFER_SIZE

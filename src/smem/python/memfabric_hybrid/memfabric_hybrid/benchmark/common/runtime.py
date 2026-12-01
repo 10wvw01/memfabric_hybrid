@@ -64,7 +64,7 @@ class BenchmarkRunner:
             except (OSError, ValueError) as error:
                 LOGGER.error("cannot write benchmark result to %s: %s", result_path, error)
                 return 1
-        output.print_matrix(results, self.params, matrix)
+        output.print_matrix(self.params, matrix)
         return 0
 
     def _spawn(self):

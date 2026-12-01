@@ -9,3 +9,7 @@
 # See the Mulan PSL v2 for more details.
 
 """Shared benchmark utilities."""
+
+import logging
+
+PYTHON_LOG_LEVELS = {None: logging.ERROR, 0: logging.DEBUG, 1: logging.INFO, 2: logging.WARNING, 3: logging.ERROR}
