@@ -142,20 +142,14 @@ int32_t Transfer(const HybmSdmaDeviceCopyArgs &args, Deadline deadline)
         }
         auto &host = srcHost ? src : dst;
         host = devicePoolBase + hostOffset;
-        while (remaining != 0) {
-            if (pending == capacity) {
-                const auto ret = Submit(ctx, pending, false, deadline);
-                if (ret != BM_OK) {
-                    return ret;
-                }
-                pending = 0;
+        if (pending == capacity) {
+            const auto ret = Submit(ctx, pending, false, deadline);
+            if (ret != BM_OK) {
+                return ret;
             }
-            const auto bytes = std::min(remaining, HYBM_SDMA_MAX_COPY_BYTES);
-            ctx.staging[pending++] = HybmSdmaMemcpySqe(ctx.channel.streamId, src, dst, bytes);
-            src += bytes;
-            dst += bytes;
-            remaining -= bytes;
+            pending = 0;
         }
+        ctx.staging[pending++] = HybmSdmaMemcpySqe(ctx.channel.streamId, src, dst, remaining);
     }
     return Submit(ctx, pending, true, deadline);
 }
