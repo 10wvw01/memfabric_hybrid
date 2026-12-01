@@ -72,7 +72,7 @@ class RatioBenchmark(VLLMBenchmark):
     def _build_serve_cmd(self, with_memcache):
         cmd = super()._build_serve_cmd(with_memcache)
         cmd[cmd.index('--max-num-seqs') + 1] = '1'
-        cmd.extend(['--block-size', '1024'])
+        cmd.extend(['--block-size', '1024', '--no-async-scheduling'])
         cmd[cmd.index('--max-num-batched-tokens') + 1] = '1024'
         if self.mode == 'disabled':
             cmd[cmd.index('--enable-prefix-caching')] = '--no-enable-prefix-caching'

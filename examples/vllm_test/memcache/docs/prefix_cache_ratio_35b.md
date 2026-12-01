@@ -47,7 +47,7 @@ export MMC_META_CONFIG_PATH=/path/to/mmc-meta.conf
 export TASK_QUEUE_ENABLE=0
 ```
 
-该长输出测试统一设置 `TASK_QUEUE_ENABLE=0`，关闭 PyTorch NPU 算子的后台下发队列，保留 vLLM 的异步调度设置。
+该长输出测试统一设置 `TASK_QUEUE_ENABLE=0`，关闭 PyTorch NPU 算子的后台下发队列；测试脚本统一通过 `--no-async-scheduling` 使用同步调度。
 
 共享设备上存在多个通信进程时，可让 HCCL 动态分配通信端口，并为同一次测试的各个 rank 使用相同设置：
 
@@ -92,7 +92,9 @@ mode 可选 disabled、native、memcache_dram。disabled 和 native 不需要 Me
 
 TP=1 的长输出测试中，关闭前缀缓存与原生缓存的 2048-token 输出摘要存在差异。同一原生缓存服务内额外执行三次清理本地缓存后的冷请求和两次 1K 前缀命中请求，输出 128 tokens；冷请求之间也出现不同输出。进一步检查 8-token 输出的 logprob，五次请求的首 token 和首 token top-5 logprob 完全一致，后续解码概率发生变化，接近的候选 token 会切换。该结果说明当前配置下完整长输出不满足逐 token 完全一致；首 token 的前缀恢复检查通过。完整输出摘要仍保留在原始结果中。
 
-## 正式测量条件
+## 原测试的测量条件
+
+以下结果保留原测试使用的环境和参数。
 
 | 项目 | 设置 |
 |---|---|

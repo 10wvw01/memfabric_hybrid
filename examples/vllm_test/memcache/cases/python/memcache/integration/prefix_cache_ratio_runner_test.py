@@ -80,3 +80,15 @@ def test_cli_records_log_path_when_service_start_fails(monkeypatch, tmp_path):
     assert result["errors"] == ["RuntimeError('startup failed')"]
     assert create.call_args.kwargs["log_dir"] == str(tmp_path)
     bench.stop_vllm.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["disabled", "native", "memcache_dram"])
+def test_ratio_modes_use_serial_scheduling(mode):
+    bench = ratio.RatioBenchmark(
+        mode, model_path="model", served_model_name="name", port=4077, device_ids="6", tensor_parallel_size=1
+    )
+    command = bench._build_serve_cmd(mode == "memcache_dram")
+
+    assert "--no-async-scheduling" in command
+    assert "--async-scheduling" not in command
+    assert command[command.index("--max-num-seqs") + 1] == "1"
