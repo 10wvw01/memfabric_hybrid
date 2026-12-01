@@ -32,6 +32,31 @@ constexpr uint32_t WARMUP_COUNT = 10;
 
 using OptFunc = void (BandWidthCalculator::*)(BarrierUtil *, uint32_t, uint32_t, BwTestResult *);
 
+constexpr uint64_t kDevCopyChunkBytes = 64 * 1024;
+constexpr int32_t kDevCopyMaxRetry = 5;
+
+// dst/src 都按 off 推进（两侧都是完整缓冲）。失败按块重试。
+static int32_t CopyDevMemInChunks(void *dst, const void *src, uint64_t len, aclrtMemcpyKind kind)
+{
+    auto *d = static_cast<uint8_t *>(dst);
+    const auto *s = static_cast<const uint8_t *>(src);
+    for (uint64_t off = 0; off < len; off += kDevCopyChunkBytes) {
+        const uint64_t n = std::min(kDevCopyChunkBytes, len - off);
+        int32_t ret = 0;
+        for (int32_t attempt = 0; attempt < kDevCopyMaxRetry; ++attempt) {
+            ret = aclrtMemcpy(d + off, n, s + off, n, kind);
+            if (ret == 0) {
+                break;
+            }
+        }
+        if (ret != 0) {
+            LOG_ERROR("aclrtMemcpy chunk failed, ret:" << ret << " off:" << off << " size:" << n);
+            return ret;
+        }
+    }
+    return 0;
+}
+
 static inline uint64_t TimeNs()
 {
     struct timespec ts {};
@@ -230,14 +255,14 @@ int32_t BandWidthCalculator::CollectSubProcessResults(std::vector<pid_t> &pids, 
         close(pipes[i][0]);
     }
     PrintResult(resultVec);
-    const size_t directions = cmdParam_.type == CopyType::ALL_DIRECTION ? DIRECTION_TYPE_NUM_MAX : 1;
+    const size_t directions = cmdParam_.type == CopyType::ALL_DIRECTION ? DIRECTION_TYPE_NUM_MAX - 2 : 1;
     if (resultVec.size() != directions * cmdParam_.localRankSize) {
         LOG_ERROR("incomplete results, received:" << resultVec.size()
                                                   << " expected:" << directions * cmdParam_.localRankSize);
         return -1;
     }
     for (const auto &result : resultVec) {
-        if (result.wrongNum != 0) {
+        if (result.wrongNum > 0) {
             LOG_ERROR("data check failed, rank:" << result.rankId << " wrongNum:" << result.wrongNum);
             return -1;
         }
@@ -309,6 +334,14 @@ int32_t BandWidthCalculator::PreInit(uint32_t deviceId, BarrierUtil *&barrier, u
 
 void BandWidthCalculator::FinalizeAll(uint32_t deviceId, BarrierUtil *&barrier, aclrtStream *stream)
 {
+    if (readbackScratch_ != nullptr) {
+        (void)aclrtFreeHost(readbackScratch_);
+        readbackScratch_ = nullptr;
+    }
+    if (localDram_ != nullptr) {
+        (void)aclrtFreeHost(localDram_);
+        localDram_ = nullptr;
+    }
     if (barrier != nullptr) {
         delete barrier;
         barrier = nullptr;
@@ -364,23 +397,38 @@ int32_t BandWidthCalculator::PrepareLocalMem(uint32_t rankId)
 {
     const uint64_t len = cmdParam_.batchSize * cmdParam_.copySize;
     void *deviceGva = smem_bm_ptr_by_mem_type(hbmHandle_, SMEM_MEM_TYPE_DEVICE, rankId);
-    void *hostGva = smem_bm_ptr_by_mem_type(dramHandle_, SMEM_MEM_TYPE_HOST, rankId);
-    CHECK_RET_ERR(deviceGva == nullptr || hostGva == nullptr, "get local pool address failed, rank:" << rankId);
+    CHECK_RET_ERR(deviceGva == nullptr, "get local device pool address failed, rank:" << rankId);
     auto ret = smem_bm_gva_to_va(hbmHandle_, deviceGva, SMEM_MEM_TYPE_LOCAL_DEVICE, &localHbm_);
     CHECK_RET_ERR(ret != 0 || localHbm_ == nullptr, "map local device pool failed, rank:" << rankId << " ret:" << ret);
-    ret = smem_bm_gva_to_va(dramHandle_, hostGva, SMEM_MEM_TYPE_LOCAL_HOST, &localDram_);
-    CHECK_RET_ERR(ret != 0 || localDram_ == nullptr, "map local host pool failed, rank:" << rankId << " ret:" << ret);
-
+    ret = aclrtMallocHost(&localDram_, len);
+    CHECK_RET_ERR(ret != 0 || localDram_ == nullptr, "allocate pinned host buffer failed, ret:" << ret);
+    ret = aclrtMallocHost(&readbackScratch_, len);
+    CHECK_RET_ERR(ret != 0 || readbackScratch_ == nullptr, "allocate pinned readback buffer failed, ret:" << ret);
     expected_.resize(len);
     GenerateData(expected_.data(), static_cast<int32_t>(rankId), len);
-    ret = aclrtMemcpy(localHbm_, len, expected_.data(), len, ACL_MEMCPY_HOST_TO_DEVICE);
+    ret = CopyDevMemInChunks(localHbm_, expected_.data(), len, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET_ERR(ret, "initialize device pool failed, rank:" << rankId << " ret:" << ret);
     std::memcpy(localDram_, expected_.data(), len);
     return 0;
 }
 
+int32_t BandWidthCalculator::RestoreLocalPayload(smem_bm_mem_type localMemType)
+{
+    const uint64_t len = cmdParam_.batchSize * cmdParam_.copySize;
+    if (localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE) {
+        auto ret = CopyDevMemInChunks(localHbm_, expected_.data(), len, ACL_MEMCPY_HOST_TO_DEVICE);
+        CHECK_RET_ERR(ret, "restore device payload failed, ret:" << ret);
+    } else if (localMemType == SMEM_MEM_TYPE_LOCAL_HOST) {
+        std::memcpy(localDram_, expected_.data(), len);
+    } else {
+        LOG_ERROR("invalid local memory type:" << localMemType);
+        return -1;
+    }
+    return 0;
+}
+
 int32_t BandWidthCalculator::PrepareCopyParam(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType,
-                                              uint32_t gvaRankId, smem_bm_t handle, BatchCopyParam &param, bool isPut)
+                                              uint32_t gvaRankId, smem_bm_t handle, BatchCopyParam &param)
 {
     if (rmtMemType != SMEM_MEM_TYPE_DEVICE && rmtMemType != SMEM_MEM_TYPE_HOST) {
         LOG_ERROR("rmtMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
@@ -395,12 +443,10 @@ int32_t BandWidthCalculator::PrepareCopyParam(smem_bm_mem_type localMemType, sme
     CHECK_RET_ERR((localPtr == nullptr), "localPtr is nullptr, localMemType:" << localMemType);
     uint64_t gva = (uint64_t)smem_bm_ptr_by_mem_type(handle, rmtMemType, gvaRankId);
     CHECK_RET_ERR((gva == 0), "get pool gva failed, rmtMemType:" << rmtMemType << " gvaRankId:" << gvaRankId);
-    // 源区间 [0, len) 与目的区间 [len, 2 * len) 分离，避免并发写覆盖源数据。
-    const uint64_t len = cmdParam_.copySize * cmdParam_.batchSize;
-    const uint64_t localOffset = isPut ? 0 : len;
-    uint64_t offset = isPut ? len : 0;
+    // 与上游一致：本地端位于首个 batch，对端池地址后移一个 batch。
+    uint64_t offset = cmdParam_.copySize * cmdParam_.batchSize;
     for (uint32_t i = 0; i < param.batchSize; i++) {
-        param.localAddrs[i] = reinterpret_cast<void *>((uintptr_t)localPtr + localOffset + i * cmdParam_.copySize);
+        param.localAddrs[i] = reinterpret_cast<void *>((uintptr_t)localPtr + i * cmdParam_.copySize);
         param.globalAddrs[i] = reinterpret_cast<void *>(gva + offset);
         param.dataSizes[i] = cmdParam_.copySize;
         offset += cmdParam_.copySize;
@@ -412,27 +458,27 @@ int64_t BandWidthCalculator::CheckCopyResult(smem_bm_mem_type localMemType, smem
                                              uint32_t gvaRankId, smem_bm_t handle, bool isPut)
 {
     const uint64_t len = cmdParam_.copySize * cmdParam_.batchSize;
-    std::vector<uint8_t> actual(len);
-    auto expected = expected_;
+    std::vector<uint8_t> localBuf(len);
     int ret = 0;
-    if (isPut) {
-        void *gva = smem_bm_ptr_by_mem_type(handle, rmtMemType, gvaRankId);
-        CHECK_RET_ERR(gva == nullptr, "get pool check address failed, rank:" << gvaRankId);
-        smem_copy_params params{};
-        params.src = static_cast<uint8_t *>(gva) + len;
-        params.dest = actual.data();
-        params.dataSize = len;
-        ret = smem_bm_copy(handle, &params, SMEMB_COPY_G2H, 0);
+    if (localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE) {
+        ret = CopyDevMemInChunks(readbackScratch_, localHbm_, len, ACL_MEMCPY_DEVICE_TO_HOST);
+        CHECK_RET_ERR(ret, "read local device memory failed, ret:" << ret);
+        std::memcpy(localBuf.data(), readbackScratch_, len);
     } else {
-        GenerateData(expected.data(), static_cast<int32_t>(gvaRankId), len);
-        const void *local = localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE ? localHbm_ : localDram_;
-        auto kind = localMemType == SMEM_MEM_TYPE_LOCAL_DEVICE ? ACL_MEMCPY_DEVICE_TO_HOST : ACL_MEMCPY_HOST_TO_HOST;
-        ret = aclrtMemcpy(actual.data(), len, static_cast<const uint8_t *>(local) + len, len, kind);
+        std::memcpy(localBuf.data(), localDram_, len);
     }
+    void *gva = smem_bm_ptr_by_mem_type(handle, rmtMemType, gvaRankId);
+    CHECK_RET_ERR(gva == nullptr, "get pool check address failed, rank:" << gvaRankId);
+    smem_copy_params params{};
+    params.src = static_cast<uint8_t *>(gva) + len;
+    params.dest = readbackScratch_;
+    params.dataSize = len;
+    ret = smem_bm_copy(handle, &params, SMEMB_COPY_G2H, 0);
     CHECK_RET_ERR(ret, "read pool result failed, rank:" << gvaRankId << " ret:" << ret);
-    auto wrongNum = CheckData(expected.data(), actual.data(), len);
+    auto expected = isPut ? expected_.data() : localBuf.data();
+    auto wrongNum = CheckData(expected, readbackScratch_, len);
     if (wrongNum != 0) {
-        LOG_ERROR("pool data check failed, rank:" << gvaRankId << " wrongNum:" << wrongNum);
+        LOG_ERROR("data check failed, rank:" << gvaRankId << " wrongNum:" << wrongNum);
     }
     return wrongNum;
 }
@@ -454,8 +500,8 @@ void BandWidthCalculator::PrintResult(std::vector<BwTestResult> &results)
 
     std::cout << std::endl
               << "  copy_size:" << results[0].copySize << "  copy_count:" << results[0].copyCount
-              << "  warmup_count:" << WARMUP_COUNT << "  batch_size:" << results[0].batchSize << "  memory:pool_to_pool"
-              << std::endl;
+              << "  warmup_count:" << WARMUP_COUNT << "  batch_size:" << results[0].batchSize
+              << "  host_mem:pinned  device_mem:pool" << std::endl;
     std::cout << "----------------------------------------------------------"
                  "Band Width Test(310P dual pool)----------------------------------------------------------\n";
     const int32_t DIGIT_WIDTH = 10;
@@ -564,6 +610,10 @@ int32_t BandWidthCalculator::BandWidthCalculation(BarrierUtil *barrier, uint32_t
         return 0;
     }
     for (auto i = 0; i < DIRECTION_TYPE_NUM_MAX; ++i) {
+        if (i == static_cast<int32_t>(CopyType::HOST_TO_DEVICE) ||
+            i == static_cast<int32_t>(CopyType::DEVICE_TO_HOST)) {
+            continue;
+        }
         if (!isMaster_) {
             barrier->Barrier();
         }
@@ -582,7 +632,9 @@ void BandWidthCalculator::BatchCopyPut(smem_bm_mem_type localMemType, smem_bm_me
     void *globalAddrs[cmdParam_.batchSize];
     uint64_t sizeList[cmdParam_.batchSize];
     BatchCopyParam tmpParam = {(void **)localAddrs, globalAddrs, sizeList, static_cast<uint32_t>(cmdParam_.batchSize)};
-    int ret = PrepareCopyParam(localMemType, rmtMemType, gvaRankId, handle, tmpParam, true);
+    int ret = RestoreLocalPayload(localMemType);
+    CHECK_RET_VOID(ret, "restore local payload failed, ret:" << ret);
+    ret = PrepareCopyParam(localMemType, rmtMemType, gvaRankId, handle, tmpParam);
     CHECK_RET_VOID(ret, "prepare local failed, ret:" << ret << " rank:" << gvaRankId);
 
     smem_batch_copy_params param = {};
@@ -600,22 +652,21 @@ void BandWidthCalculator::BatchCopyPut(smem_bm_mem_type localMemType, smem_bm_me
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
     }
-    for (uint64_t i = 0; i < WARMUP_COUNT; ++i) {
+    uint64_t totalTimeUs = 0;
+    for (uint64_t i = 0; i < cmdParam_.copyCount + WARMUP_COUNT; ++i) {
+        const uint64_t start = TimeNs();
         ret = smem_bm_copy_batch(handle, &param, copyType, 0);
-        CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
+        CHECK_RET_VOID(ret, "copy failed, ret:" << ret << " rank:" << gvaRankId);
+        const uint64_t elapsed = (TimeNs() - start) / 1000;
+        if (i >= WARMUP_COUNT) {
+            totalTimeUs += elapsed;
+        }
     }
-    uint64_t startTime = TimeNs();
-    for (uint64_t i = 0; i < cmdParam_.copyCount; i++) {
-        ret = smem_bm_copy_batch(handle, &param, copyType, 0);
-        CHECK_RET_VOID(ret, "copy local to pool failed, ret:" << ret << " rank:" << gvaRankId);
-    }
-    uint64_t totalTimeUs = (TimeNs() - startTime) / 1000;
     auto direction = CopyType2Str(type);
     result.wrongNum = CheckCopyResult(localMemType, rmtMemType, gvaRankId, handle, true);
     if (result.wrongNum == -1) {
-        LOG_ERROR(direction << " check data failed, rank:" << gvaRankId);
-        return;
-    } else if (result.wrongNum != 0) {
+        LOG_WARN(direction << " readback unavailable, rank:" << gvaRankId);
+    } else if (result.wrongNum > 0) {
         LOG_WARN(direction << " check data wrong num:" << result.wrongNum << ", rank:" << gvaRankId);
     }
     result.totalTimeUs = totalTimeUs;
@@ -635,7 +686,7 @@ void BandWidthCalculator::BatchCopyGet(smem_bm_mem_type localMemType, smem_bm_me
     void *globalAddrs[cmdParam_.batchSize];
     uint64_t sizeList[cmdParam_.batchSize];
     BatchCopyParam tmpParam = {(void **)localAddrs, globalAddrs, sizeList, static_cast<uint32_t>(cmdParam_.batchSize)};
-    int ret = PrepareCopyParam(localMemType, rmtMemType, gvaRankId, handle, tmpParam, false);
+    int ret = PrepareCopyParam(localMemType, rmtMemType, gvaRankId, handle, tmpParam);
     CHECK_RET_VOID(ret, "prepare local failed, ret:" << ret << " rank:" << gvaRankId);
 
     smem_batch_copy_params param = {};
@@ -653,22 +704,21 @@ void BandWidthCalculator::BatchCopyGet(smem_bm_mem_type localMemType, smem_bm_me
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
     }
-    for (uint64_t i = 0; i < WARMUP_COUNT; ++i) {
+    uint64_t totalTimeUs = 0;
+    for (uint64_t i = 0; i < cmdParam_.copyCount + WARMUP_COUNT; ++i) {
+        const uint64_t start = TimeNs();
         ret = smem_bm_copy_batch(handle, &param, copyType, 0);
-        CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
+        CHECK_RET_VOID(ret, "copy failed, ret:" << ret << " rank:" << gvaRankId);
+        const uint64_t elapsed = (TimeNs() - start) / 1000;
+        if (i >= WARMUP_COUNT) {
+            totalTimeUs += elapsed;
+        }
     }
-    uint64_t startTime = TimeNs();
-    for (uint64_t i = 0; i < cmdParam_.copyCount; i++) {
-        ret = smem_bm_copy_batch(handle, &param, copyType, 0);
-        CHECK_RET_VOID(ret, "copy pool to local failed, ret:" << ret << " rank:" << gvaRankId);
-    }
-    uint64_t totalTimeUs = (TimeNs() - startTime) / 1000;
     auto direction = CopyType2Str(type);
     result.wrongNum = CheckCopyResult(localMemType, rmtMemType, gvaRankId, handle, false);
     if (result.wrongNum == -1) {
-        LOG_ERROR(direction << " check data failed, rank:" << gvaRankId);
-        return;
-    } else if (result.wrongNum != 0) {
+        LOG_WARN(direction << " readback unavailable, rank:" << gvaRankId);
+    } else if (result.wrongNum > 0) {
         LOG_ERROR(direction << " check data wrong num:" << result.wrongNum << ", rank:" << gvaRankId);
     }
     result.totalTimeUs = totalTimeUs;

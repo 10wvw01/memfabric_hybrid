@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-COMMON_ARGS = ("-bw -t all -cc 100 -bs 1 -hbm-size 268435456 -ip tcp://127.0.0.1:28620").split()
+COMMON_ARGS = ("-bw -cc 100 -bs 1 -hbm-size 268435456 -ip tcp://127.0.0.1:28620").split()
 
 
 def main():
@@ -20,11 +20,13 @@ def main():
     binary = args.binary.resolve(strict=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)
     records = []
-    for size, repeat in itertools.product((2097152, 16777216), range(1, 4)):
-        name = f"size-{size}-repeat-{repeat}"
+    for size, kind, repeat in itertools.product((2097152, 16777216), ("all", "h2d", "d2h"), range(1, 4)):
+        name = f"size-{size}-{kind}-repeat-{repeat}"
         command = [
             str(binary),
             *COMMON_ARGS,
+            "-t",
+            kind,
             "-s",
             str(size),
             "-d",

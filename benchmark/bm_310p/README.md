@@ -1,8 +1,8 @@
-# 310P 单节点 BM 池间带宽测试
+# 310P 单节点 BM SDMA 带宽测试
 
-参考上游最新 BM 用例，从已经建立的池中取得本地端点。
-设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用 HOST_SHM，为各 rank 建立共享主机内存。
-程序接受单节点 2 或 4 个 rank 的配置；本次实机测试使用 2 个 rank。
+按上游 BM 的 SDMA 用例选择内存端点、地址偏移和计时方式。
+设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
+程序接受单节点 2 或 4 个 rank 的配置；本次实机验证使用 TP2。
 
 ## 构建
 
@@ -16,130 +16,134 @@ export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$PWD/outpu
 ## 运行
 
 rank i 使用 `-d+i` 对应的设备；`-ws` 与 `-lrs` 必须同为 2 或 4，`-rs` 必须为 0。
-两个池的每 rank 大小均要求 2MiB 对齐，并覆盖两倍的 `copy_size × batch_size`。
-HOST_SHM 池要求可用共享内存容量大于 `rank 数 × dram-size`；16MiB 数据块、2-rank 至少需要 64MiB，并保留运行余量。
-
-以下命令使用同卡 dev2/dev3，跨卡可选择空闲的相邻设备，例如 dev1/dev2：
+两类池的每 rank 大小均要求 2MiB 对齐，且覆盖两倍的 `copy_size × batch_size`。
+HOST_SHM 池需要大于 `rank 数 × dram-size` 的可用共享内存容量，并保留运行余量。
 
 ```bash
 output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 100 -bs 1 \
-  -d 2 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 33554432 \
+  -d 6 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 33554432 \
   -ip tcp://127.0.0.1:28620
 ```
 
 `-t` 支持 `h2d/d2h/h2rd/h2rh/d2rd/d2rh/rh2d/rh2h/rd2d/rd2h/all`。
-`all` 包含全部十个方向；H2D、D2H 测量同一 rank 的两类池之间的拷贝。
+与上游一致，`all` 跳过本机 H2D、D2H；这两个方向用 `-t h2d`、`-t d2h` 单独测量。
 
-## 池内存的分配与布局
+## Host 缓冲区、Host 池与 Device 内存的来源
 
-设备池由 `smem_bm_create` 创建，跨卡共享要求各 rank 使用 P2P_DDR；
-普通设备 DDR 回退和旧共享描述符限于同卡共享。
-Host 池由独立的 HOST_SHM 实体创建，可以通过 CPU 访问其本地映射。
-
-两端地址都来自池：先用 `smem_bm_ptr_by_mem_type` 获取 GVA，
-再用 `smem_bm_gva_to_va` 取得本 rank 的本地 Host 或 Device 映射。
-每个 rank 的两类池均按以下方式划分，令 `len = copy_size × batch_size`：
-
-```text
-池内 [0, len)       源区：建池后填入本 rank 的数据
-池内 [len, 2×len)   目的区：接收本机或对端拷贝
-```
-
-源区和目的区分离，两个 rank 并发写入时保持各自源数据稳定。
-初始化和校验使用的临时 Host 内存位于计时范围外。
-Host 端使用建池时确定的 HOST_SHM 内存，程序按这套固定内存配置测量带宽。
-
-## 310P 池地址映射与拷贝方向
-
-下表中 i 表示当前 rank，j 表示 `(i+1) % rank 数`。
-R 表示另一个 rank；同卡使用 Duo 卡的两个 die，跨卡使用同一节点两张卡上的设备。
-输出中的 `HBM` 表示设备池类别，310P 实际分配 P2P_DDR 或普通设备 DDR。
-
-| 方向 | 执行路径（两端均为内存池） | benchmark copyType |
+| 对象 | 当前 SDMA 用例的分配或取址方式 | 用途 |
 |---|---|---|
-| H2D | rank i【Host 池源区】→ rank i【设备池目的区】 | `SMEMB_COPY_H2G` |
-| D2H | rank i【设备池源区】→ rank i【Host 池目的区】 | `SMEMB_COPY_L2G` |
-| H2RD | rank i【Host 池源区】→ rank j【设备池目的区】 | `SMEMB_COPY_H2G` |
-| H2RH | rank i【Host 池源区】→ rank j【Host 池目的区】 | `SMEMB_COPY_H2G` |
-| D2RD | rank i【设备池源区】→ rank j【设备池目的区】 | `SMEMB_COPY_L2G` |
-| D2RH | rank i【设备池源区】→ rank j【Host 池目的区】 | `SMEMB_COPY_L2G` |
-| RH2D | rank j【Host 池源区】→ rank i【设备池目的区】 | `SMEMB_COPY_G2L` |
-| RH2H | rank j【Host 池源区】→ rank i【Host 池目的区】 | `SMEMB_COPY_G2H` |
-| RD2D | rank j【设备池源区】→ rank i【设备池目的区】 | `SMEMB_COPY_G2L` |
-| RD2H | rank j【设备池源区】→ rank i【Host 池目的区】 | `SMEMB_COPY_G2H` |
+| Host 缓冲区（pinned） | `aclrtMallocHost` 独立分配 | 本地 Host 端点；另有独立的 pinned 校验读回缓冲区 |
+| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；310P 兼容路径也使用普通 Host 中转，中转耗时计入测量 |
+| Host 内存池 | `smem_bm_create` 创建 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
+| Device 缓冲区 | 设备池 GVA 经 `smem_bm_gva_to_va` 转换的本地映射 | 本地 Device 端点，与设备池属于同一分配对象 |
+| Device 内存池 | `smem_bm_create` 创建，310P HAL 分配设备 DDR | 提供本机和对端设备池地址 |
 
-copyType 中的 local 端使用池内存的本地映射，地址来源见
-[`PrepareLocalMem`](band_width_calculator.cpp)。
-两类池分属独立实体，按被访问的池选择句柄，沿用本地映射到池 GVA 的拷贝接口。
-4-rank 按相邻 rank 环状传输；2-rank 时 j 为另一 rank。
+本地 Host 端固定使用 pinned 内存，与上游 SDMA 分支一致。
+本地 Device 端从设备池取址，取址实现见 [`PrepareLocalMem`](band_width_calculator.cpp)。
+跨卡共享要求各 rank 使用 P2P_DDR；普通设备 DDR 回退和旧共享描述符限于同卡共享。
+
+## SDMA 拷贝方向与地址布局
+
+令 `len = copy_size × batch_size`，本地 Device 端使用设备池首个 batch 的映射地址。
+池内 `[len, 2×len)` 为被访问的区间；本地 pinned Host 缓冲区大小为 len。
+
+- Put：本地端点 `[0,len)` → 目标池 `[len,2×len)`，计时前恢复本地待发送数据
+- Get：对端池 `[len,2×len)` → 本地端点 `[0,len)`
+- Put 校验使用发送前保存的数据；Get 校验对比本地读回数据与对端对应区间
+
+以下 i 表示当前 rank，j 表示 `(i+1) % rank 数`：
+
+| 方向 | 执行路径 |
+|---|---|
+| H2D | rank i pinned Host 缓冲区 → rank i【设备内存池 len 区间】 |
+| D2H | rank i【设备内存池首区间映射】→ rank i【Host 内存池 len 区间】 |
+| H2RD | rank i pinned Host 缓冲区 → 普通 Host 中转 → rank j【设备内存池 len 区间】 |
+| H2RH | rank i pinned Host 缓冲区 → rank j【Host 内存池 len 区间】 |
+| D2RD | rank i【设备内存池首区间映射】→ rank j【设备内存池 len 区间】 |
+| D2RH | rank i【设备内存池首区间映射】→ rank j【Host 内存池 len 区间】 |
+| RH2D | rank j【Host 内存池 len 区间】→ rank i【设备内存池首区间映射】 |
+| RH2H | rank j【Host 内存池 len 区间】→ rank i pinned Host 缓冲区 |
+| RD2D | rank j【设备内存池 len 区间】→ rank i【设备内存池首区间映射】 |
+| RD2H | rank j【设备内存池 len 区间】→ 普通 Host 中转 → rank i pinned Host 缓冲区 |
+
+表中的“首区间”为 `[0,len)`，“len 区间”为 `[len,2×len)`。
+R 表示另一个 rank，同卡使用 Duo 卡的两个 die，跨卡使用同节点两张卡上的设备。
+输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
+310P pinned Host 访问导入的对端设备映射时，复用普通 Host 内存中转；
+H2RD、RD2H 的中转耗时计入测量，中转实现见
+[`HostDataOpAclMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_acl_memcpy.cpp)。
 
 ## 计时与重复采集
 
-每个方向固定预热 10 次，随后用 CPU 单调时钟计量 `-cc` 次批量拷贝。
-每批等待完成，两个 rank 并发执行并各自计时，初始化、预热、校验和 rank 屏障在计时范围外。
+与上游一致，前 10 次拷贝预热，随后逐次计量 `-cc` 次批量拷贝并累加微秒耗时。
+每批等待完成，两个 rank 并发执行并各自计时，数据恢复、预热、校验和屏障位于计时范围外。
 带宽按 `copy_size × batch_size × copy_count / total_time_us / 1000` 计算，单位 GB/s。
-拷贝失败、结果缺失或校验失败时返回非零；某个子进程失败后终止本次测试的其余子进程。
+校验读回失败时 WrongBytes 记为 -1 并保留带宽；发生数据不一致、拷贝失败或结果缺失时返回非零。
 
-`run_perf.py` 固定覆盖 2MiB、16MiB，每项重复三轮，每轮测量 100 次。
+`run_perf.py` 覆盖 2MiB、16MiB，分别运行 all、h2d、d2h，各重复三轮。
 每 rank 设备池为 256MiB，Host 池为数据块大小的两倍，batch=1。
 脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码；同卡和跨卡依次运行：
 
 ```bash
 python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
-  --device-start 2 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-pool-same-card
+  --device-start 6 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-same-card
 python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
-  --device-start 1 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-pool-cross-card
+  --device-start 1 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-cross-card
 ```
 
-## 310P 专用测试与上游 BM 测试的配置区别
+## 310P 专用测试与上游 SDMA 用例的对应关系
 
-| 项目 | 上游最新 `benchmark/bm` | 310P 版 |
+| 项目 | 上游 SDMA 用例 | 310P 版 |
 |---|---|---|
-| 本地 Device 端 | 设备池的本地映射 | 设备池的本地映射 |
-| 本地 Host 端 | SDMA 使用独立 pinned 内存，其他后端使用 Host 池映射 | 使用 HOST_SHM 池的本地映射 |
-| 建池方式 | 一个实体创建 Host 和 Device 两类池 | 设备池 SDMA、Host 池 HOST_SHM，两个独立实体 |
-| 运行范围 | 多种后端，同节点或跨节点 | 单节点 2/4-rank，设备间通过 SDMA 路径传输 |
-| `-t all` | 跳过本机 H2D、D2H | 保留全部十个方向 |
-| 数据布局 | 区分源、目的和校验区域 | 区分池内源区、目的区，临时校验内存置于计时范围外 |
+| 本地 Host 端 | 独立 pinned 内存 | 相同 |
+| 本地 Device 端 | 设备池的本地映射 | 相同 |
+| Put/Get 偏移 | 本地首区间与池内 len 区间 | 相同 |
+| 计时 | 预热 10 次，逐次计时后累加 | 相同 |
+| all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
+| 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
+| 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
+| pinned 对端设备访问 | 由目标硬件后端执行 | 310P 使用普通 Host 中转兼容对端设备映射 |
 
-## 本次 TP2 池间实测带宽（2026-12-01）
+## 本次 TP2 SDMA 实测带宽（2026-12-01）
 
 硬件为 Atlas 300I Duo（Ascend310P3），运行环境为 CANN 9.1.0。
-同卡使用 dev2/dev3，跨卡使用 dev1/dev2，设备顺序对应 rank 0/rank 1。
-每项重复三轮，batch=1，预热 10 次后测量 100 次，每 rank 设备池 256MiB、Host 池为数据块大小的两倍。
-下表单位为 GB/s，每格为 rank 0 / rank 1 各自三轮带宽的中位数，保留三位小数；
-每一行均执行上方路径表中的池内源区到池内目的区拷贝。
+同卡使用 dev6/dev7，跨卡使用 dev1/dev2，设备顺序分别对应 rank 0/rank 1。
+本地 Host 端固定为 pinned 缓冲区，本地 Device 端固定为设备池映射。
+每项重复三轮，预热 10 次后测量 100 次，batch=1；每 rank 设备池 256MiB，Host 池为数据块大小的两倍。
+all 与单独的 h2d、d2h 共运行 36 次，覆盖十个方向。
 
-原始命令和日志保存在测试环境的
-`/workspace/my-logs-dir/memfabric_hybrid/bm-pool-local-20261201/perf-2rank-same-card`
-及同级的 `perf-2rank-cross-card`。
+下表单位为 GB/s，每格为 rank 0 / rank 1 各自三轮带宽的中位数，保留三位小数。
+每行执行路径见上方方向表；H2RD、RD2H 包含 310P 普通 Host 中转耗时。
+原始命令和日志位于测试环境的
+`/workspace/my-logs-dir/memfabric_hybrid/bm-upstream-sdma-20261201/perf-same-card`
+及同级的 `perf-cross-card`。
 
 ### 2MiB 数据块
 
 | 方向 | 同卡：rank 0 / rank 1 | 跨卡：rank 0 / rank 1 |
 |---|---|---|
-| H2D | 5.426 / 5.434 | 6.049 / 6.468 |
-| D2H | 6.006 / 6.005 | 5.967 / 6.546 |
-| H2RD | 5.652 / 5.650 | 6.424 / 6.038 |
-| H2RH | 21.371 / 21.705 | 21.018 / 19.839 |
-| D2RD | 10.228 / 10.157 | 6.877 / 9.086 |
-| D2RH | 6.004 / 6.002 | 5.966 / 6.482 |
-| RH2D | 5.697 / 5.703 | 6.107 / 6.522 |
-| RH2H | 21.326 / 21.395 | 18.249 / 18.349 |
-| RD2D | 10.680 / 10.599 | 3.636 / 7.691 |
-| RD2H | 6.111 / 6.118 | 6.358 / 5.847 |
+| H2D | 4.608 / 4.267 | 4.374 / 5.392 |
+| D2H | 3.762 / 3.731 | 5.747 / 6.255 |
+| H2RD | 3.206 / 3.217 | 4.723 / 4.534 |
+| H2RH | 21.250 / 21.248 | 21.816 / 22.052 |
+| D2RD | 9.970 / 9.822 | 6.730 / 8.888 |
+| D2RH | 3.655 / 3.654 | 5.857 / 6.347 |
+| RH2D | 3.460 / 3.460 | 6.074 / 6.433 |
+| RH2H | 23.548 / 26.533 | 18.863 / 18.266 |
+| RD2D | 10.323 / 10.265 | 3.552 / 7.553 |
+| RD2H | 0.493 / 0.493 | 1.661 / 1.604 |
 
 ### 16MiB 数据块
 
 | 方向 | 同卡：rank 0 / rank 1 | 跨卡：rank 0 / rank 1 |
 |---|---|---|
-| H2D | 7.334 / 7.340 | 6.430 / 6.372 |
-| D2H | 7.179 / 7.202 | 6.270 / 6.272 |
-| H2RD | 7.246 / 7.207 | 6.809 / 6.948 |
-| H2RH | 15.845 / 16.007 | 15.459 / 15.512 |
-| D2RD | 15.494 / 15.446 | 9.356 / 12.635 |
-| D2RH | 7.027 / 7.109 | 6.188 / 6.189 |
-| RH2D | 6.753 / 6.757 | 6.556 / 6.452 |
-| RH2H | 15.931 / 15.978 | 16.123 / 16.107 |
-| RD2D | 16.492 / 16.453 | 4.160 / 10.544 |
-| RD2H | 6.718 / 6.722 | 6.301 / 6.299 |
+| H2D | 9.809 / 9.325 | 9.675 / 15.211 |
+| D2H | 3.816 / 3.816 | 6.534 / 6.554 |
+| H2RD | 4.896 / 5.113 | 8.561 / 5.971 |
+| H2RH | 17.012 / 14.241 | 14.017 / 14.166 |
+| D2RD | 15.330 / 15.320 | 9.399 / 12.672 |
+| D2RH | 4.111 / 4.119 | 6.643 / 6.748 |
+| RH2D | 4.035 / 4.029 | 6.991 / 6.832 |
+| RH2H | 12.274 / 14.548 | 13.801 / 13.747 |
+| RD2D | 16.390 / 16.283 | 4.161 / 10.551 |
+| RD2H | 1.618 / 1.619 | 4.589 / 3.993 |

@@ -96,8 +96,9 @@ private:
     smem_bm_t HandleForRmt(smem_bm_mem_type rmtMemType) const;
 
     int32_t PrepareLocalMem(uint32_t rankId);
+    int32_t RestoreLocalPayload(smem_bm_mem_type localMemType);
     int32_t PrepareCopyParam(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType, uint32_t gvaRankId,
-                             smem_bm_t handle, BatchCopyParam &param, bool isPut);
+                             smem_bm_t handle, BatchCopyParam &param);
     int64_t CheckCopyResult(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType, uint32_t gvaRankId,
                             smem_bm_t handle, bool isPut);
 
@@ -130,6 +131,7 @@ private:
     bool isMaster_ = false;
     void *localDram_ = nullptr;
     void *localHbm_ = nullptr;
+    void *readbackScratch_ = nullptr;
     smem_bm_t hbmHandle_ = nullptr;   // entity 0: HBM 池(SDMA op 位, 310P HAL VMM 链路)
     smem_bm_t dramHandle_ = nullptr;  // entity 1: DRAM 池(HOST_SHM, 独立 entity)
     std::vector<uint8_t> expected_;

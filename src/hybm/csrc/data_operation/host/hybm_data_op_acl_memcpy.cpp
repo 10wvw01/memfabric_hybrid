@@ -17,6 +17,7 @@
 #include "hybm_data_op.h"
 #include "hybm_va_manager.h"
 #include "hybm_stream_manager.h"
+#include <cstring>
 
 namespace ock {
 namespace mf {
@@ -172,8 +173,53 @@ Result HostDataOpAclMemcpy::CopyD2D(void *dest, const void *src, uint64_t length
     return ret;
 }
 
+bool HostDataOpAclMemcpy::NeedsHostStaging(const void *host, const void *device) const noexcept
+{
+    if (DlAclApi::GetAscendSocType() != ASCEND_310P) {
+        return false;
+    }
+    auto &manager = HybmVaManager::GetInstance();
+    auto deviceInfo = manager.QueryAddr(reinterpret_cast<uint64_t>(device));
+    auto hostVa = reinterpret_cast<uint64_t>(host);
+    return deviceInfo.memType == HYBM_MEM_TYPE_DEVICE && deviceInfo.importedRankId != INVALID_RANK_ID &&
+           hostVa >= HYBM_HBM_START_ADDR && hostVa < HYBM_HBM_END_ADDR;
+}
+
+Result HostDataOpAclMemcpy::CopyWithHostStaging(void *dest, const void *src, uint64_t length, int32_t kind,
+                                                void *stream) noexcept
+{
+    // 310P固定Host地址与对端设备映射直接拷贝会访问本地设备，使用普通Host缓冲区中转。
+    if (hostStaging_.size() < length) {
+        hostStaging_.resize(length);
+    }
+    void *deviceDest = dest;
+    const void *deviceSrc = src;
+    if (kind == ACL_MEMCPY_HOST_TO_DEVICE) {
+        std::memcpy(hostStaging_.data(), src, length);
+        deviceSrc = hostStaging_.data();
+    } else {
+        deviceDest = hostStaging_.data();
+    }
+    auto copyStream = stream == nullptr ? stream_ : stream;
+    auto ret = DlAclApi::AclrtMemcpyAsync(deviceDest, length, deviceSrc, length, kind, copyStream);
+    if (ret == BM_OK) {
+        ret = stream == nullptr ? SyncStream() : DlAclApi::AclrtSynchronizeStream(stream);
+    }
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("Host中转拷贝失败 rank:" << rankId_ << " size:" << length << " kind:" << kind << " ret:" << ret);
+        return ret;
+    }
+    if (kind == ACL_MEMCPY_DEVICE_TO_HOST) {
+        std::memcpy(dest, hostStaging_.data(), length);
+    }
+    return BM_OK;
+}
+
 Result HostDataOpAclMemcpy::CopyH2D(void *dest, const void *src, uint64_t length) noexcept
 {
+    if (NeedsHostStaging(src, dest)) {
+        return CopyWithHostStaging(dest, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
+    }
     auto ret = DlAclApi::AclrtMemcpyAsync(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE, stream_);
     if (ret != BM_OK) {
         BM_LOG_WARN("AclrtMemcpyAsync(H2D) failed, ret:" << ret << " rankId:" << rankId_ << " dst:" << dest
@@ -199,6 +245,9 @@ Result HostDataOpAclMemcpy::CopyH2D(void *dest, const void *src, uint64_t length
 
 Result HostDataOpAclMemcpy::CopyD2H(void *dest, const void *src, uint64_t length) noexcept
 {
+    if (NeedsHostStaging(dest, src)) {
+        return CopyWithHostStaging(dest, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
+    }
     int32_t curDevice = -1;
     DlAclApi::AclrtGetDevice(&curDevice);
     auto ret = DlAclApi::AclrtMemcpyAsync(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST, stream_);
@@ -282,8 +331,30 @@ Result HostDataOpAclMemcpy::BatchCopyD2D(hybm_batch_copy_params &params) noexcep
     return BM_OK;
 }
 
+Result HostDataOpAclMemcpy::BatchCopyWithHostStaging(hybm_batch_copy_params &params, int32_t kind) noexcept
+{
+    for (uint32_t i = 0; i < params.batchSize; ++i) {
+        auto ret = kind == ACL_MEMCPY_HOST_TO_DEVICE
+                       ? CopyH2D(params.destinations[i], params.sources[i], params.dataSizes[i])
+                       : CopyD2H(params.destinations[i], params.sources[i], params.dataSizes[i]);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    return BM_OK;
+}
+
 Result HostDataOpAclMemcpy::BatchCopyNonD2D(hybm_batch_copy_params &params, int32_t kind) noexcept
 {
+    bool needsStaging = false;
+    for (uint32_t i = 0; i < params.batchSize; ++i) {
+        auto host = kind == ACL_MEMCPY_HOST_TO_DEVICE ? params.sources[i] : params.destinations[i];
+        auto device = kind == ACL_MEMCPY_HOST_TO_DEVICE ? params.destinations[i] : params.sources[i];
+        needsStaging = needsStaging || NeedsHostStaging(host, device);
+    }
+    if (needsStaging) {
+        return BatchCopyWithHostStaging(params, kind);
+    }
     /* same pattern as BatchCopyD2D: batch submit then single SyncStream,
      * with per-item sync fallback on stream sync failure */
     for (uint32_t i = 0; i < params.batchSize; ++i) {
@@ -337,6 +408,12 @@ Result HostDataOpAclMemcpy::DataCopyAsync(hybm_copy_params &params, hybm_data_co
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
     TransformVa(params.src, params.dest, direction);
+    if (IsH2DDirection(direction) && NeedsHostStaging(params.src, params.dest)) {
+        return CopyWithHostStaging(params.dest, params.src, params.dataSize, ACL_MEMCPY_HOST_TO_DEVICE, options.stream);
+    }
+    if (IsD2HDirection(direction) && NeedsHostStaging(params.dest, params.src)) {
+        return CopyWithHostStaging(params.dest, params.src, params.dataSize, ACL_MEMCPY_DEVICE_TO_HOST, options.stream);
+    }
     if (options.stream != nullptr) {
         if (IsD2DDirection(direction)) {
             return DlAclApi::AclrtMemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,

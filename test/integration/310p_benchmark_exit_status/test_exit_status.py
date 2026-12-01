@@ -43,7 +43,7 @@ int aclInit(const char *config)
     }
     const char *mode = getenv("MF_BM_TEST_MODE");
     if (strcmp(mode, "peer_wait") == 0) return 0;
-    if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0 || strcmp(mode, "pool_paths") == 0) {
+    if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0 || strcmp(mode, "sdma_paths") == 0 || strcmp(mode, "readback_error") == 0) {
         int (*real_init)(const char *) = dlsym(RTLD_NEXT, "aclInit");
         return real_init(config);
     }
@@ -60,16 +60,25 @@ int aclrtSetDevice(int device)
     return real_set(device);
 }
 
-static unsigned char *host_pool = NULL;
+static unsigned char *host_buffer = NULL;
 static unsigned char *device_pool = NULL;
+
+int aclrtMallocHost(void **ptr, size_t size)
+{
+    int (*real_malloc)(void **, size_t) = dlsym(RTLD_NEXT, "aclrtMallocHost");
+    int result = real_malloc(ptr, size);
+    if (result == 0 && strcmp(getenv("MF_BM_TEST_MODE"), "sdma_paths") == 0 && host_buffer == NULL) {
+        host_buffer = *ptr;
+    }
+    return result;
+}
 
 int32_t smem_bm_gva_to_va(smem_bm_t handle, void *gva, smem_bm_mem_type_t mem_type, void **va)
 {
     int32_t (*real_map)(smem_bm_t, void *, smem_bm_mem_type_t, void **) =
         dlsym(RTLD_NEXT, "smem_bm_gva_to_va");
     int32_t result = real_map(handle, gva, mem_type, va);
-    if (result == 0 && strcmp(getenv("MF_BM_TEST_MODE"), "pool_paths") == 0) {
-        if (mem_type == SMEM_MEM_TYPE_LOCAL_HOST) host_pool = *va;
+    if (result == 0 && strcmp(getenv("MF_BM_TEST_MODE"), "sdma_paths") == 0) {
         if (mem_type == SMEM_MEM_TYPE_LOCAL_DEVICE) device_pool = *va;
     }
     return result;
@@ -79,14 +88,13 @@ int32_t smem_bm_copy_batch(smem_bm_t handle, smem_batch_copy_params_t *params,
                           smem_bm_copy_type_t type, uint32_t flags)
 {
     if (strcmp(getenv("MF_BM_TEST_MODE"), "copy_error") == 0) return -1;
-    if (strcmp(getenv("MF_BM_TEST_MODE"), "pool_paths") == 0) {
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "sdma_paths") == 0) {
         bool is_put = type == SMEMB_COPY_H2G || type == SMEMB_COPY_L2G;
-        unsigned char *base = type == SMEMB_COPY_L2G || type == SMEMB_COPY_G2L ? device_pool : host_pool;
+        unsigned char *base = type == SMEMB_COPY_L2G || type == SMEMB_COPY_G2L ? device_pool : host_buffer;
         if (base == NULL) return -1;
-        uint64_t len = params->batchSize * params->dataSizes[0];
         for (uint32_t i = 0; i < params->batchSize; ++i) {
             void *local = is_put ? params->sources[i] : params->destinations[i];
-            if (local != base + (is_put ? 0 : len) + i * params->dataSizes[i]) return -1;
+            if (local != base + i * params->dataSizes[i]) return -1;
         }
     }
     int32_t (*real_copy)(smem_bm_t, smem_batch_copy_params_t *, smem_bm_copy_type_t, uint32_t) =
@@ -96,6 +104,7 @@ int32_t smem_bm_copy_batch(smem_bm_t handle, smem_batch_copy_params_t *params,
 
 int32_t smem_bm_copy(smem_bm_t handle, smem_copy_params_t *params, smem_bm_copy_type_t type, uint32_t flags)
 {
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "readback_error") == 0) return -1;
     int32_t (*real_copy)(smem_bm_t, smem_copy_params_t *, smem_bm_copy_type_t, uint32_t) =
         dlsym(RTLD_NEXT, "smem_bm_copy");
     int32_t result = real_copy(handle, params, type, flags);
@@ -162,7 +171,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             str(ARGS.binary),
             "-bw",
             "-t",
-            "h2d" if hardware and mode != "pool_paths" else "all",
+            "h2d" if hardware and mode != "sdma_paths" else "all",
             "-s",
             "4096",
             "-cc",
@@ -189,13 +198,14 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             (ARGS.log_dir / (mode + ".json")).write_text(
                 json.dumps({"command": command, "exit": result.returncode}, indent=2)
             )
-        if mode == "pool_paths":
+        if mode in ("sdma_paths", "readback_error"):
             self.assertEqual(result.returncode, 0, output)
-            self.assertIn("memory:pool_to_pool", output)
+            self.assertIn("host_mem:pinned  device_mem:pool", output)
             directions = {"H2D", "D2H", "H2RD", "H2RH", "D2RD", "D2RH", "RH2D", "RH2H", "RD2D", "RD2H"}
             rows = [line.split() for line in output.splitlines() if line.split() and line.split()[0] in directions]
-            self.assertEqual(len(rows), 20, output)
-            self.assertTrue(all(row[-1] == "0" for row in rows), output)
+            self.assertEqual(len(rows), 16 if mode == "sdma_paths" else 2, output)
+            expected = "0" if mode == "sdma_paths" else "-1"
+            self.assertTrue(all(row[-1] == expected for row in rows), output)
         else:
             self.assertGreater(result.returncode, 0, output)
         return output
@@ -232,10 +242,15 @@ class BenchmarkExitStatusTest(unittest.TestCase):
         output = self.run_case("data_error", hardware=True)
         self.assertIn("data check failed", output)
 
-    def test_pool_addresses_and_non_overlapping_regions(self):
+    def test_sdma_buffer_origins_and_layout(self):
         if not ARGS.hardware:
             self.skipTest("requires --hardware")
-        self.run_case("pool_paths", hardware=True)
+        self.run_case("sdma_paths", hardware=True)
+
+    def test_readback_failure_retains_bandwidth(self):
+        if not ARGS.hardware:
+            self.skipTest("requires --hardware")
+        self.run_case("readback_error", hardware=True)
 
     def test_rejects_nonlocal_or_unsupported_rank_configuration(self):
         for extra in [("-ws", "1", "-lrs", "1"), ("-ws", "8", "-lrs", "8"), ("-ws", "4", "-lrs", "2"), ("-rs", "1")]:
