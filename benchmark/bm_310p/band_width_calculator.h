@@ -57,7 +57,6 @@ typedef struct {
     uint32_t localRankSize{2};
     uint32_t localRankStart{0};
     uint64_t copyCount{1000};
-    uint64_t warmupCount{5};
     uint64_t copySize{1024};
     uint64_t batchSize{1};
     uint32_t deviceId{0};

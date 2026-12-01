@@ -28,6 +28,7 @@
 const uint32_t POOL_ALIGN_SIZE = 2UL * 1024UL * 1024UL; // HAL VMM 段要求 2M 对齐
 const uint16_t BARRIOR_PORT = 21666U;
 constexpr int32_t DIRECTION_TYPE_NUM_MAX = static_cast<int32_t>(CopyType::ALL_DIRECTION);
+constexpr uint32_t WARMUP_COUNT = 5;
 
 using OptFunc = void (BandWidthCalculator::*)(BarrierUtil *, uint32_t, uint32_t, BwTestResult *);
 
@@ -66,9 +67,6 @@ int64_t CheckData(void *base, void *ptr, uint32_t len)
     int32_t *arr2 = (int32_t *)ptr;
     for (uint32_t i = 0; i < len / sizeof(int); i++) {
         if (arr1[i] != arr2[i]) {
-            if (wrongNum == 0) {
-                LOG_ERROR("first data mismatch, word:" << i << " expected:" << arr1[i] << " actual:" << arr2[i]);
-            }
             wrongNum++;
         }
     }
@@ -510,7 +508,7 @@ void BandWidthCalculator::PrintResult(std::vector<BwTestResult> &results)
 
     std::cout << std::endl
               << "  copy_size:" << results[0].copySize << "  copy_count:" << results[0].copyCount
-              << "  warmup_count:" << cmdParam_.warmupCount << "  batch_size:" << results[0].batchSize
+              << "  warmup_count:" << WARMUP_COUNT << "  batch_size:" << results[0].batchSize
               << "  host_mem:" << (cmdParam_.hostMemPinned ? "pinned" : "pageable") << std::endl;
     std::cout << "----------------------------------------------------------"
                  "Band Width Test(310P dual pool)----------------------------------------------------------\n";
@@ -656,7 +654,7 @@ void BandWidthCalculator::BatchCopyPut(smem_bm_mem_type localMemType, smem_bm_me
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
     }
-    for (uint64_t i = 0; i < cmdParam_.warmupCount; ++i) {
+    for (uint64_t i = 0; i < WARMUP_COUNT; ++i) {
         ret = smem_bm_copy_batch(handle, &param, copyType, 0);
         CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
     }
@@ -709,7 +707,7 @@ void BandWidthCalculator::BatchCopyGet(smem_bm_mem_type localMemType, smem_bm_me
         LOG_ERROR("localMemType type error, localMemType:" << localMemType << " rmtMemType:" << rmtMemType);
         return;
     }
-    for (uint64_t i = 0; i < cmdParam_.warmupCount; ++i) {
+    for (uint64_t i = 0; i < WARMUP_COUNT; ++i) {
         ret = smem_bm_copy_batch(handle, &param, copyType, 0);
         CHECK_RET_VOID(ret, "warmup copy failed, ret:" << ret << " rank:" << gvaRankId);
     }

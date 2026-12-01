@@ -32,7 +32,6 @@ void PrintHelp()
                  "(h2d,d2h,h2rd,h2rh,d2rd,d2rh,rh2d,rh2h,rd2d,rd2h,all).\n"
                  "    -s,  --size             Specifies block size (default 1024).\n"
                  "    -cc, --copy-count       Specifies copy count (default 1000).\n"
-                 "    -wc, --warmup-count     Specifies untimed warmup count (default 5).\n"
                  "    -bs, --batch-size       Specifies block count (default 1).\n"
                  "    -d,  --device           Specifies starting device ID (default 0).\n"
                  "    -ws, --world-size       Specifies the total number of NPUs (default 2).\n"
@@ -197,11 +196,6 @@ void ParseCmdBw(int argc, char *argv[], BwTestParam &opts)
                 ExitWithError("missing value for " + arg);
             }
             opts.copyCount = ParseUint64(argv[++i], "copy-count");
-        } else if (arg == "-wc" || arg == "--warmup-count") {
-            if (i + 1 >= argc) {
-                ExitWithError("missing value for " + arg);
-            }
-            opts.warmupCount = ParseUint64(argv[++i], "warmup-count");
         } else if (arg == "-bs" || arg == "--batch-size") {
             if (i + 1 >= argc) {
                 ExitWithError("missing value for " + arg);
