@@ -193,9 +193,7 @@ MemSegmentPtr MemSegment::Create(const MemSegmentOptions &options, int entityId)
 
     // Hal not support 1 GB huge pages in A5. This is a temporary solution and will be deleted in the formal solution.
     if (options.flags & HYBM_FLAG_OFFLOAD_GIANT_PAGE) {
-        if (socType_ == AscendSocType::ASCEND_910C) {
-            tmpSeg = std::make_shared<HybmVmmBasedSegment>(options, entityId);
-        } else if (socType_ == AscendSocType::ASCEND_950) {
+        if (socType_ == AscendSocType::ASCEND_910C || socType_ == AscendSocType::ASCEND_950) {
             tmpSeg = std::make_shared<HybmConnBasedSegment>(options, entityId);
         } else {
             BM_LOG_ERROR("Invalid soc type use offload giant page");
@@ -318,14 +316,31 @@ bool MemSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
 Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePtr &slice)
 {
     uint64_t va = reinterpret_cast<uint64_t>(addr);
+    auto &vaManager = HybmVaManager::GetInstance();
+    bool needDeviceVa = (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK) != 0U;
+
+    // feature overlap: offload dram register to bm
+    auto [owner, found] = vaManager.FindAllocByVa(va, HVM_HVA);
+    if (found && !owner.IsImported() && owner.base.memType == HYBM_MEM_TYPE_HOST) {
+        uint64_t hva = owner.base.va[HVM_HVA];
+        uint64_t dva = owner.base.va[HVM_DVA];
+        // VA aliases describe the whole allocation. The transport MR uses only the requested slice.
+        auto ret = vaManager.AddVaInfo({0, dva, hva, owner.base.size, HYBM_MEM_TYPE_HOST});
+        if (ret != BM_OK) {
+            return ret;
+        }
+        slice = std::make_shared<MemSlice>(sliceCount_++, HYBM_MEM_TYPE_HOST, MEM_PT_TYPE_SVM, 0, va, size);
+        return BM_OK;
+    }
+
     hybm_mem_type memType;
-    auto ret = HybmVaManager::GetInstance().GetLocalMemoryType(va, memType);
+    auto ret = vaManager.GetLocalMemoryType(va, memType);
     if (ret != BM_OK) {
         return ret;
     }
     if (memType == HYBM_MEM_TYPE_DEVICE) {
         slice = std::make_shared<MemSlice>(sliceCount_++, memType, MEM_PT_TYPE_SVM, 0, va, size);
-        ret = HybmVaManager::GetInstance().AddVaInfo({0, va, va, size, memType});
+        ret = vaManager.AddVaInfo({0, va, va, size, memType});
         if (ret != 0) {
             BM_LOG_ERROR("add va info failed, va:" << VaToStr(va) << " ret:" << ret);
             return ret;
@@ -333,7 +348,6 @@ Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePt
     } else {
         void *output = nullptr;
 #if defined(ASCEND_NPU)
-        const bool needDeviceVa = (options_.dataOpType & (HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK)) != 0U;
         if (needDeviceVa) {
             ret = DlHalApi::HalHostRegister(const_cast<void *>(addr), size, HOST_MEM_MAP_DEV, logicDeviceId_, &output);
             if (ret != 0) {
@@ -345,7 +359,7 @@ Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePt
 #endif
         auto dva = reinterpret_cast<uint64_t>(output);
         slice = std::make_shared<MemSlice>(sliceCount_++, memType, MEM_PT_TYPE_SVM, 0, va, size);
-        ret = HybmVaManager::GetInstance().AddVaInfo({0, dva, va, size, memType});
+        ret = vaManager.AddVaInfo({0, dva, va, size, memType});
         if (ret != 0) {
             BM_LOG_ERROR("add va info failed, va:" << VaToStr(va) << " ret:" << ret);
 #if defined(ASCEND_NPU)
