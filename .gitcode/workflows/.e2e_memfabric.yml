@@ -12,9 +12,9 @@ jobs:
     name: Test_memfabric_smoke_a2
     timeout-minutes: 15
     select: selected_by_default
-    runs-on: [ self-hosted, default, "npu=2" ]
+    runs-on: [ self-hosted, "memfabric", "npu=2" ]
     container:
-      image: quay.io/ascend/vllm-ascend:nightly-main
+      image: quay.nju.edu.cn/ascend/vllm-ascend:nightly-main
     env:
       py_version: "cp312-cp312"
     steps:
@@ -65,7 +65,7 @@ jobs:
     select: selected_by_default
     runs-on: [ self-hosted, default, "910C=2" ]
     container:
-      image: quay.io/ascend/vllm-ascend:nightly-main-a3
+      image: quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a3
     env:
       py_version: "cp312-cp312"
     steps:
