@@ -43,7 +43,7 @@ int aclInit(const char *config)
     }
     const char *mode = getenv("MF_BM_TEST_MODE");
     if (strcmp(mode, "peer_wait") == 0) return 0;
-    if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0) {
+    if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0 || strcmp(mode, "pool_paths") == 0) {
         int (*real_init)(const char *) = dlsym(RTLD_NEXT, "aclInit");
         return real_init(config);
     }
@@ -60,10 +60,35 @@ int aclrtSetDevice(int device)
     return real_set(device);
 }
 
+static unsigned char *host_pool = NULL;
+static unsigned char *device_pool = NULL;
+
+int32_t smem_bm_gva_to_va(smem_bm_t handle, void *gva, smem_bm_mem_type_t mem_type, void **va)
+{
+    int32_t (*real_map)(smem_bm_t, void *, smem_bm_mem_type_t, void **) =
+        dlsym(RTLD_NEXT, "smem_bm_gva_to_va");
+    int32_t result = real_map(handle, gva, mem_type, va);
+    if (result == 0 && strcmp(getenv("MF_BM_TEST_MODE"), "pool_paths") == 0) {
+        if (mem_type == SMEM_MEM_TYPE_LOCAL_HOST) host_pool = *va;
+        if (mem_type == SMEM_MEM_TYPE_LOCAL_DEVICE) device_pool = *va;
+    }
+    return result;
+}
+
 int32_t smem_bm_copy_batch(smem_bm_t handle, smem_batch_copy_params_t *params,
                           smem_bm_copy_type_t type, uint32_t flags)
 {
     if (strcmp(getenv("MF_BM_TEST_MODE"), "copy_error") == 0) return -1;
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "pool_paths") == 0) {
+        bool is_put = type == SMEMB_COPY_H2G || type == SMEMB_COPY_L2G;
+        unsigned char *base = type == SMEMB_COPY_L2G || type == SMEMB_COPY_G2L ? device_pool : host_pool;
+        if (base == NULL) return -1;
+        uint64_t len = params->batchSize * params->dataSizes[0];
+        for (uint32_t i = 0; i < params->batchSize; ++i) {
+            void *local = is_put ? params->sources[i] : params->destinations[i];
+            if (local != base + (is_put ? 0 : len) + i * params->dataSizes[i]) return -1;
+        }
+    }
     int32_t (*real_copy)(smem_bm_t, smem_batch_copy_params_t *, smem_bm_copy_type_t, uint32_t) =
         dlsym(RTLD_NEXT, "smem_bm_copy_batch");
     return real_copy(handle, params, type, flags);
@@ -128,7 +153,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def run_failure(self, mode, hardware=False):
+    def run_case(self, mode, hardware=False):
         env = os.environ.copy()
         env["MF_BM_TEST_MODE"] = mode
         env["MF_BM_DEVICE_START"] = str(ARGS.device_start)
@@ -137,11 +162,13 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             str(ARGS.binary),
             "-bw",
             "-t",
-            "h2d" if hardware else "all",
+            "h2d" if hardware and mode != "pool_paths" else "all",
             "-s",
             "4096",
             "-cc",
-            "1",
+            "2",
+            "-bs",
+            "3",
             "-d",
             str(ARGS.device_start),
             "-ws",
@@ -162,40 +189,87 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             (ARGS.log_dir / (mode + ".json")).write_text(
                 json.dumps({"command": command, "exit": result.returncode}, indent=2)
             )
-        self.assertGreater(result.returncode, 0, output)
+        if mode == "pool_paths":
+            self.assertEqual(result.returncode, 0, output)
+            self.assertIn("memory:pool_to_pool", output)
+            directions = {"H2D", "D2H", "H2RD", "H2RH", "D2RD", "D2RH", "RH2D", "RH2H", "RD2D", "RD2H"}
+            rows = [line.split() for line in output.splitlines() if line.split() and line.split()[0] in directions]
+            self.assertEqual(len(rows), 20, output)
+            self.assertTrue(all(row[-1] == "0" for row in rows), output)
+        else:
+            self.assertGreater(result.returncode, 0, output)
         return output
 
     def test_initialization_failure(self):
-        output = self.run_failure("init_error")
+        output = self.run_case("init_error")
         self.assertIn("acl init failed", output)
 
     def test_child_terminated_by_signal(self):
-        output = self.run_failure("signal")
+        output = self.run_case("signal")
         self.assertIn("signal", output)
 
     def test_waitpid_retries_interruption(self):
-        output = self.run_failure("eintr")
+        output = self.run_case("eintr")
         self.assertIn("exitCode=1", output)
         self.assertNotIn("waitpid failed", output)
 
     def test_waitpid_failure(self):
-        output = self.run_failure("wait_error")
+        output = self.run_case("wait_error")
         self.assertIn("waitpid failed", output)
 
     def test_failed_rank_terminates_waiting_peer(self):
-        self.run_failure("peer_wait")
+        self.run_case("peer_wait")
 
     def test_copy_failure_rejects_incomplete_results(self):
         if not ARGS.hardware:
             self.skipTest("requires --hardware")
-        output = self.run_failure("copy_error", hardware=True)
+        output = self.run_case("copy_error", hardware=True)
         self.assertIn("incomplete results", output)
 
     def test_data_mismatch_fails(self):
         if not ARGS.hardware:
             self.skipTest("requires --hardware")
-        output = self.run_failure("data_error", hardware=True)
+        output = self.run_case("data_error", hardware=True)
         self.assertIn("data check failed", output)
+
+    def test_pool_addresses_and_non_overlapping_regions(self):
+        if not ARGS.hardware:
+            self.skipTest("requires --hardware")
+        self.run_case("pool_paths", hardware=True)
+
+    def test_rejects_nonlocal_or_unsupported_rank_configuration(self):
+        for extra in [("-ws", "1", "-lrs", "1"), ("-ws", "8", "-lrs", "8"), ("-ws", "4", "-lrs", "2"), ("-rs", "1")]:
+            with self.subTest(extra=extra):
+                result = subprocess.run(
+                    [str(ARGS.binary), "-bw", "-t", "all", *extra], text=True, capture_output=True, timeout=10
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("single node with 2 or 4 ranks", result.stderr)
+
+    def test_pool_must_cover_source_and_destination(self):
+        for size, batch in [("2097152", "1"), ("4096", "18446744073709551615")]:
+            with self.subTest(size=size, batch=batch):
+                result = subprocess.run(
+                    [
+                        str(ARGS.binary),
+                        "-bw",
+                        "-t",
+                        "all",
+                        "-s",
+                        size,
+                        "-bs",
+                        batch,
+                        "-hbm-size",
+                        "2097152",
+                        "-dram-size",
+                        "2097152",
+                    ],
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("separate source and destination", result.stderr)
 
     def test_help_succeeds(self):
         result = subprocess.run([str(ARGS.binary), "--help"], text=True, capture_output=True, timeout=30)

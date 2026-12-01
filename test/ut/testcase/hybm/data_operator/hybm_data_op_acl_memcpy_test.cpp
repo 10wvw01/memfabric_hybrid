@@ -16,9 +16,6 @@
  */
 #include <gtest/gtest.h>
 #include <dlfcn.h>
-#include <mockcpp/mockcpp.hpp>
-#include <cstring>
-#include "hybm_va_manager.h"
 
 #define private   public
 #define protected public
@@ -43,7 +40,6 @@ class HybmDataOpAclMemcpyTest : public testing::Test {
 protected:
     void SetUp() override
     {
-        GlobalMockObject::reset();
         Result ret = hybm_init(0, 0);
         ASSERT_EQ(ret, BM_OK) << "hybm_init failed, ret=" << ret;
         auto *fail = StubSym("g_stubSyncStreamFail");
@@ -58,8 +54,6 @@ protected:
                 *flag = 0;
             }
         }
-        GlobalMockObject::verify();
-        GlobalMockObject::reset();
         hybm_uninit();
     }
 
@@ -219,71 +213,6 @@ TEST_F(HybmDataOpAclMemcpyTest, BatchD2DUsesSingleSync)
     ASSERT_EQ(op.BatchDataCopy(bp, HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
     ASSERT_EQ(*syncs - syncBefore, 1);
     op.UnInitialize();
-}
-} // namespace mf
-} // namespace ock
-
-namespace ock {
-namespace mf {
-namespace {
-Result CopyForStaging(void *dest, size_t, const void *src, size_t size, uint32_t, void *)
-{
-    std::memcpy(dest, src, size);
-    return BM_OK;
-}
-} // namespace
-
-TEST_F(HybmDataOpAclMemcpyTest, HostStagingPreservesDataForBothDirections)
-{
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(invoke(CopyForStaging));
-    HostDataOpAclMemcpy op(0);
-    ASSERT_EQ(op.Initialize(), BM_OK);
-    uint64_t source[] = {1, 2, 3, 4};
-    uint64_t device[4]{};
-    uint64_t dest[4]{};
-    EXPECT_EQ(op.CopyWithHostStaging(device, source, sizeof(source), ACL_MEMCPY_HOST_TO_DEVICE), BM_OK);
-    EXPECT_EQ(std::memcmp(device, source, sizeof(source)), 0);
-    EXPECT_EQ(op.CopyWithHostStaging(dest, device, sizeof(device), ACL_MEMCPY_DEVICE_TO_HOST), BM_OK);
-    EXPECT_EQ(std::memcmp(dest, source, sizeof(source)), 0);
-}
-
-TEST_F(HybmDataOpAclMemcpyTest, HostStagingChecksImportedDeviceAndSvmHostRange)
-{
-    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
-    auto &manager = HybmVaManager::GetInstance();
-    const uint64_t remote = 0x50000000;
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
-    HostDataOpAclMemcpy op(0);
-    auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
-    EXPECT_TRUE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(remote)));
-    EXPECT_FALSE(op.NeedsHostStaging(reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(remote)));
-    EXPECT_FALSE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(0x2000)));
-}
-
-TEST_F(HybmDataOpAclMemcpyTest, HostStagingFailurePreservesDestination)
-{
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(returnValue(BM_ERROR));
-    HostDataOpAclMemcpy op(0);
-    ASSERT_EQ(op.Initialize(), BM_OK);
-    uint64_t source = 1;
-    uint64_t dest = 2;
-    EXPECT_EQ(op.CopyWithHostStaging(&dest, &source, sizeof(source), ACL_MEMCPY_DEVICE_TO_HOST), BM_ERROR);
-    EXPECT_EQ(dest, 2U);
-}
-
-TEST_F(HybmDataOpAclMemcpyTest, HostStagingUsesAndWaitsForExternalStream)
-{
-    auto external = reinterpret_cast<void *>(0x1234);
-    MOCKER(&DlAclApi::AclrtMemcpyAsync)
-        .expects(once())
-        .with(any(), any(), any(), any(), eq(static_cast<uint32_t>(ACL_MEMCPY_HOST_TO_DEVICE)), eq(external))
-        .will(invoke(CopyForStaging));
-    MOCKER(&DlAclApi::AclrtSynchronizeStream).expects(once()).with(eq(external)).will(returnValue(BM_OK));
-    HostDataOpAclMemcpy op(0);
-    uint64_t source = 7;
-    uint64_t dest = 0;
-    EXPECT_EQ(op.CopyWithHostStaging(&dest, &source, sizeof(source), ACL_MEMCPY_HOST_TO_DEVICE, external), BM_OK);
-    EXPECT_EQ(dest, source);
 }
 } // namespace mf
 } // namespace ock

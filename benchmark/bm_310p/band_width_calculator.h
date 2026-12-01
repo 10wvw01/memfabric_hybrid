@@ -24,11 +24,7 @@
 #include "smem.h"
 #include "smem_bm.h"
 
-/* 310P(Ascend310P3) 单卡双 die 2-rank 专用 BM 双池带宽测试:
- * HBM 池(SDMA op 位 -> HybmVmmBasedSegment + aclrtMemcpy 算子) 与
- * DRAM 池(HOST_SHM -> HybmHostShmSegment) 为两个独立 entity,
- * 10 个拷贝方向按"目的池类型"路由到对应 entity 执行。
- */
+/* 310P 单节点 2/4-rank BM 测试，设备池使用 SDMA，Host 池使用 HOST_SHM。 */
 enum class CopyType {
     HOST_TO_DEVICE = 0,
     DEVICE_TO_HOST,
@@ -62,7 +58,6 @@ typedef struct {
     uint32_t deviceId{0};
     uint64_t hbmPoolSize{2ULL << 30};
     uint64_t dramPoolSize{2ULL << 30};
-    bool hostMemPinned{true}; // 本地 host 缓冲类型: true=aclrtMallocHost(pinned), false=posix_memalign(pageable)
 } BwTestParam;
 
 typedef struct {
@@ -101,13 +96,10 @@ private:
     smem_bm_t HandleForRmt(smem_bm_mem_type rmtMemType) const;
 
     int32_t PrepareLocalMem(uint32_t rankId);
-    int32_t PrepareLocalHostMem(const void *dataPtr, uint64_t len);
-    int32_t PrepareLocalDeviceMem(const void *dataPtr, uint64_t len);
-    int32_t PrefillDramPool(const void *dataPtr, uint64_t len, uint32_t rankId);
     int32_t PrepareCopyParam(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType, uint32_t gvaRankId,
-                              smem_bm_t handle, BatchCopyParam &param);
+                             smem_bm_t handle, BatchCopyParam &param, bool isPut);
     int64_t CheckCopyResult(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType, uint32_t gvaRankId,
-                            smem_bm_t handle);
+                            smem_bm_t handle, bool isPut);
 
     void PrintResult(std::vector<BwTestResult> &results);
     void SendResult(BwTestResult *results, int32_t pipeFdWrite);
@@ -140,7 +132,7 @@ private:
     void *localHbm_ = nullptr;
     smem_bm_t hbmHandle_ = nullptr;   // entity 0: HBM 池(SDMA op 位, 310P HAL VMM 链路)
     smem_bm_t dramHandle_ = nullptr;  // entity 1: DRAM 池(HOST_SHM, 独立 entity)
-    bool localHostPinned_ = false;    // localDram_ 使用 aclrtFreeHost 释放。
+    std::vector<uint8_t> expected_;
 };
 
 #endif

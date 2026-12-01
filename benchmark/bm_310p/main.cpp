@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <regex>
+#include <algorithm>
 #include "band_width_calculator.h"
 
 static const uint64_t DEFAULT_HBM_POOL_SIZE = 2ULL << 30;  // 2GB
@@ -40,7 +41,6 @@ void PrintHelp()
                  "    -ip, --ip               Specifies the IP address and port (e.g., tcp://<ip>:<port>).\n"
                  "    -hbm-size, --hbm-size   Specifies HBM pool size in bytes (default 2GB).\n"
                  "    -dram-size, --dram-size Specifies DRAM pool size in bytes (default 2GB).\n"
-                 "    -hm, --host-mem         Local host buffer type: pinned|pageable (default pinned).\n"
               << std::endl;
 }
 
@@ -129,17 +129,9 @@ void CheckPoolSize(const std::string &field, uint64_t size)
 
 void CheckCmdBw(BwTestParam &opts)
 {
-    if (opts.worldRankSize == 0 || opts.localRankSize == 0) {
-        ExitWithError("world-size and local-rank-size must be greater than 0");
-    }
-    if (opts.worldRankSize < opts.localRankSize) {
-        ExitWithError("world-size must be greater than or equal to local-rank-size");
-    }
-    if (opts.worldRankSize != (opts.worldRankSize & (~(opts.worldRankSize - 1)))) {
-        ExitWithError("world-size must be the power of 2");
-    }
-    if (opts.worldRankSize > RANK_SIZE_MAX) {
-        ExitWithError("world-size must be less than or equal to " + std::to_string(RANK_SIZE_MAX));
+    if ((opts.worldRankSize != 2 && opts.worldRankSize != 4) || opts.localRankSize != opts.worldRankSize ||
+        opts.localRankStart != 0) {
+        ExitWithError("310P requires a single node with 2 or 4 ranks and rank-start 0");
     }
     if (opts.copyCount == 0) {
         ExitWithError("copy-count must be greater than 0");
@@ -152,25 +144,10 @@ void CheckCmdBw(BwTestParam &opts)
     }
     CheckPoolSize("hbm-size", opts.hbmPoolSize);
     CheckPoolSize("dram-size", opts.dramPoolSize);
-    uint64_t len = opts.batchSize * opts.copySize;
-    if (len > opts.hbmPoolSize || len > opts.dramPoolSize) {
-        ExitWithError("batch-size * size (" + std::to_string(len) +
-                      ") exceeds pool size, hbmPoolSize: " + std::to_string(opts.hbmPoolSize) +
-                      " dramPoolSize: " + std::to_string(opts.dramPoolSize));
+    const uint64_t capacity = std::min(opts.hbmPoolSize, opts.dramPoolSize) / 2;
+    if (opts.copySize > UINT32_MAX / opts.batchSize || opts.copySize > capacity / opts.batchSize) {
+        ExitWithError("pool sizes must cover separate source and destination regions of batch-size * size bytes");
     }
-}
-
-void ParseHostMem(const std::string &arg, BwTestParam &opts)
-{
-    if (arg == "pinned") {
-        opts.hostMemPinned = true;
-        return;
-    }
-    if (arg == "pageable") {
-        opts.hostMemPinned = false;
-        return;
-    }
-    ExitWithError("invalid host-mem type: " + arg + " (must be pinned or pageable)");
 }
 
 void ParseCmdBw(int argc, char *argv[], BwTestParam &opts)
@@ -237,11 +214,6 @@ void ParseCmdBw(int argc, char *argv[], BwTestParam &opts)
                 ExitWithError("missing value for " + arg);
             }
             opts.dramPoolSize = ParseUint64(argv[++i], "dram-size");
-        } else if (arg == "-hm" || arg == "--host-mem") {
-            if (i + 1 >= argc) {
-                ExitWithError("missing value for " + arg);
-            }
-            ParseHostMem(argv[++i], opts);
         } else {
             ExitWithError("unknown option: " + arg);
         }

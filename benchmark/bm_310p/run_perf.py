@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the fixed two-rank BM matrix and retain each command, log and exit status."""
+"""Run the fixed single-node BM pool-copy matrix and retain each command, log and exit status."""
 
 import argparse
 import itertools
@@ -7,9 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-COMMON_ARGS = (
-    "-bw -t all -cc 100 -bs 1 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 16777216 -ip tcp://127.0.0.1:28620"
-).split()
+COMMON_ARGS = ("-bw -t all -cc 100 -bs 1 -hbm-size 268435456 -ip tcp://127.0.0.1:28620").split()
 
 
 def main():
@@ -17,13 +15,27 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--device-start", type=int, required=True)
     parser.add_argument("--log-dir", type=Path, required=True)
+    parser.add_argument("--ranks", type=int, choices=(2, 4), default=2)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)
     records = []
-    for size, host, repeat in itertools.product((2097152, 16777216), ("pinned", "pageable"), range(1, 4)):
-        name = f"size-{size}-{host}-repeat-{repeat}"
-        command = [str(binary), *COMMON_ARGS, "-s", str(size), "-hm", host, "-d", str(args.device_start)]
+    for size, repeat in itertools.product((2097152, 16777216), range(1, 4)):
+        name = f"size-{size}-repeat-{repeat}"
+        command = [
+            str(binary),
+            *COMMON_ARGS,
+            "-s",
+            str(size),
+            "-d",
+            str(args.device_start),
+            "-ws",
+            str(args.ranks),
+            "-lrs",
+            str(args.ranks),
+            "-dram-size",
+            str(2 * size),
+        ]
         log = args.log_dir / f"{name}.log"
         with log.open("w") as output:
             result = subprocess.run(

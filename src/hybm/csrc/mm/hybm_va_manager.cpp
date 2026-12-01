@@ -238,7 +238,7 @@ Result HybmVaManager::GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) co
         return BM_INVALID_PARAM;
     }
 
-    if (soc_ == ASCEND_950 || soc_ == ASCEND_310P) {
+    if (soc_ == ASCEND_950) {
         DVattribute attr{};
         auto ret = DlHalApi::DrvMemGetAttribute(static_cast<DVdeviceptr>(va), &attr);
         if (ret != BM_OK) {

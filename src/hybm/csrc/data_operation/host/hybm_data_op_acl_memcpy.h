@@ -57,11 +57,6 @@ private:
     Result CopyByDirection(void *dest, const void *src, uint64_t length, hybm_data_copy_direction direction) noexcept;
     Result BatchCopyD2D(hybm_batch_copy_params &params) noexcept;
     Result BatchCopyNonD2D(hybm_batch_copy_params &params, int32_t kind) noexcept;
-    Result BatchCopyWithHostStaging(hybm_batch_copy_params &params, int32_t kind) noexcept;
-    bool NeedsHostStaging(const void *host, const void *device) const noexcept;
-    Result CopyWithHostStaging(void *dest, const void *src, uint64_t length, int32_t kind,
-                               void *stream = nullptr) noexcept;
-    std::vector<uint8_t> hostStaging_;
     Result InnerWait(const ExtOptions &options, int32_t waitId) noexcept;
 
     uint32_t rankId_;
