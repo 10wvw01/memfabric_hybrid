@@ -139,8 +139,9 @@ Result HybmVmmBasedSegment::UnReserveMemorySpace() noexcept
         auto freeRet = DlHalApi::HalMemAddressFree(lva);
         BM_LOG_INFO("free reserved address va:" << lva << " return:" << freeRet);
         if (freeRet != BM_OK) {
-            BM_LOG_WARN("Unable to free reserved VA, ret:" << freeRet << " gva:" << globalVirtualAddress_
-                                                           << " va:" << lva);
+            BM_LOG_WARN("Unable to free reserved VA, ret:" << freeRet
+                                                           << " gva:" << static_cast<void *>(globalVirtualAddress_)
+                                                           << " va:" << static_cast<void *>(lva));
         }
     }
     if (globalVirtualAddress_ != nullptr) {
@@ -896,8 +897,9 @@ Result HybmVmmBasedSegment::Mmap() noexcept
         }
 
         auto memType = IsHbmSlice(im.magic) ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
-        ret = HybmVaManager::GetInstance().AddVaInfoFromExternal({im.gva, lva, 0, im.size, memType}, options_.rankId,
-                                                                 im.rankId);
+        AllocatedGvaInfo vaInfo({im.gva, lva, 0, im.size, memType}, options_.rankId, im.rankId);
+        vaInfo.crossCard = Is310PPath() && !IsSameCard(im.devicePhyId);
+        ret = HybmVaManager::GetInstance().AddVaInfo(vaInfo);
         if (ret != BM_OK) {
             DlHalApi::HalMemUnmap(reinterpret_cast<void *>(lva));
             ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(mapHandle));

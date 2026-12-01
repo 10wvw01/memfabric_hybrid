@@ -38,7 +38,7 @@ output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 100 -bs 1 \
 | 对象 | 当前 SDMA 用例的分配或取址方式 | 用途 |
 |---|---|---|
 | Host 缓冲区（pinned） | `aclrtMallocHost` 独立分配 | 本地 Host 端点；另有独立的 pinned 校验读回缓冲区 |
-| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；310P 兼容路径也使用普通 Host 中转，中转耗时计入测量 |
+| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；TP4 跨卡 pinned Host 拷贝使用普通 Host 中转 |
 | Host 内存池 | `smem_bm_create` 创建 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
 | Device 缓冲区 | 设备池 GVA 经 `smem_bm_gva_to_va` 转换的本地映射 | 本地 Device 端点，与设备池属于同一分配对象 |
 | Device 内存池 | `smem_bm_create` 创建，310P HAL 分配设备 DDR | 提供本机和对端设备池地址 |
@@ -63,22 +63,23 @@ TP4 要求两张完整的 Duo 卡，各 rank 使用 P2P_DDR，并通过共享描
 |---|---|
 | H2D | rank i pinned Host 缓冲区 → rank i【设备内存池 len 区间】 |
 | D2H | rank i【设备内存池首区间映射】→ rank i【Host 内存池 len 区间】 |
-| H2RD | rank i pinned Host 缓冲区 → 普通 Host 中转 → rank j【设备内存池 len 区间】 |
+| H2RD | rank i pinned Host 缓冲区 → rank j【设备内存池 len 区间】，跨卡经普通 Host 中转 |
 | H2RH | rank i pinned Host 缓冲区 → rank j【Host 内存池 len 区间】 |
 | D2RD | rank i【设备内存池首区间映射】→ rank j【设备内存池 len 区间】 |
 | D2RH | rank i【设备内存池首区间映射】→ rank j【Host 内存池 len 区间】 |
 | RH2D | rank j【Host 内存池 len 区间】→ rank i【设备内存池首区间映射】 |
 | RH2H | rank j【Host 内存池 len 区间】→ rank i pinned Host 缓冲区 |
 | RD2D | rank j【设备内存池 len 区间】→ rank i【设备内存池首区间映射】 |
-| RD2H | rank j【设备内存池 len 区间】→ 普通 Host 中转 → rank i pinned Host 缓冲区 |
+| RD2H | rank j【设备内存池 len 区间】→ rank i pinned Host 缓冲区，跨卡经普通 Host 中转 |
 
 表中的“首区间”为 `[0,len)`，“len 区间”为 `[len,2×len)`。
 R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对端可能位于同卡或另一张卡。
 例如 rank 0/1 位于卡 A、rank 2/3 位于卡 B 时，0→1 与 2→3 为同卡传输，
 1→2 与 3→0 为跨卡传输。
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
-310P pinned Host 访问导入的对端设备映射时，复用普通 Host 内存中转；
-H2RD、RD2H 的中转耗时计入测量，中转实现见
+TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 ACL。
+TP4 跨卡的 pinned Host 拷贝复用普通 Host 中转，并等待完成；
+H2RD、RD2H 的跨卡中转耗时计入测量，实现见
 [`HostDataOpAclMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_acl_memcpy.cpp)。
 
 ## 计时与重复采集
@@ -110,47 +111,6 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
 | 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
 | 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
-| pinned 对端设备访问 | 由目标硬件后端执行 | 310P 使用普通 Host 中转兼容对端设备映射 |
+| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡直接 ACL 拷贝；TP4 跨卡经普通 Host 中转 |
 
-## TP2 同卡 SDMA 带宽记录（2026-12-01）
-
-硬件为 Atlas 300I Duo（Ascend310P3），运行环境为 CANN 9.1.0。
-使用同卡 dev6/dev7，设备顺序对应 rank 0/rank 1。
-本地 Host 端固定为 pinned 缓冲区，本地 Device 端固定为设备池映射。
-每项重复三轮，预热 10 次后测量 100 次，batch=1；每 rank 设备池 256MiB，Host 池为数据块大小的两倍。
-all 与单独的 h2d、d2h 覆盖十个方向。
-
-下表单位为 GB/s，每格为对应 rank 三轮带宽的中位数，保留三位小数。
-每行执行路径见上方方向表；H2RD、RD2H 包含 310P 普通 Host 中转耗时。
-原始命令和日志位于测试环境的
-`/workspace/my-logs-dir/memfabric_hybrid/bm-upstream-sdma-20261201/perf-same-card`。
-
-### 2MiB 数据块
-
-| 方向 | rank 0 | rank 1 |
-|---|---|---|
-| H2D | 4.608 | 4.267 |
-| D2H | 3.762 | 3.731 |
-| H2RD | 3.206 | 3.217 |
-| H2RH | 21.250 | 21.248 |
-| D2RD | 9.970 | 9.822 |
-| D2RH | 3.655 | 3.654 |
-| RH2D | 3.460 | 3.460 |
-| RH2H | 23.548 | 26.533 |
-| RD2D | 10.323 | 10.265 |
-| RD2H | 0.493 | 0.493 |
-
-### 16MiB 数据块
-
-| 方向 | rank 0 | rank 1 |
-|---|---|---|
-| H2D | 9.809 | 9.325 |
-| D2H | 3.816 | 3.816 |
-| H2RD | 4.896 | 5.113 |
-| H2RH | 17.012 | 14.241 |
-| D2RD | 15.330 | 15.320 |
-| D2RH | 4.111 | 4.119 |
-| RH2D | 4.035 | 4.029 |
-| RH2H | 12.274 | 14.548 |
-| RD2D | 16.390 | 16.283 |
-| RD2H | 1.618 | 1.619 |
+直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。

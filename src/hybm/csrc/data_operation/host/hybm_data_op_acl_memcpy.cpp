@@ -182,13 +182,13 @@ bool HostDataOpAclMemcpy::NeedsHostStaging(const void *host, const void *device)
     auto deviceInfo = manager.QueryAddr(reinterpret_cast<uint64_t>(device));
     auto hostVa = reinterpret_cast<uint64_t>(host);
     return deviceInfo.memType == HYBM_MEM_TYPE_DEVICE && deviceInfo.importedRankId != INVALID_RANK_ID &&
-           hostVa >= HYBM_HBM_START_ADDR && hostVa < HYBM_HBM_END_ADDR;
+           deviceInfo.crossCard && hostVa >= HYBM_HBM_START_ADDR && hostVa < HYBM_HBM_END_ADDR;
 }
 
 Result HostDataOpAclMemcpy::CopyWithHostStaging(void *dest, const void *src, uint64_t length, int32_t kind,
                                                 void *stream) noexcept
 {
-    // 310P固定Host地址与对端设备映射直接拷贝会访问本地设备，使用普通Host缓冲区中转。
+    // 310P跨卡异步拷贝使用普通Host缓冲区作为ACL端点，同卡映射直接拷贝。
     if (hostStaging_.size() < length) {
         hostStaging_.resize(length);
     }

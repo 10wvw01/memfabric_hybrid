@@ -1421,3 +1421,17 @@ TEST_F(HybmVaManagerTest, GetLocalMemoryType_310P_PropagatesAttributeFailure)
     EXPECT_EQ(manager.GetLocalMemoryType(HYBM_HBM_START_ADDR + 4096, type), BM_UNDER_API_UNLOAD);
     EXPECT_EQ(type, HYBM_MEM_TYPE_BUTT);
 }
+
+TEST_F(HybmVaManagerTest, QueryAddrPreservesCrossCardMappingFlag)
+{
+    const uint64_t gva = 0x50000000;
+    AllocatedGvaInfo remote({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 3);
+    remote.crossCard = true;
+    ASSERT_EQ(manager.AddVaInfo(remote), BM_OK);
+    EXPECT_TRUE(manager.QueryAddr(gva + 64).crossCard);
+    EXPECT_EQ(manager.QueryAddr(gva + 64).importedRankId, 3U);
+    manager.RemoveOneVaInfo(gva);
+    EXPECT_FALSE(manager.QueryAddr(gva + 64).crossCard);
+    ASSERT_EQ(manager.AddVaInfoFromExternal({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    EXPECT_FALSE(manager.QueryAddr(gva + 64).crossCard);
+}
