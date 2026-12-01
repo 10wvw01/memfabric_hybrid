@@ -391,3 +391,5 @@ HTTP/SSE 请求须完整结束，时延只作为结果输出。
     python3 -m pytest cases/python/memcache/integration/eviction_checks_test.py \
       cases/python/memcache/integration/vllm_http_test.py \
       cases/python/memcache/integration/runner_test.py -q
+
+共享前缀比例测试（Qwen 35B、4K 输入、TP=1/2）的数据构造、运行方式和缓存来源检查见 [测试说明](docs/prefix_cache_ratio_35b.md)。
