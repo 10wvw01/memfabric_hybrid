@@ -27,6 +27,7 @@ void PrintHelp()
     std::cout << "usage: bm_perf_benchmark_310p [-h | --help]\n"
                  "               <command> [<option>] [<args>]\n\n"
                  "310P(Ascend310P3) dual-pool BM bandwidth test (HBM HAL VMM + DRAM HOST_SHM).\n"
+                 "TP2: two dies on one card; TP4: two cards with two dies each.\n"
                  "-h, --help                  Displays help information.\n"
                  "-bw, bandwidth              Performs a bandwidth test.\n"
                  "    -t,  --type             Indicates the data copy type.\n"

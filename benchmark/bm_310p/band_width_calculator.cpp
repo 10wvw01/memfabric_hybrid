@@ -22,6 +22,7 @@
 #include <string>
 #include <cstdio>
 #include <set>
+#include <map>
 #include <signal.h>
 #include "band_width_calculator.h"
 
@@ -294,6 +295,37 @@ void BandWidthCalculator::ReadPipeResult(int32_t fd, std::vector<BwTestResult> &
     }
 }
 
+int32_t BandWidthCalculator::ValidateDeviceTopology()
+{
+    uint32_t deviceCount = 0;
+    auto ret = aclrtGetDeviceCount(&deviceCount);
+    if (ret != 0 || cmdParam_.deviceId >= deviceCount || cmdParam_.localRankSize > deviceCount - cmdParam_.deviceId) {
+        LOG_ERROR("invalid device range, device:" << cmdParam_.deviceId << " ranks:" << cmdParam_.localRankSize
+                                                  << " deviceCount:" << deviceCount << " ret:" << ret);
+        return -1;
+    }
+    std::set<int32_t> devices;
+    std::map<uint32_t, uint32_t> cards;
+    for (uint32_t i = 0; i < cmdParam_.localRankSize; ++i) {
+        int32_t physical = -1;
+        const auto logical = cmdParam_.deviceId + i;
+        ret = aclrtGetPhyDevIdByLogicDevId(static_cast<int32_t>(logical), &physical);
+        if (ret != 0 || physical < 0 || !devices.insert(physical).second) {
+            LOG_ERROR("invalid physical device, logical:" << logical << " physical:" << physical << " ret:" << ret);
+            return -1;
+        }
+        cards[static_cast<uint32_t>(physical) / 2U]++;
+    }
+    if (cards.size() != cmdParam_.worldRankSize / 2 ||
+        std::any_of(cards.begin(), cards.end(), [](const auto &card) { return card.second != 2; })) {
+        LOG_ERROR("310P topology requires TP2 on one card with two dies, "
+                  "or TP4 on two cards with two dies each; ranks:"
+                  << cmdParam_.worldRankSize << " cards:" << cards.size());
+        return -1;
+    }
+    return 0;
+}
+
 int32_t BandWidthCalculator::PreInit(uint32_t deviceId, BarrierUtil *&barrier, uint32_t rankId, uint32_t rkSize,
                                      aclrtStream *stream)
 {
@@ -302,6 +334,8 @@ int32_t BandWidthCalculator::PreInit(uint32_t deviceId, BarrierUtil *&barrier, u
     CHECK_RET_ERR(ret, "acl init failed, ret:" << ret << " rank:" << rankId);
     ret = aclrtSetDevice(deviceId);
     CHECK_RET_ERR(ret, "acl set device failed, ret:" << ret << " deviceId:" << deviceId << " rank:" << rankId);
+    ret = ValidateDeviceTopology();
+    CHECK_RET_ERR(ret, "device topology validation failed, ret:" << ret << " rank:" << rankId);
 
     aclrtStream ss = nullptr;
     ret = aclrtCreateStream(&ss);

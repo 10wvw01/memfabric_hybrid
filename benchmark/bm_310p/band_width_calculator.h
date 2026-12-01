@@ -24,7 +24,7 @@
 #include "smem.h"
 #include "smem_bm.h"
 
-/* 310P 单节点 2/4-rank BM 测试，设备池使用 SDMA，Host 池使用 HOST_SHM。 */
+/* 310P BM：TP2使用同卡两个die，TP4使用两张卡且每卡两个die。 */
 enum class CopyType {
     HOST_TO_DEVICE = 0,
     DEVICE_TO_HOST,
@@ -95,6 +95,7 @@ private:
     void DestroyPools();
     smem_bm_t HandleForRmt(smem_bm_mem_type rmtMemType) const;
 
+    int32_t ValidateDeviceTopology();
     int32_t PrepareLocalMem(uint32_t rankId);
     int32_t RestoreLocalPayload(smem_bm_mem_type localMemType);
     int32_t PrepareCopyParam(smem_bm_mem_type localMemType, smem_bm_mem_type rmtMemType, uint32_t gvaRankId,

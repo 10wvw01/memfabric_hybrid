@@ -42,7 +42,7 @@ int aclInit(const char *config)
         raise(SIGTERM);
     }
     const char *mode = getenv("MF_BM_TEST_MODE");
-    if (strcmp(mode, "peer_wait") == 0) return 0;
+    if (strcmp(mode, "peer_wait") == 0 || strcmp(mode, "topology") == 0) return 0;
     if (strcmp(mode, "copy_error") == 0 || strcmp(mode, "data_error") == 0 || strcmp(mode, "sdma_paths") == 0 || strcmp(mode, "readback_error") == 0) {
         int (*real_init)(const char *) = dlsym(RTLD_NEXT, "aclInit");
         return real_init(config);
@@ -52,12 +52,49 @@ int aclInit(const char *config)
 
 int aclrtSetDevice(int device)
 {
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "topology") == 0) return 0;
     if (strcmp(getenv("MF_BM_TEST_MODE"), "peer_wait") == 0) {
         if (device == atoi(getenv("MF_BM_DEVICE_START"))) return 107001;
         for (;;) pause();
     }
     int (*real_set)(int) = dlsym(RTLD_NEXT, "aclrtSetDevice");
     return real_set(device);
+}
+
+int aclrtGetDeviceCount(uint32_t *count)
+{
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "topology") == 0) {
+        *count = 1;
+        for (const char *p = getenv("MF_BM_TEST_DEVICES"); *p != '\0'; ++p) {
+            if (*p == ',') ++*count;
+        }
+        return 0;
+    }
+    int (*real_count)(uint32_t *) = dlsym(RTLD_NEXT, "aclrtGetDeviceCount");
+    return real_count(count);
+}
+
+int aclrtGetPhyDevIdByLogicDevId(int32_t logical, int32_t *physical)
+{
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "topology") == 0) {
+        const char *p = getenv("MF_BM_TEST_DEVICES");
+        for (int32_t i = 0; i < logical; ++i) {
+            p = strchr(p, ',');
+            if (p == NULL) return 107001;
+            ++p;
+        }
+        *physical = atoi(p);
+        return 0;
+    }
+    int (*real_map)(int32_t, int32_t *) = dlsym(RTLD_NEXT, "aclrtGetPhyDevIdByLogicDevId");
+    return real_map(logical, physical);
+}
+
+int aclrtCreateStream(void **stream)
+{
+    if (strcmp(getenv("MF_BM_TEST_MODE"), "topology") == 0) return 107001;
+    int (*real_create)(void **) = dlsym(RTLD_NEXT, "aclrtCreateStream");
+    return real_create(stream);
 }
 
 static unsigned char *host_buffer = NULL;
@@ -209,6 +246,61 @@ class BenchmarkExitStatusTest(unittest.TestCase):
         else:
             self.assertGreater(result.returncode, 0, output)
         return output
+
+    def run_topology_case(self, physical_devices):
+        env = os.environ.copy()
+        env["MF_BM_TEST_MODE"] = "topology"
+        env["MF_BM_TEST_DEVICES"] = ",".join(map(str, physical_devices))
+        env["LD_PRELOAD"] = str(self.injector) + (":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else "")
+        command = [
+            str(ARGS.binary),
+            "-bw",
+            "-t",
+            "all",
+            "-s",
+            "4096",
+            "-cc",
+            "1",
+            "-d",
+            "0",
+            "-ws",
+            str(len(physical_devices)),
+            "-lrs",
+            str(len(physical_devices)),
+            "-hbm-size",
+            "2097152",
+            "-dram-size",
+            "2097152",
+        ]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
+        output = result.stdout + result.stderr
+        if ARGS.log_dir:
+            name = "topology-" + "-".join(map(str, physical_devices))
+            (ARGS.log_dir / (name + ".log")).write_text(output)
+            (ARGS.log_dir / (name + ".json")).write_text(
+                json.dumps({"command": command, "devices": physical_devices, "exit": result.returncode}, indent=2)
+            )
+        self.assertEqual(result.returncode, 1, output)
+        return output
+
+    def test_complete_card_topologies_reach_stream_creation(self):
+        for devices in [(4, 5), (4, 5, 6, 7), (0, 1, 6, 7), (7, 4, 6, 5)]:
+            with self.subTest(devices=devices):
+                output = self.run_topology_case(devices)
+                self.assertIn("acl create stream failed", output)
+                self.assertNotIn("device topology validation failed", output)
+
+    def test_rejects_partial_cards_in_tp2_and_tp4(self):
+        for devices in [(4, 6), (4, 5, 6, 8), (4, 6, 8, 10)]:
+            with self.subTest(devices=devices):
+                output = self.run_topology_case(devices)
+                self.assertIn("topology requires TP2 on one card", output)
+                self.assertNotIn("acl create stream failed", output)
+
+    def test_rejects_duplicate_physical_die(self):
+        output = self.run_topology_case((4, 5, 6, 6))
+        self.assertIn("invalid physical device", output)
+        self.assertNotIn("acl create stream failed", output)
 
     def test_initialization_failure(self):
         output = self.run_case("init_error")

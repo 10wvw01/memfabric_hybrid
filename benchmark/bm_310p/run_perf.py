@@ -13,9 +13,15 @@ COMMON_ARGS = ("-bw -cc 100 -bs 1 -hbm-size 268435456 -ip tcp://127.0.0.1:28620"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--device-start", type=int, required=True)
+    parser.add_argument("--device-start", type=int, required=True, help="First logical device in the selected topology")
     parser.add_argument("--log-dir", type=Path, required=True)
-    parser.add_argument("--ranks", type=int, choices=(2, 4), default=2)
+    parser.add_argument(
+        "--ranks",
+        type=int,
+        choices=(2, 4),
+        default=2,
+        help="TP2 selects both dies of one card; TP4 selects both dies of each of two cards",
+    )
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)

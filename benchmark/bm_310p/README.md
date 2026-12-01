@@ -2,7 +2,10 @@
 
 按上游 BM 的 SDMA 用例选择内存端点、地址偏移和计时方式。
 设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
-程序接受单节点 2 或 4 个 rank 的配置；本次实机验证使用 TP2。
+程序支持单节点的两种设备拓扑：
+
+- TP2：一张 Duo 卡上的两个不同 die。
+- TP4：两张 Duo 卡，每张卡的两个 die 均参与，共四个不同设备。
 
 ## 构建
 
@@ -15,7 +18,9 @@ export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$PWD/outpu
 
 ## 运行
 
-rank i 使用 `-d+i` 对应的设备；`-ws` 与 `-lrs` 必须同为 2 或 4，`-rs` 必须为 0。
+rank i 使用 `-d+i` 对应的逻辑设备；`-ws` 与 `-lrs` 必须同为 2 或 4，`-rs` 必须为 0。
+启动后查询各逻辑设备的物理编号，按 Duo 卡的物理 die 关系检查完整卡拓扑。
+设置设备可见性或调整逻辑顺序后，同样按实际物理设备检查；每个 rank 必须对应不同的 die。
 两类池的每 rank 大小均要求 2MiB 对齐，且覆盖两倍的 `copy_size × batch_size`。
 HOST_SHM 池需要大于 `rank 数 × dram-size` 的可用共享内存容量，并保留运行余量。
 
@@ -40,7 +45,8 @@ output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 100 -bs 1 \
 
 本地 Host 端固定使用 pinned 内存，与上游 SDMA 分支一致。
 本地 Device 端从设备池取址，取址实现见 [`PrepareLocalMem`](band_width_calculator.cpp)。
-跨卡共享要求各 rank 使用 P2P_DDR；普通设备 DDR 回退和旧共享描述符限于同卡共享。
+TP2 的设备池共享限于同一卡的两个 die，允许普通设备 DDR 回退和旧共享描述符。
+TP4 要求两张完整的 Duo 卡，各 rank 使用 P2P_DDR，并通过共享描述符检查。
 
 ## SDMA 拷贝方向与地址布局
 
@@ -67,7 +73,9 @@ output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 100 -bs 1 \
 | RD2H | rank j【设备内存池 len 区间】→ 普通 Host 中转 → rank i pinned Host 缓冲区 |
 
 表中的“首区间”为 `[0,len)`，“len 区间”为 `[len,2×len)`。
-R 表示另一个 rank，同卡使用 Duo 卡的两个 die，跨卡使用同节点两张卡上的设备。
+R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对端可能位于同卡或另一张卡。
+例如 rank 0/1 位于卡 A、rank 2/3 位于卡 B 时，0→1 与 2→3 为同卡传输，
+1→2 与 3→0 为跨卡传输。
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
 310P pinned Host 访问导入的对端设备映射时，复用普通 Host 内存中转；
 H2RD、RD2H 的中转耗时计入测量，中转实现见
@@ -82,13 +90,13 @@ H2RD、RD2H 的中转耗时计入测量，中转实现见
 
 `run_perf.py` 覆盖 2MiB、16MiB，分别运行 all、h2d、d2h，各重复三轮。
 每 rank 设备池为 256MiB，Host 池为数据块大小的两倍，batch=1。
-脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码；同卡和跨卡依次运行：
+脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码；TP2 与 TP4 分别运行：
 
 ```bash
 python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
-  --device-start 6 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-same-card
+  --device-start 6 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp2
 python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
-  --device-start 1 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-cross-card
+  --device-start 4 --ranks 4 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp4
 ```
 
 ## 310P 专用测试与上游 SDMA 用例的对应关系
@@ -104,46 +112,45 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
 | pinned 对端设备访问 | 由目标硬件后端执行 | 310P 使用普通 Host 中转兼容对端设备映射 |
 
-## 本次 TP2 SDMA 实测带宽（2026-12-01）
+## TP2 同卡 SDMA 带宽记录（2026-12-01）
 
 硬件为 Atlas 300I Duo（Ascend310P3），运行环境为 CANN 9.1.0。
-同卡使用 dev6/dev7，跨卡使用 dev1/dev2，设备顺序分别对应 rank 0/rank 1。
+使用同卡 dev6/dev7，设备顺序对应 rank 0/rank 1。
 本地 Host 端固定为 pinned 缓冲区，本地 Device 端固定为设备池映射。
 每项重复三轮，预热 10 次后测量 100 次，batch=1；每 rank 设备池 256MiB，Host 池为数据块大小的两倍。
-all 与单独的 h2d、d2h 共运行 36 次，覆盖十个方向。
+all 与单独的 h2d、d2h 覆盖十个方向。
 
-下表单位为 GB/s，每格为 rank 0 / rank 1 各自三轮带宽的中位数，保留三位小数。
+下表单位为 GB/s，每格为对应 rank 三轮带宽的中位数，保留三位小数。
 每行执行路径见上方方向表；H2RD、RD2H 包含 310P 普通 Host 中转耗时。
 原始命令和日志位于测试环境的
-`/workspace/my-logs-dir/memfabric_hybrid/bm-upstream-sdma-20261201/perf-same-card`
-及同级的 `perf-cross-card`。
+`/workspace/my-logs-dir/memfabric_hybrid/bm-upstream-sdma-20261201/perf-same-card`。
 
 ### 2MiB 数据块
 
-| 方向 | 同卡：rank 0 / rank 1 | 跨卡：rank 0 / rank 1 |
+| 方向 | rank 0 | rank 1 |
 |---|---|---|
-| H2D | 4.608 / 4.267 | 4.374 / 5.392 |
-| D2H | 3.762 / 3.731 | 5.747 / 6.255 |
-| H2RD | 3.206 / 3.217 | 4.723 / 4.534 |
-| H2RH | 21.250 / 21.248 | 21.816 / 22.052 |
-| D2RD | 9.970 / 9.822 | 6.730 / 8.888 |
-| D2RH | 3.655 / 3.654 | 5.857 / 6.347 |
-| RH2D | 3.460 / 3.460 | 6.074 / 6.433 |
-| RH2H | 23.548 / 26.533 | 18.863 / 18.266 |
-| RD2D | 10.323 / 10.265 | 3.552 / 7.553 |
-| RD2H | 0.493 / 0.493 | 1.661 / 1.604 |
+| H2D | 4.608 | 4.267 |
+| D2H | 3.762 | 3.731 |
+| H2RD | 3.206 | 3.217 |
+| H2RH | 21.250 | 21.248 |
+| D2RD | 9.970 | 9.822 |
+| D2RH | 3.655 | 3.654 |
+| RH2D | 3.460 | 3.460 |
+| RH2H | 23.548 | 26.533 |
+| RD2D | 10.323 | 10.265 |
+| RD2H | 0.493 | 0.493 |
 
 ### 16MiB 数据块
 
-| 方向 | 同卡：rank 0 / rank 1 | 跨卡：rank 0 / rank 1 |
+| 方向 | rank 0 | rank 1 |
 |---|---|---|
-| H2D | 9.809 / 9.325 | 9.675 / 15.211 |
-| D2H | 3.816 / 3.816 | 6.534 / 6.554 |
-| H2RD | 4.896 / 5.113 | 8.561 / 5.971 |
-| H2RH | 17.012 / 14.241 | 14.017 / 14.166 |
-| D2RD | 15.330 / 15.320 | 9.399 / 12.672 |
-| D2RH | 4.111 / 4.119 | 6.643 / 6.748 |
-| RH2D | 4.035 / 4.029 | 6.991 / 6.832 |
-| RH2H | 12.274 / 14.548 | 13.801 / 13.747 |
-| RD2D | 16.390 / 16.283 | 4.161 / 10.551 |
-| RD2H | 1.618 / 1.619 | 4.589 / 3.993 |
+| H2D | 9.809 | 9.325 |
+| D2H | 3.816 | 3.816 |
+| H2RD | 4.896 | 5.113 |
+| H2RH | 17.012 | 14.241 |
+| D2RD | 15.330 | 15.320 |
+| D2RH | 4.111 | 4.119 |
+| RH2D | 4.035 | 4.029 |
+| RH2H | 12.274 | 14.548 |
+| RD2D | 16.390 | 16.283 |
+| RD2H | 1.618 | 1.619 |
