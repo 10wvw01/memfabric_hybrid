@@ -35,6 +35,51 @@ stages :
   stage_1:
     name: Codecheck
     jobs:
+      # 1.0 变更文件过滤检查：全部变更文件不涉及代码编译时，输出 docs_only=true，Stage 2（构建）与 Stage 3（E2E/UT）将跳过执行
+      filter_check:
+        name: Filter Check
+        runs-on: [ self-hosted, default, x86, cpu=2 ]
+        steps:
+          - name: Checkout Repository
+            uses: checkout
+            with:
+              allow-unsafe-pr-checkout: true
+              ref: refs/merge-requests/${{ env.pr_id }}/merge
+
+          - name: Check Docs Only Changes
+            run: |
+              set -eo pipefail
+
+              BASE_BRANCH="${ATOMGIT_BASE_REF:-master}"
+
+              if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+                git fetch --unshallow --no-tags origin
+              fi
+              git fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+
+              CHANGED_FILES=$(git diff --name-only "refs/remotes/origin/${BASE_BRANCH}...HEAD")
+              echo "Changed files:"
+              echo "${CHANGED_FILES}"
+
+              DOCS_ONLY="true"
+              while IFS= read -r file; do
+                if [ -z "$file" ]; then
+                  continue
+                fi
+                case "$file" in
+                  docs/*|test/3rdparty/*|pre-commit/*|requirements/*|*.md|*.yaml|.*)
+                    ;;
+                  *)
+                    DOCS_ONLY="false"
+                    echo "Non-filtered file: ${file}"
+                    break
+                    ;;
+                esac
+              done <<< "${CHANGED_FILES}"
+
+              echo "docs_only=${DOCS_ONLY}" >> $ATOMGIT_OUTPUT
+              echo "docs_only=${DOCS_ONLY}"
+
       # 1.1 关联 PR 评论
       associate_pr_comment:
         name: Associate Pr Comment
@@ -121,13 +166,57 @@ stages :
             with:
               project-name: BeiMing
 
-# ---------- Stage 2: 构建与单元测试 ----------
+      # 1.5 资料检查
+      docs_check:
+        name: Docs Check
+        runs-on: [ self-hosted, default, x86, cpu=2 ]
+        steps:
+          - name: Checkout Repository
+            uses: checkout
+            with:
+              allow-unsafe-pr-checkout: true
+              ref: refs/merge-requests/${{ env.pr_id }}/merge
+
+          - name: Run Docs Check
+            run: |
+              set -eo pipefail
+
+              BASE_BRANCH="${ATOMGIT_BASE_REF:-master}"
+
+              node --version
+              npm --version
+
+              cd "${WORKSPACE}"
+              curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/docs-ci-v2.js
+              curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/package.json
+              curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/.npmrc
+              npm install --no-audit --no-fund
+
+              # docs-ci 通过 git diff <base>...HEAD 获取变更文件，需本地存在基线分支
+              if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+                git fetch --unshallow --no-tags origin
+              fi
+              git fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+              git update-ref "refs/heads/${BASE_BRANCH}" "refs/remotes/origin/${BASE_BRANCH}"
+
+              node docs-ci-v2.js \
+                --repoPath="${WORKSPACE}" \
+                --targetOwnerRepo="Ascend/memfabric_hybrid" \
+                --targetBranch="${BASE_BRANCH}" \
+                --outputCount="20" \
+                --ciConfigUrl="https://raw.gitcode.com/Ascend/docs/raw/master/.doctools/config.json"
+
+              cat output.md
+              grep -q "^✅" output.md
+
+# ---------- Stage 2: 构建 ----------
   stage_2:
-    name: Build and UT
+    name: Build
     jobs:
       # 2.1 构建
       Build:
         name: Build
+        if: ${{ jobs.filter_check.outputs.docs_only != 'true' }}
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
@@ -187,9 +276,20 @@ stages :
               if-no-files-found: error
               retention-days: 1
 
-      # 2.2 单元测试
+  # ---------- Stage 3: 集成测试与单元测试 ----------
+  stage_3:
+    name: E2E and UT
+    jobs:
+      # 3.1 集成测试
+      E2E:
+        name: E2E
+        if: ${{ jobs.filter_check.outputs.docs_only != 'true' && env.ATOMGIT_BASE_REF == 'master' }}
+        uses: .gitcode/workflows/.e2e_memfabric.yml
+
+      # 3.2 单元测试
       UT:
         name: UT
+        if: ${{ jobs.filter_check.outputs.docs_only != 'true' }}
         runs-on: [ self-hosted, default, arm, cpu=32 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:multi_python_v2
@@ -234,11 +334,3 @@ stages :
               overwrite: true
               if-no-files-found: warn
               retention-days: 1
-
-  stage_3:
-    name: RunSmoke
-    jobs:
-      Test_memfabric_smoke:
-        name: Test_memfabric_smoke
-        if: ${{ env.ATOMGIT_BASE_REF == 'master' }}
-        uses: .gitcode/workflows/.e2e_memfabric.yml

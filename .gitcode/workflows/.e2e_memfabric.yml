@@ -10,10 +10,11 @@ permissions:
 jobs:
   JOB_memfabric_smoke_a2:
     name: Test_memfabric_smoke_a2
+    timeout-minutes: 15
     select: selected_by_default
     runs-on: [ self-hosted, default, "npu=2" ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindspeed-core-nightly
+      image: quay.io/ascend/vllm-ascend:nightly-main
     env:
       py_version: "cp312-cp312"
     steps:
@@ -60,10 +61,11 @@ jobs:
           pytest test/integration -v -s 2>&1
   JOB_memfabric_smoke_a3:
     name: Test_memfabric_smoke_a3
+    timeout-minutes: 15
     select: selected_by_default
     runs-on: [ self-hosted, default, "910C=2" ]
     container:
-      image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/mindspeed-core-nightly
+      image: quay.io/ascend/vllm-ascend:nightly-main-a3
     env:
       py_version: "cp312-cp312"
     steps:
