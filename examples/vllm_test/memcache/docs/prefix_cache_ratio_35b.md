@@ -44,10 +44,7 @@ git clone --single-branch --branch trunk_for_escc_v24.0 \
 export PYTHONPATH=/path/to/vllm:/path/to/vllm-ascend:${PYTHONPATH:-}
 export MMC_LOCAL_CONFIG_PATH=/path/to/mmc-local.conf
 export MMC_META_CONFIG_PATH=/path/to/mmc-meta.conf
-export TASK_QUEUE_ENABLE=0
 ```
-
-该长输出测试统一设置 `TASK_QUEUE_ENABLE=0`，关闭 PyTorch NPU 算子的后台下发队列；测试脚本统一通过 `--no-async-scheduling` 使用同步调度。
 
 共享设备上存在多个通信进程时，可让 HCCL 动态分配通信端口，并为同一次测试的各个 rank 使用相同设置：
 
