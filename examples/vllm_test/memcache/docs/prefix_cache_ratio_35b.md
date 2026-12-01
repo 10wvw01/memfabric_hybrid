@@ -21,7 +21,41 @@
 
 本轮是控制共享边界的 Agent 背景复用测试。启动时显式设置 block-size=1024、max-num-batched-tokens=1024，使完整长请求分步计算，在 1K/2K/3K 边界保存 Mamba 状态。默认自动块大小为 640 时无法精确对应这些共享长度；一次计算全部 4K 时也可能缺少中间状态。正式结果使用三种配置一致的分块参数。
 
-运行前准备服务依赖和目标模型，按当前用例设置 mmc-local.conf 的 world_size、device_sdma、dram.size=2GB、hbm.size=0。启动 MetaService 后，可以直接运行：
+## 运行环境准备
+
+使用 vLLM 0.24，并从以下仓库和分支构建 vLLM-Ascend：
+
+| 依赖 | 仓库 | 分支 |
+|---|---|---|
+| vLLM-Ascend | [GDD_ESCC/vllm-ascend](https://gitcode.com/GDD_ESCC/vllm-ascend) | `trunk_for_escc_v24.0` |
+
+获取源码的命令如下：
+
+```bash
+git clone --single-branch --branch trunk_for_escc_v24.0 \
+  https://gitcode.com/GDD_ESCC/vllm-ascend.git /path/to/vllm-ascend
+```
+
+按[部署流程](vllm_deployment_flow.md)构建 MemFabric、MemCache 和 vLLM-Ascend，并验证 Python 实际加载的源码与构建产物。
+构建和运行须使用同一个 Python、CANN 环境。
+通过 `PYTHONPATH` 选择源码时，将 vLLM 0.24 和上述 vLLM-Ascend 目录同时加入：
+
+```bash
+export PYTHONPATH=/path/to/vllm:/path/to/vllm-ascend:${PYTHONPATH:-}
+export MMC_LOCAL_CONFIG_PATH=/path/to/mmc-local.conf
+export MMC_META_CONFIG_PATH=/path/to/mmc-meta.conf
+```
+
+共享设备上存在多个通信进程时，可让 HCCL 动态分配通信端口，并为同一次测试的各个 rank 使用相同设置：
+
+```bash
+export HCCL_HOST_SOCKET_PORT_RANGE=auto
+export HCCL_NPU_SOCKET_PORT_RANGE=auto
+```
+
+端口配置的取值与使用约束见 [HCCL 环境变量说明](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/hcclug/docs/en/user_guide/hccl_env/HCCL_NPU_SOCKET_PORT_RANGE.md)。
+
+按当前用例设置 mmc-local.conf 的 world_size、device_sdma、dram.size=2GB、hbm.size=0。启动 MetaService 后，可以直接运行：
 
 ```bash
 python cases/python/memcache/integration/prefix_cache_ratio_test.py \
@@ -33,7 +67,7 @@ python cases/python/memcache/integration/prefix_cache_ratio_test.py \
 
 该脚本通过命令行显式运行，常规 pytest 收集不会启动这组长时间性能测试。
 
-mode 可选 disabled、native、memcache_dram。disabled 和 native 不需要 MetaService。TP=1 时指定单个设备。服务启动参数、每条请求的测量和汇总会写入 results.json，完整输入和种子请求写入 dataset.json。--output-tokens 1 可用于先检查命中和 TTFT，两种输出长度的完整请求耗时分别统计。
+mode 可选 disabled、native、memcache_dram。disabled 和 native 不需要 MetaService。TP=1 时指定单个设备。服务启动参数、每条请求的测量和汇总会写入 results.json，完整输入和种子请求写入 dataset.json。服务日志保存到结果目录，启动失败时仍记录日志路径。--output-tokens 1 可用于先检查命中和 TTFT，两种输出长度的完整请求耗时分别统计。
 
 ## 正式测量前的功能验证
 

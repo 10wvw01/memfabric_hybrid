@@ -57,6 +57,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
@@ -245,12 +246,14 @@ class VLLMBenchmark:
         port: int,
         device_ids: str,
         tensor_parallel_size: int,
+        log_dir: Optional[str] = None,
     ):
         self._model_path = model_path
         self._served_model_name = served_model_name
         self._port = port
         self._device_ids = device_ids
         self._tensor_parallel_size = tensor_parallel_size
+        self._log_dir = log_dir
         self._owned_children = {}
         self._process: Optional[subprocess.Popen] = None
         self._base_url = f"http://127.0.0.1:{port}"
@@ -420,18 +423,21 @@ class VLLMBenchmark:
         env["VLLM_SERVER_DEV_MODE"] = "1"
         print(f"[INFO] Starting vLLM: {' '.join(cmd[:6])}... (devices={self._device_ids})")
         print(f"[INFO] MMC_LOCAL_CONFIG_PATH={env['MMC_LOCAL_CONFIG_PATH']}")
-        log_path = f"/tmp/vllm_integration_{int(time.time())}.log"
-        print(f"[INFO] vLLM log: {log_path}")
-        log_file = open(log_path, "w")
-        self._process = subprocess.Popen(
-            cmd,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
-        self._log_file = log_file
-        self._log_path = log_path
+        log_dir = self._log_dir or tempfile.gettempdir()
+        os.makedirs(log_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", prefix="vllm_integration_", suffix=".log", dir=log_dir, delete=False
+        ) as log_file:
+            self._log_file = log_file
+            self._log_path = log_file.name
+            print(f"[INFO] vLLM log: {self._log_path}")
+            self._process = subprocess.Popen(
+                cmd,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+            )
         self._wait_for_ready()
 
     def _wait_for_ready(self, timeout: int = VLLM_READY_TIMEOUT_S):

@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import http.client
 import json
-import os
 from pathlib import Path
 import statistics
 import time
@@ -39,17 +38,29 @@ def build_dataset(model, corpus, samples):
             )
             source = tokenizer.encode(rows[(index + ratio) % len(rows)]['question'], add_special_tokens=False)
             prefix = (header + source * 5)[:shared]
-            suffix = tokenizer.encode(
-                f'\nCurrent step {group}: inspect this new tool result and plan the next action.\n',
-                add_special_tokens=False,
-            ) + source * 5
-            prompt = prefix + suffix[:INPUT_TOKENS - shared]
+            suffix = (
+                tokenizer.encode(
+                    f'\nCurrent step {group}: inspect this new tool result and plan the next action.\n',
+                    add_special_tokens=False,
+                )
+                + source * 5
+            )
+            prompt = prefix + suffix[: INPUT_TOKENS - shared]
             assert len(prompt) == INPUT_TOKENS
             seed_prompt = prompt.copy()
             if shared < INPUT_TOKENS:
                 seed_prompt[shared] = (seed_prompt[shared] + 1) % tokenizer.vocab_size
-            cases.append({'seed_prompt': seed_prompt, 'id': group, 'ratio': ratio, 'shared_tokens': shared,
-                          'prefix': prefix, 'prompt': prompt, 'prompt_sha256': digest(prompt)})
+            cases.append(
+                {
+                    'seed_prompt': seed_prompt,
+                    'id': group,
+                    'ratio': ratio,
+                    'shared_tokens': shared,
+                    'prefix': prefix,
+                    'prompt': prompt,
+                    'prompt_sha256': digest(prompt),
+                }
+            )
     return cases
 
 
@@ -69,10 +80,18 @@ class RatioBenchmark(VLLMBenchmark):
         return cmd
 
     def generate(self, prompt, output_tokens):
-        body = {'model': self._served_model_name, 'prompt': prompt,
-                'max_tokens': output_tokens, 'min_tokens': output_tokens,
-                'stream': True, 'stream_options': {'include_usage': True},
-                'return_token_ids': True, 'temperature': 0, 'seed': 42, 'ignore_eos': True}
+        body = {
+            'model': self._served_model_name,
+            'prompt': prompt,
+            'max_tokens': output_tokens,
+            'min_tokens': output_tokens,
+            'stream': True,
+            'stream_options': {'include_usage': True},
+            'return_token_ids': True,
+            'temperature': 0,
+            'seed': 42,
+            'ignore_eos': True,
+        }
         conn = http.client.HTTPConnection('127.0.0.1', self._port, timeout=1800)
         started = time.perf_counter()
         first = None
@@ -104,9 +123,14 @@ class RatioBenchmark(VLLMBenchmark):
             assert usage and usage['prompt_tokens'] == len(prompt), usage
             assert usage['completion_tokens'] == output_tokens, usage
             assert len(tokens) == output_tokens, (len(tokens), usage)
-            return {'ttft_ms': (first - started) * 1000, 'total_ms': elapsed * 1000,
-                    'usage': usage, 'output_sha256': digest(tokens),
-                    'output_token_ids': tokens, 'first_tokens': tokens[:16]}
+            return {
+                'ttft_ms': (first - started) * 1000,
+                'total_ms': elapsed * 1000,
+                'usage': usage,
+                'output_sha256': digest(tokens),
+                'output_token_ids': tokens,
+                'first_tokens': tokens[:16],
+            }
         finally:
             conn.close()
 
@@ -136,8 +160,9 @@ def run_case(bench, case, output_tokens):
     hits = result['local_hit_tokens'] + result['external_hit_tokens']
     result['actual_reuse_ratio'] = hits / INPUT_TOKENS
     result['cache_verified'] = (
-        hits == 0 if bench.mode == 'disabled' or case['ratio'] == 0 else
-        (0 < hits < INPUT_TOKENS if case['ratio'] == 100 else hits == case['shared_tokens'])
+        hits == 0
+        if bench.mode == 'disabled' or case['ratio'] == 0
+        else (0 < hits < INPUT_TOKENS if case['ratio'] == 100 else hits == case['shared_tokens'])
     )
     if bench.mode != 'memcache_dram':
         result['cache_verified'] &= result['external_hit_tokens'] == 0
@@ -168,19 +193,22 @@ def main():
     result_dir.mkdir(parents=True, exist_ok=True)
     cases = build_dataset(args.model, args.corpus, args.samples)
     (result_dir / 'dataset.json').write_text(json.dumps(cases))
-    bench = RatioBenchmark(args.mode, model_path=args.model, served_model_name='prefix35b',
-                           port=args.port, device_ids=args.devices, tensor_parallel_size=args.tp)
+    bench = RatioBenchmark(
+        args.mode,
+        model_path=args.model,
+        served_model_name='prefix35b',
+        port=args.port,
+        device_ids=args.devices,
+        tensor_parallel_size=args.tp,
+        log_dir=str(result_dir),
+    )
     result_path = result_dir / 'results.json'
-    result = {'mode': args.mode, 'tp': args.tp, 'output_tokens': args.output_tokens,
-              'samples': [], 'errors': []}
+    result = {'mode': args.mode, 'tp': args.tp, 'output_tokens': args.output_tokens, 'samples': [], 'errors': []}
     if args.resume and result_path.exists():
         result = json.loads(result_path.read_text())
-        assert (result['mode'], result['tp'], result['output_tokens']) == (
-            args.mode, args.tp, args.output_tokens
-        )
+        assert (result['mode'], result['tp'], result['output_tokens']) == (args.mode, args.tp, args.output_tokens)
         by_id = {case['id']: case for case in cases}
-        assert all(sample['prompt_sha256'] == by_id[sample['id']]['prompt_sha256']
-                   for sample in result['samples'])
+        assert all(sample['prompt_sha256'] == by_id[sample['id']]['prompt_sha256'] for sample in result['samples'])
         result['errors'] = []
     completed_ids = {sample['id'] for sample in result['samples']}
     try:
@@ -198,10 +226,13 @@ def main():
             (result_dir / 'results.json').write_text(json.dumps(result, indent=2))
             print(json.dumps(sample), flush=True)
         result['summary'] = [
-            {'ratio': ratio, 'count': len(group),
-             'ttft_p50_ms': statistics.median(x['ttft_ms'] for x in group),
-             'total_p50_ms': statistics.median(x['total_ms'] for x in group),
-             'cache_verified': all(x['cache_verified'] for x in group)}
+            {
+                'ratio': ratio,
+                'count': len(group),
+                'ttft_p50_ms': statistics.median(x['ttft_ms'] for x in group),
+                'total_p50_ms': statistics.median(x['total_ms'] for x in group),
+                'cache_verified': all(x['cache_verified'] for x in group),
+            }
             for ratio in args.ratios
             if (group := [x for x in result['samples'] if x['ratio'] == ratio])
         ]
@@ -212,6 +243,7 @@ def main():
         result['errors'].append(repr(error))
         raise
     finally:
+        result['server_log'] = getattr(bench, '_log_path', None)
         bench.stop_vllm()
         (result_dir / 'results.json').write_text(json.dumps(result, indent=2))
 
