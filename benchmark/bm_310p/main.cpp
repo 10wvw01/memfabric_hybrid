@@ -18,6 +18,7 @@
 #include <algorithm>
 #include "band_width_calculator.h"
 
+static const uint64_t DEFAULT_TOTAL_BYTES = 128ULL * 1024ULL * 1024ULL;
 static const uint64_t DEFAULT_HBM_POOL_SIZE = 2ULL << 30;  // 2GB
 static const uint64_t DEFAULT_DRAM_POOL_SIZE = 2ULL << 30; // 2GB
 static const uint64_t POOL_ALIGN_SIZE = 2ULL * 1024ULL * 1024ULL; // HAL VMM 段要求 2M 对齐
@@ -34,7 +35,7 @@ void PrintHelp()
                  "(h2d,d2h,h2rd,h2rh,d2rd,d2rh,rh2d,rh2h,rd2d,rd2h,all).\n"
                  "    -s,  --size             Specifies block size (default 1024).\n"
                  "    -cc, --copy-count       Specifies copy count (default 1000).\n"
-                 "    -bs, --batch-size       Specifies block count (default 1).\n"
+                 "    -bs, --batch-size       Specifies block count (default 0: auto, 128MiB / size, minimum 1).\n"
                  "    -d,  --device           Specifies starting device ID (default 0).\n"
                  "    -ws, --world-size       Specifies the total number of NPUs (default 2).\n"
                  "    -lrs, --local-rank-size Specifies the number of local NPUs (default 2).\n"
@@ -141,7 +142,7 @@ void CheckCmdBw(BwTestParam &opts)
         ExitWithError("size must be greater than 0");
     }
     if (opts.batchSize == 0) {
-        ExitWithError("batch-size must be greater than 0");
+        opts.batchSize = std::max<uint64_t>(1, DEFAULT_TOTAL_BYTES / opts.copySize);
     }
     CheckPoolSize("hbm-size", opts.hbmPoolSize);
     CheckPoolSize("dram-size", opts.dramPoolSize);

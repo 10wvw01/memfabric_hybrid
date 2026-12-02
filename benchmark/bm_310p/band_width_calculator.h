@@ -54,7 +54,7 @@ typedef struct {
     uint32_t localRankStart{0};
     uint64_t copyCount{1000};
     uint64_t copySize{1024};
-    uint64_t batchSize{1};
+    uint64_t batchSize{0}; // 0 follows upstream: max(1, 128MiB / copySize).
     uint32_t deviceId{0};
     uint64_t hbmPoolSize{2ULL << 30};
     uint64_t dramPoolSize{2ULL << 30};

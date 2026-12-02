@@ -1,6 +1,6 @@
 # 310P 单节点 BM SDMA 带宽测试
 
-按上游 BM 的 SDMA 用例选择内存端点、地址偏移和计时方式。
+按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
 设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
 程序支持单节点的两种设备拓扑：
 
@@ -21,12 +21,14 @@ export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$PWD/outpu
 rank i 使用 `-d+i` 对应的逻辑设备；`-ws` 与 `-lrs` 必须同为 2 或 4，`-rs` 必须为 0。
 启动后查询各逻辑设备的物理编号，按 Duo 卡的物理 die 关系检查完整卡拓扑。
 设置设备可见性或调整逻辑顺序后，同样按实际物理设备检查；每个 rank 必须对应不同的 die。
+`-bs` 默认值为 0，按上游规则自动取 `max(1, 128MiB / copy_size)`，整数除法向下取整。
+例如 2MiB 对应 batch=64，16MiB 对应 batch=8，每次批量调用均传输 128MiB。
 两类池的每 rank 大小均要求 2MiB 对齐，且覆盖两倍的 `copy_size × batch_size`。
 HOST_SHM 池需要大于 `rank 数 × dram-size` 的可用共享内存容量，并保留运行余量。
 
 ```bash
-output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 100 -bs 1 \
-  -d 6 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 33554432 \
+output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 1000 \
+  -d 0 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 268435456 \
   -ip tcp://127.0.0.1:28620
 ```
 
@@ -85,13 +87,16 @@ H2RD、RD2H 的跨卡中转耗时计入测量，实现见
 ## 计时与重复采集
 
 与上游一致，前 10 次拷贝预热，随后逐次计量 `-cc` 次批量拷贝并累加微秒耗时。
-每批等待完成，两个 rank 并发执行并各自计时，数据恢复、预热、校验和屏障位于计时范围外。
+每批等待完成，各 rank 并发执行并各自计时，数据恢复、预热、校验和屏障位于计时范围外。
 带宽按 `copy_size × batch_size × copy_count / total_time_us / 1000` 计算，单位 GB/s。
 校验读回失败时 WrongBytes 记为 -1 并保留带宽；发生数据不一致、拷贝失败或结果缺失时返回非零。
 
 `run_perf.py` 覆盖 2MiB、16MiB，分别运行 all、h2d、d2h，各重复三轮。
-每 rank 设备池为 256MiB，Host 池为数据块大小的两倍，batch=1。
-脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码；TP2 与 TP4 分别运行：
+默认每个方向测量 1000 次，与上游默认值一致；每 rank 设备池为 256MiB，Host 池覆盖两倍的批量数据量。
+自动 batch 下，TP2 的 Host 池合计需要 512MiB，TP4 需要 1GiB，并须保留共享内存余量。
+共享内存容量受限时可显式指定 `--batch-size 1`；采集结果时应记录批量大小，以便比较相同配置。
+每次启动的超时默认 600 秒，可通过 `--timeout-seconds` 调整。
+脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码，首次失败后停止；TP2 与 TP4 分别运行：
 
 ```bash
 python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
@@ -107,6 +112,7 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | 本地 Host 端 | 独立 pinned 内存 | 相同 |
 | 本地 Device 端 | 设备池的本地映射 | 相同 |
 | Put/Get 偏移 | 本地首区间与池内 len 区间 | 相同 |
+| 默认 batch | `max(1, 128MiB / copy_size)` | 相同，显式 `-bs` 可覆盖 |
 | 计时 | 预热 10 次，逐次计时后累加 | 相同 |
 | all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
 | 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |

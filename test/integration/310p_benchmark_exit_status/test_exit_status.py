@@ -247,7 +247,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             self.assertGreater(result.returncode, 0, output)
         return output
 
-    def run_topology_case(self, physical_devices):
+    def run_topology_case(self, physical_devices, size="4096", batch="1", pool="2097152"):
         env = os.environ.copy()
         env["MF_BM_TEST_MODE"] = "topology"
         env["MF_BM_TEST_DEVICES"] = ",".join(map(str, physical_devices))
@@ -258,7 +258,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             "-t",
             "all",
             "-s",
-            "4096",
+            str(size),
             "-cc",
             "1",
             "-d",
@@ -268,14 +268,16 @@ class BenchmarkExitStatusTest(unittest.TestCase):
             "-lrs",
             str(len(physical_devices)),
             "-hbm-size",
-            "2097152",
+            str(pool),
             "-dram-size",
-            "2097152",
+            str(pool),
         ]
+        if batch is not None:
+            command.extend(["-bs", batch])
         result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
         output = result.stdout + result.stderr
         if ARGS.log_dir:
-            name = "topology-" + "-".join(map(str, physical_devices))
+            name = "topology-" + "-".join(map(str, physical_devices)) + f"-size-{size}-batch-{batch}-pool-{pool}"
             (ARGS.log_dir / (name + ".log")).write_text(output)
             (ARGS.log_dir / (name + ".json")).write_text(
                 json.dumps({"command": command, "devices": physical_devices, "exit": result.returncode}, indent=2)
@@ -301,6 +303,22 @@ class BenchmarkExitStatusTest(unittest.TestCase):
         output = self.run_topology_case((4, 5, 6, 6))
         self.assertIn("invalid physical device", output)
         self.assertNotIn("acl create stream failed", output)
+
+    def test_auto_batch_uses_128mib_and_separate_pool_regions(self):
+        for size in (2097152, 16777216):
+            for batch in (None, "0"):
+                with self.subTest(size=size, batch=batch):
+                    output = self.run_topology_case((4, 5), size, batch, 268435456)
+                    self.assertIn("acl create stream failed", output)
+                    output = self.run_topology_case((4, 5), size, batch, 266338304)
+                    self.assertIn("separate source and destination", output)
+                    self.assertNotIn("acl create stream failed", output)
+
+    def test_auto_batch_keeps_one_block_above_128mib(self):
+        output = self.run_topology_case((4, 5), 268435456, None, 536870912)
+        self.assertIn("acl create stream failed", output)
+        output = self.run_topology_case((4, 5), 268435456, None, 534773760)
+        self.assertIn("separate source and destination", output)
 
     def test_initialization_failure(self):
         output = self.run_case("init_error")
