@@ -33,6 +33,7 @@
 
 # smem
 /src/smem/  @han-sanyue @gcw_M5Xrk6cX @james88liu
+/src/smem/python/  @han-sanyue @shilinlee_com @nbbb24
 /test/ut/testcase/smem/  @han-sanyue @gcw_M5Xrk6cX
 
 # cluster
