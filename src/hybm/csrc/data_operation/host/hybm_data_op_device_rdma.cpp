@@ -910,35 +910,55 @@ Result DataOpDeviceRDMA::BatchDataCopyLocal(hybm_batch_copy_params &params, int3
 Result DataOpDeviceRDMA::BatchDataCopyLocalSync(hybm_batch_copy_params &params, int32_t direction,
                                                 const ExtOptions &options) noexcept
 {
-    return BatchDataCopyLocalBatch(params, direction, options);
+    for (size_t i = 0; i < params.batchSize; ++i) {
+        auto destAddr = params.destinations[i];
+        auto srcAddr = params.sources[i];
+        auto count = params.dataSizes[i];
+        auto ret = localCopy_->Copy(destAddr, srcAddr, count, direction);
+        if (ret != 0) {
+            BM_LOG_ERROR("localCopy Copy failed, ret: " << ret << " direct: " << direction << std::hex
+                                                        << " src: " << srcAddr << " dst: " << destAddr << std::dec
+                                                        << " size: " << count);
+            return BM_DL_FUNCTION_FAILED;
+        }
+    }
+    return BM_OK;
 }
 
 Result DataOpDeviceRDMA::BatchDataCopyLocalAsync(hybm_batch_copy_params &params, int32_t direction,
                                                  const ExtOptions &options) noexcept
 {
+    if (params.batchSize == 0U) {
+        return BM_OK;
+    }
     auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
     if (stream == nullptr) {
-        BM_LOG_ERROR("local copy stream unavailable, rankId: " << rankId_ << " direction: " << direction
-                                                               << " batchSize: " << params.batchSize);
+        BM_LOG_ERROR("stream unavailable, rankId: " << rankId_ << " direction: " << direction
+                                                    << " batchSize: " << params.batchSize);
         return BM_DL_FUNCTION_FAILED;
     }
     std::vector<const void *> sources(params.sources, params.sources + params.batchSize);
-    return localCopy_->BatchCopyByAcl(params.destinations, sources.data(), params.dataSizes, params.batchSize,
-                                      direction, stream);
+    const auto submitRet = localCopy_->BatchCopyAsync(params.destinations, sources.data(), params.dataSizes,
+                                                      params.batchSize, direction, stream);
+    const auto syncRet = HybmLocalCopyWrapper::Synchronize(stream);
+    return submitRet != BM_OK ? submitRet : syncRet;
 }
 
 Result DataOpDeviceRDMA::BatchDataCopyLocalBatch(hybm_batch_copy_params &params, int32_t direction,
                                                  const ExtOptions &options) noexcept
 {
+    if (params.batchSize == 0U) {
+        return BM_OK;
+    }
     auto *stream = options.stream != nullptr ? options.stream : HybmStreamManager::GetThreadAclStream();
     if (stream == nullptr) {
-        BM_LOG_ERROR("local batch copy stream unavailable, rankId: " << rankId_ << " direction: " << direction
-                                                                     << " batchSize: " << params.batchSize);
+        BM_LOG_ERROR("stream unavailable, rankId: " << rankId_ << " direction: " << direction
+                                                    << " batchSize: " << params.batchSize);
         return BM_DL_FUNCTION_FAILED;
     }
     std::vector<const void *> sources(params.sources, params.sources + params.batchSize);
-    return localCopy_->BatchCopyByAcl(params.destinations, sources.data(), params.dataSizes, params.batchSize,
-                                      direction, stream);
+    return localCopy_->BatchCopy(params.destinations, sources.data(), params.dataSizes, params.batchSize, direction,
+                                 stream);
 }
 
 void DataOpDeviceRDMA::ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts,

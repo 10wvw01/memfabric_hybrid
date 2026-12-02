@@ -13,8 +13,13 @@
 
 #include "hybm_local_copy_urma_engine.h"
 
+#include <algorithm>
+#include <atomic>
 #include <new>
+#include <numeric>
+#include <vector>
 
+#include "hybm_common_include.h"
 #include "hybm_logger.h"
 #include "hybm_ptracer.h"
 #include "vendor/vendor_api.h"
@@ -73,6 +78,12 @@ Result HybmLocalCopyWrapper::Copy(void *dst, const void *src, uint64_t size, uin
 
 Result HybmLocalCopyWrapper::CopyAsync(void *dst, const void *src, uint64_t size, uint32_t direction, void *stream)
 {
+    if (stream == nullptr) {
+        BM_LOG_ERROR("local async copy requires a stream, deviceId: " << config_.deviceId << " src: " << src
+                                                                      << " dst: " << dst << " size: " << size
+                                                                      << " direction: " << direction);
+        return BM_INVALID_PARAM;
+    }
     auto ret = VendorApi::Api()->MemcpyAsync(dst, size, src, size, direction, stream);
     if (ret != BM_OK) {
         BM_LOG_ERROR("acl copy async failed, deviceId: " << config_.deviceId << " src: " << src << " dst: " << dst
@@ -88,22 +99,60 @@ bool HybmLocalCopyWrapper::CanUseLocalCopyEngine(uint32_t direction, void **dsts
     return engine_ != nullptr && engine_->CanUseLocalCopyEngine(direction, dsts, srcs, sizes, count);
 }
 
-Result HybmLocalCopyWrapper::BatchCopyByAcl(void **dsts, const void **srcs, const uint64_t *sizes, const uint32_t count,
-                                            const uint32_t direction, void *stream) const
+Result HybmLocalCopyWrapper::BatchCopyByVendor(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count,
+                                               uint32_t direction, void *stream) const
 {
-    if (count == 0U) {
-        return BM_OK;
-    }
+    constexpr uint32_t reducedBatchCap = 2048U;
+    static std::atomic<uint32_t> batchCap{4096U};
+    uint32_t begin = 0U;
     TP_TRACE_BEGIN(TP_HYBM_LCOPY_ACL);
-    const auto submitRet = BatchCopyAsyncByAcl(dsts, srcs, sizes, count, direction, stream);
-    const auto syncRet = Synchronize(stream);
-    const auto ret = submitRet != BM_OK ? submitRet : syncRet;
+    if ((direction == HYBM_COPY_HOST_TO_DEVICE || direction == HYBM_COPY_DEVICE_TO_HOST) &&
+        VendorApi::Api()->GetSocName() != AscendSocType::ASCEND_950) {
+        const aclrtMemLocation deviceLoc{static_cast<uint32_t>(HybmGetInitDeviceId()),
+                                         aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
+        const aclrtMemLocation hostLoc{0U, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
+        const auto attr = direction == HYBM_COPY_HOST_TO_DEVICE ? aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}}
+                                                                : aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
+        while (begin < count) {
+            auto cap = batchCap.load();
+            if (cap == 0U) {
+                break;
+            }
+            const auto chunk = std::min(cap, count - begin);
+            std::vector<aclrtMemcpyBatchAttr> attrs(chunk, attr);
+            std::vector<size_t> attrIndexes(chunk);
+            std::iota(attrIndexes.begin(), attrIndexes.end(), size_t{0});
+            std::vector<size_t> chunkSizes(sizes + begin, sizes + begin + chunk);
+            std::vector<void *> chunkSrcs(chunk);
+            std::transform(srcs + begin, srcs + begin + chunk, chunkSrcs.begin(),
+                           [](const void *src) { return const_cast<void *>(src); });
+            size_t failIndex = 0U;
+            const auto ret =
+                VendorApi::Api()->MemcpyBatch(dsts + begin, chunkSizes.data(), chunkSrcs.data(), chunkSizes.data(),
+                                              chunk, attrs.data(), attrIndexes.data(), chunk, &failIndex);
+            if (ret == BM_OK) {
+                begin += chunk;
+                continue;
+            }
+            (void)batchCap.compare_exchange_strong(cap, cap > reducedBatchCap ? reducedBatchCap : 0U);
+            BM_LOG_WARN("vendor batch copy failed, deviceId: " << config_.deviceId << " direction: " << direction
+                                                               << " begin: " << begin << " count: " << chunk
+                                                               << " failIndex: " << failIndex << " ret: " << ret);
+        }
+    }
+    Result ret = BM_OK;
+    if (begin < count) {
+        const auto submitRet =
+            BatchCopyAsyncByVendor(dsts + begin, srcs + begin, sizes + begin, count - begin, direction, stream);
+        const auto syncRet = Synchronize(stream);
+        ret = submitRet != BM_OK ? submitRet : syncRet;
+    }
     TP_TRACE_END(TP_HYBM_LCOPY_ACL, ret);
     return ret;
 }
 
-Result HybmLocalCopyWrapper::BatchCopyAsyncByAcl(void **dsts, const void **srcs, const uint64_t *sizes,
-                                                 const uint32_t count, const uint32_t direction, void *stream) const
+Result HybmLocalCopyWrapper::BatchCopyAsyncByVendor(void **dsts, const void **srcs, const uint64_t *sizes,
+                                                    const uint32_t count, const uint32_t direction, void *stream) const
 {
     for (uint32_t index = 0U; index < count; ++index) {
         const auto ret =
@@ -125,15 +174,15 @@ Result HybmLocalCopyWrapper::BatchCopy(void **dsts, const void **srcs, const uin
     if (count == 0U) {
         return BM_OK;
     }
-    if (dsts == nullptr || srcs == nullptr || sizes == nullptr) {
-        BM_LOG_ERROR("invalid batch copy arrays, dsts: " << dsts << " srcs: " << srcs << " sizes: " << sizes
-                                                         << " count: " << count << " deviceId: " << config_.deviceId
-                                                         << " direction: " << direction << " stream: " << stream);
+    if (stream == nullptr || dsts == nullptr || srcs == nullptr || sizes == nullptr) {
+        BM_LOG_ERROR("invalid batch copy arrays or stream, dsts: "
+                     << dsts << " srcs: " << srcs << " sizes: " << sizes << " count: " << count
+                     << " deviceId: " << config_.deviceId << " direction: " << direction << " stream: " << stream);
         return BM_INVALID_PARAM;
     }
     Result ret = BM_OK;
     if (!CanUseLocalCopyEngine(direction, dsts, srcs, sizes, count)) {
-        ret = BatchCopyByAcl(dsts, srcs, sizes, count, direction, stream);
+        ret = BatchCopyByVendor(dsts, srcs, sizes, count, direction, stream);
     } else {
         TP_TRACE_BEGIN(TP_HYBM_LCOPY_ENGINE);
         ret = engine_->BatchCopy(dsts, srcs, sizes, count, stream);
@@ -162,8 +211,8 @@ Result HybmLocalCopyWrapper::BatchCopyAsync(void **dsts, const void **srcs, cons
     if (count == 0U) {
         return BM_OK;
     }
-    if (dsts == nullptr || srcs == nullptr || sizes == nullptr) {
-        BM_LOG_ERROR("invalid async batch copy arrays, deviceId: "
+    if (stream == nullptr || dsts == nullptr || srcs == nullptr || sizes == nullptr) {
+        BM_LOG_ERROR("invalid async batch copy arrays or stream, deviceId: "
                      << config_.deviceId << " dsts: " << dsts << " srcs: " << srcs << " sizes: " << sizes
                      << " count: " << count << " direction: " << direction << " stream: " << stream);
         return BM_INVALID_PARAM;
@@ -180,7 +229,7 @@ Result HybmLocalCopyWrapper::BatchCopyAsync(void **dsts, const void **srcs, cons
         }
     } else {
         TP_TRACE_BEGIN(TP_HYBM_LCOPY_ACL_SYNC);
-        ret = BatchCopyAsyncByAcl(dsts, srcs, sizes, count, direction, stream);
+        ret = BatchCopyAsyncByVendor(dsts, srcs, sizes, count, direction, stream);
         TP_TRACE_END(TP_HYBM_LCOPY_ACL_SYNC, ret);
     }
     return ret;
@@ -188,6 +237,10 @@ Result HybmLocalCopyWrapper::BatchCopyAsync(void **dsts, const void **srcs, cons
 
 Result HybmLocalCopyWrapper::Synchronize(void *stream)
 {
+    if (stream == nullptr) {
+        BM_LOG_ERROR("cannot synchronize local copy: stream is null");
+        return BM_INVALID_PARAM;
+    }
     auto ret = VendorApi::Api()->SynchronizeStream(stream);
     if (ret != BM_OK) {
         BM_LOG_ERROR("local copy SynchronizeStream failed, stream: " << stream << " ret: " << ret);

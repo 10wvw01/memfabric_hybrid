@@ -24,6 +24,7 @@
 #include "vendor/ascend/dl_hal_api.h"
 #include "hybm_functions.h"
 #include "hybm_gva.h"
+#include "hybm_stream_manager.h"
 #include "mf_env_util.h"
 
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
@@ -384,6 +385,78 @@ protected:
 };
 
 void *HybmDataOpDeviceRdmaTest::mockMemory = nullptr;
+
+using HybmDataOpDeviceRdmaDeathTest = HybmDataOpDeviceRdmaTest;
+
+TEST_F(HybmDataOpDeviceRdmaTest, LocalAclBatchRejectsUnavailableStream)
+{
+    constexpr uint64_t bytes = 16ULL;
+    constexpr uint32_t count = 1U;
+    void *sources[count]{mockMemory};
+    void *destinations[count]{static_cast<uint8_t *>(mockMemory) + bytes};
+    const uint64_t sizes[count]{bytes};
+    hybm_batch_copy_params params{sources, destinations, sizes, count};
+    dataOp_->localCopy_ = std::make_unique<ock::mf::HybmLocalCopyWrapper>();
+    MOCKER(&ock::mf::HybmStreamManager::GetThreadAclStream)
+        .expects(once())
+        .will(returnValue(static_cast<void *>(nullptr)));
+    MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyBatch,
+               ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t, void *,
+                                  size_t *, size_t, size_t *))
+        .expects(never());
+    EXPECT_EQ(dataOp_->BatchDataCopyLocalBatch(params, ock::mf::ACL_MEMCPY_HOST_TO_DEVICE, {}), BM_DL_FUNCTION_FAILED);
+}
+
+TEST_F(HybmDataOpDeviceRdmaDeathTest, LocalAclBatchFallbackSkipsCompletedChunk)
+{
+    GTEST_FLAG_SET(death_test_style, "fast");
+    EXPECT_EXIT(
+        ([&] {
+            static constexpr uint32_t firstChunkCount = 4096U;
+            constexpr uint32_t count = firstChunkCount + 1U;
+            static constexpr uint64_t bytes = 16ULL;
+            static constexpr uint64_t remainderBytes = bytes * 2U;
+            auto *remainderSrc = static_cast<uint8_t *>(mockMemory) + bytes;
+            auto *remainderDst = remainderSrc + remainderBytes;
+            std::vector<void *> sources(count, mockMemory);
+            std::vector<void *> destinations(count, remainderDst + remainderBytes);
+            std::vector<uint64_t> sizes(count, bytes);
+            sources.back() = remainderSrc;
+            destinations.back() = remainderDst;
+            sizes.back() = remainderBytes;
+            hybm_batch_copy_params params{sources.data(), destinations.data(), sizes.data(), count};
+            dataOp_->localCopy_ = std::make_unique<ock::mf::HybmLocalCopyWrapper>();
+            MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyBatch,
+                       ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t,
+                                          void *, size_t *, size_t, size_t *))
+                .expects(exactly(3U))
+                .will(invoke(+[](ock::mf::AscendApiImpl *, void **, size_t *, void **, size_t *, size_t chunk, void *,
+                                 size_t *, size_t, size_t *) { return chunk == firstChunkCount ? BM_OK : BM_ERROR; }));
+            MOCKER(&ock::mf::HybmStreamManager::GetThreadAclStream).expects(once()).will(returnValue(mockMemory));
+            MOCKER_CPP(
+                &ock::mf::AscendApiImpl::MemcpyAsync,
+                ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+                .expects(once())
+                .will(invoke(+[](ock::mf::AscendApiImpl *, void *dst, size_t destMax, const void *src, size_t size,
+                                 uint32_t direction, void *stream) {
+                    const auto *expectedSrc = static_cast<uint8_t *>(mockMemory) + bytes;
+                    EXPECT_EQ(src, expectedSrc);
+                    EXPECT_EQ(dst, expectedSrc + remainderBytes);
+                    EXPECT_EQ(size, remainderBytes);
+                    EXPECT_EQ(destMax, remainderBytes);
+                    EXPECT_EQ(direction, ock::mf::ACL_MEMCPY_DEVICE_TO_HOST);
+                    EXPECT_EQ(stream, mockMemory);
+                    return BM_OK;
+                }));
+            MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
+                .expects(once())
+                .will(returnValue(BM_OK));
+            EXPECT_EQ(dataOp_->BatchDataCopyLocalBatch(params, ock::mf::ACL_MEMCPY_DEVICE_TO_HOST, {}), BM_OK);
+            GlobalMockObject::verify();
+            std::_Exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+        }()),
+        testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
 
 TEST_F(HybmDataOpDeviceRdmaTest, LocalCopyInitFailureKeepsWrapperForAclFallback)
 {

@@ -32,12 +32,9 @@ public:
     Result Init(const hybm_lcopy_config_t &config);
     Result Copy(void *dst, const void *src, uint64_t size, uint32_t direction);
     Result CopyAsync(void *dst, const void *src, uint64_t size, uint32_t direction, void *stream);
-    // If the first Host record fits the configured region, all Host records must fit it.
     Result BatchCopy(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count, uint32_t direction,
                      void *stream);
     Result BatchCopyAsync(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count, uint32_t direction,
-                          void *stream) const;
-    Result BatchCopyByAcl(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count, uint32_t direction,
                           void *stream) const;
     static Result Synchronize(void *stream);
 
@@ -45,8 +42,10 @@ private:
     Result InitEngine(const hybm_lcopy_config_t &config);
     bool CanUseLocalCopyEngine(uint32_t direction, void **dsts, const void **srcs, const uint64_t *sizes,
                                uint32_t count) const;
-    Result BatchCopyAsyncByAcl(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count,
-                               uint32_t direction, void *stream) const;
+    Result BatchCopyByVendor(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count, uint32_t direction,
+                             void *stream) const;
+    Result BatchCopyAsyncByVendor(void **dsts, const void **srcs, const uint64_t *sizes, uint32_t count,
+                                  uint32_t direction, void *stream) const;
 
     hybm_lcopy_config_t config_{};
     std::unique_ptr<HybmLocalCopyEngine> engine_;

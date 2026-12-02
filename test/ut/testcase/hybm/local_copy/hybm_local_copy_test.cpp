@@ -282,11 +282,32 @@ TEST(FacadeTest, CopyAsyncSmoke)
                             HYBM_COPY_HOST_TO_DEVICE, region.data);
 }
 
+TEST(FacadeTest, RejectsNullStream)
+{
+    static TestRegion region;
+    auto *src = region.data;
+    auto *dst = region.data + kAddressOffset;
+    void *dsts[]{dst};
+    const void *srcs[]{src};
+    const uint64_t sizes[]{kSmallCopySize};
+    HybmLocalCopyWrapper wrapper;
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               ock::mf::Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(never());
+    MOCKER_CPP(&AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(AscendApiImpl *, void *)).expects(never());
+    EXPECT_EQ(wrapper.CopyAsync(dst, src, kSmallCopySize, HYBM_COPY_DEVICE_TO_DEVICE, nullptr), BM_INVALID_PARAM);
+    EXPECT_EQ(wrapper.BatchCopy(dsts, srcs, sizes, kSingleCopyCount, HYBM_COPY_DEVICE_TO_DEVICE, nullptr),
+              BM_INVALID_PARAM);
+    EXPECT_EQ(wrapper.BatchCopyAsync(dsts, srcs, sizes, kSingleCopyCount, HYBM_COPY_DEVICE_TO_DEVICE, nullptr),
+              BM_INVALID_PARAM);
+    EXPECT_EQ(wrapper.Synchronize(nullptr), BM_INVALID_PARAM);
+    GlobalMockObject::verify();
+}
+
 TEST(FacadeTest, SynchronizeSmoke)
 {
     static TestRegion region;
     auto &wrapper = HybmLocalCopyWrapper::Instance();
-    (void)wrapper.Synchronize(nullptr);
     (void)wrapper.Synchronize(region.data);
 }
 
