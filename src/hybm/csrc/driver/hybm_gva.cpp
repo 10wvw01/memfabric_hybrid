@@ -43,6 +43,8 @@ Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **
     const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
     drv_mem_prop prop{MEM_DEV_SIDE, driverDeviceId, 0, MEM_HUGE_PAGE_TYPE, is310P ? MEM_P2P_DDR_TYPE : MEM_HBM_TYPE, 0};
     auto ret = DlHalApi::HalMemCreate(handle, size, &prop, 0);
+    // P2P_DDR不足时，普通设备DDR仍可能满足分配，同卡共享可用它继续构建设备池。
+    // 可用容量随已有分配变化，因此按驱动的内存不足返回值决定回退。
     if (is310P && ret == HAL_OUT_OF_MEMORY_ERROR && allowDdrFallback) {
         BM_LOG_INFO("310P P2P_DDR分配不足，改用DDR driver:" << driverDeviceId << " size:" << size);
         prop.mem_type = MEM_DDR_TYPE;

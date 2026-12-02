@@ -218,6 +218,7 @@ Result HybmVmmBasedSegment::MallocFromHost(size_t size, uint32_t devId, drv_mem_
 Result HybmVmmBasedSegment::MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle,
                                              bool *sameCardOnly) noexcept
 {
+    // 普通设备DDR可在同卡双die间共享，包含跨卡访问的多rank设备池须保留P2P_DDR。
     const bool allowDdrFallback = options_.rankCnt <= 2;
     auto ret = CreateHalMemory(devId, size, handle, allowDdrFallback, sameCardOnly);
     if (Is310PPath() && !allowDdrFallback && ret == HAL_OUT_OF_MEMORY_ERROR) {
