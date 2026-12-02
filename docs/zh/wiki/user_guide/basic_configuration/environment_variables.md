@@ -30,7 +30,7 @@
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | DEVICE_RDMA 传输开关。设为 1 且 ACL ≥ 1.17（CANN ≥ 9.1）时使用 HCOMM，否则使用 native RDMA。非 A5 实际选中 HCOMM 时，原先需要强制中转的路径自动使用预注册的 DRAM，必须同时配置非零的 `MF_HYBM_RDMA_SWAP_SPACE_SIZE`。 |
 | `MF_LOG_LEVEL` | 无                                                  | MemFabric日志级别，取值范围0-4（0:DEBUG, 1:INFO, 2:WARN, 3:ERROR, 4:OFF）。**仅Python接口下生效，bm/shm场景不生效。**                                                                                                                                                                                                                                                                                                                                                                              |
 | `MF_CONFIG_STORE_URL` | 无（必填）                                              | MemFabric Store URL，用于Transfer Engine初始化时连接配置存储。格式如`tcp://ip:port`。                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `MF_CONFIG_STORE_PORT_START` | 9000                                               | Config Store可用端口范围起始值，与`MF_CONFIG_STORE_PORT_END`配合使用。TransferEngine在`session_id`未指定端口（如`ip`/`ip:0`）时自动选端口亦使用此范围。                                                                                                                                                                                                                                                                                                                                                         |
+| `MF_CONFIG_STORE_PORT_START` | 9000                                               | Config Store可用端口范围起始值，与`MF_CONFIG_STORE_PORT_END`配合使用。Transfer Engine在`session_id`未指定端口（如`ip`/`ip:0`）时自动选端口亦使用此范围。                                                                                                                                                                                                                                                                                                                                                         |
 | `MF_CONFIG_STORE_PORT_END` | 65535                                              | Config Store可用端口范围结束值。                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `MF_CONFIG_STORE_HEARTBEAT_TIMEOUT_S` | 60                                                 | Config Store 服务端心跳超时（秒），范围 0～3600（1 小时）；0 表示永不超时。 |
 | `MF_CONFIG_STORE_LINK_RETRY_TIMEOUT_S` | 2                                                  | Config Store 服务端链路中间态（EXCHANGING/EXCHANGED/CONNECTING）重发超时（秒），范围 1～600（10 分钟）；等待超过该时间仍未收到 ACK 则重发该链路，最多 10 次后降级为 IDLE。 |
@@ -101,9 +101,9 @@ export HCOM_RECV_DATA_SIZE=$((128*1024+128))
 export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 ```
 
-## DEVICE_RDMA 传输路径选择（HCOMM vs native）
+## DEVICE_RDMA传输路径选择（HCOMM vs native）
 
-`DEVICE_RDMA` 设备侧传输路径由 `MF_HYBM_RDMA_USE_HCOMM` 开关决定，与CANN版本共同决定实际使用哪条实现：
+`DEVICE_RDMA` 设备侧传输路径由 `MF_HYBM_RDMA_USE_HCOMM` 开关与CANN版本共同决定实际使用哪条实现：
 
 | `MF_HYBM_RDMA_USE_HCOMM` | CANN版本 | 实际传输实现 | 动态注册内存支持 |
 |--------------------------|---------|-------------|----------------|
@@ -128,7 +128,7 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 
 <a id="mf-hybm-rdma-use-aicpu"></a>
 
-### native RDMA 的 AICPU 直发开关（`MF_HYBM_RDMA_USE_AICPU`）
+### native RDMA的AICPU直发开关（MF_HYBM_RDMA_USE_AICPU）
 
 在 native RDMA（`RdmaTransportManager`，即 `MF_HYBM_RDMA_USE_HCOMM=0`）路径下，可用 `MF_HYBM_RDMA_USE_AICPU` 选择 QP 管理方式：
 
@@ -145,7 +145,7 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 - 仅作用于 native RDMA；当 `MF_HYBM_RDMA_USE_HCOMM=1` 且 CANN ≥ 9.1 时，`DEVICE_RDMA` 已改走 HCOMM，本开关不生效。
 - 初版状态：AI QP 创建与设备侧队列信息下发已实现；数据面（AICPU kernel 下发与完成检测）仍在推进中。
 
-### A5（Ascend 950）URMA 通道
+### A5（Ascend 950）URMA通道
 
-- A5 的 `DEVICE_URMA` 走 `DeviceUrmaTransportManager`，channel 类为 `AicpuTsUrmaChannel`，**支持运行时动态MR更新**（完整实现 `UpdateMemInfo`）；
+- A5 的 `DEVICE_URMA` 走 `DeviceUrmaTransportManager`，channel 类为 `AicpuTsUrmaChannel`，**支持运行时动态MR更新**（完整实现 `UpdateMemInfo`）。
 - 不受 `MF_HYBM_RDMA_USE_HCOMM` 开关影响，无需中转。

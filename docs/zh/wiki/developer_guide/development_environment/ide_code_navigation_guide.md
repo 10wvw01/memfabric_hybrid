@@ -30,7 +30,8 @@ cmake \
 cmake -G "$GENERATOR" -DCMAKE_BUILD_TYPE="${BUILD_MODE}" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_OPEN_ABI="${BUILD_OPEN_ABI}" -S . -B build/
 ```
 
-> **注意**：如果无法修改 `build.sh`，可以在编译时手动添加该选项，或者直接使用方法 2。
+> [!NOTE] 注意
+> 如果无法修改 `build.sh`，可以在编译时手动添加该选项，或者直接使用方法 2。
 
 ### 步骤 2：编译项目
 
@@ -56,8 +57,8 @@ ln -s build/compile_commands.json compile_commands.json
 
 重新加载 IDE 窗口：
 
-- **VS Code**: `Ctrl+Shift+P` → 输入 "Reload Window" → 回车
-- **其他 IDE**: 重启 IDE
+- **VS Code**: `Ctrl+Shift+P` → 输入 "Reload Window" → 回车。
+- **其他 IDE**: 重启 IDE。
 
 ## 验证
 
@@ -65,31 +66,32 @@ ln -s build/compile_commands.json compile_commands.json
 
 ## 注意事项
 
-1. **重新编译后无需重新创建符号链接**：符号链接会自动指向新生成的 `compile_commands.json`
+1. **重新编译后无需重新创建符号链接**：符号链接会自动指向新生成的 `compile_commands.json`。
 
 2. **如果仍然无法跳转**：
-   - 确认 `compile_commands.json` 文件存在且内容不为空
-   - 检查 VS Code 是否安装了 C/C++ 扩展
-   - 尝试在 VS Code 中手动指定配置文件路径（见下方）
+
+    - 确认 `compile_commands.json` 文件存在且内容不为空。
+    - 检查 VS Code 是否安装了 C/C++ 扩展。
+    - 尝试在 VS Code 中手动指定配置文件路径（见下方）。
 
 3. **手动指定配置文件路径**（可选）：
 
-   创建 `.vscode/c_cpp_properties.json`：
+    创建 `.vscode/c_cpp_properties.json`：
 
-   ```json
-   {
-       "configurations": [
-           {
-               "name": "Linux",
-               "compileCommands": "${workspaceFolder}/build/compile_commands.json"
-           }
-       ]
-   }
-   ```
+    ```json
+    {
+        "configurations": [
+            {
+                "name": "Linux",
+                "compileCommands": "${workspaceFolder}/build/compile_commands.json"
+            }
+        ]
+    }
+    ```
 
 ## 原理说明
 
-- **编译通过**：编译器直接使用 CMakeLists.txt 中的配置
-- **IDE 无法跳转**：IDE 的 IntelliSense 需要 `compile_commands.json` 来知道每个文件的编译选项
+- **编译通过**：编译器直接使用 CMakeLists.txt 中的配置。
+- **IDE 无法跳转**：IDE 的 IntelliSense 需要 `compile_commands.json` 来知道每个文件的编译选项。
 
 `compile_commands.json` 是 CMake 通过 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 选项生成的 JSON 文件，包含了项目中每个源文件的完整编译命令。

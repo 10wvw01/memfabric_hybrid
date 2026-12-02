@@ -17,7 +17,7 @@
 ### 使用方法
 
 > [!TIP] 注意
-> 需要能操作宿主机且服务运行环境可以访问/dev/hugepages，MA、k8s或一些云化场景可能无法使用。
+> 需要能操作宿主机且服务运行环境可以访问/dev/hugepages，MA、K8s或一些云化场景可能无法使用。
 
 先在宿主机上通过如下命令查询大页配置，获取Hugepagesize。示例如下：
 
@@ -34,7 +34,7 @@ Hugepagesize:       2048 kB
 Hugetlb:        409600000 kB
 ```
 
-这里 Hugepagesize：2048 kB 表示系统大页大小为2M。
+这里 `Hugepagesize：2048 kB` 表示系统大页大小为2M。
 
 然后计算需要配置的大页数量，方法如下：
 
@@ -44,13 +44,13 @@ Hugetlb:        409600000 kB
 
 例如，每卡配置100GB DRAM内存，使用8卡拉起服务，大页大小为2MB，则总共需要大页数量为 `100GB*8/2MB=409600`。
 
-最后通过如下命令配置大页数量（假设配置409600个大页）
+最后通过如下命令配置大页数量（假设配置409600个大页）：
 
 ```shell
 echo 409600 > /proc/sys/vm/nr_hugepages
 ```
 
-如果是非root用户可使用如下命令
+如果是非root用户可使用如下命令：
 
 ```shell
 echo 409600 | sudo tee /proc/sys/vm/nr_hugepages
@@ -58,15 +58,15 @@ echo 409600 | sudo tee /proc/sys/vm/nr_hugepages
 
 ### 日志
 
-申请成功时打印INFO级日志
+申请成功时打印INFO级日志：
 
-```text
+```output
 Successfully allocated <size> bytes DRAM hugepage via mmap ...
 ```
 
-申请失败时打印WARN级日志
+申请失败时打印WARN级日志：
 
-```text
+```output
 Unable to alloc size <size> with hugepage via mmap ...
 ```
 
@@ -78,7 +78,7 @@ Unable to alloc size <size> with hugepage via mmap ...
 
 ### 使用方法
 
-在大页内存无法申请时采用，需要在local配置文件中增加如下配置。（实际条件为启用二次映射）
+在大页内存无法申请时采用，需要在local配置文件中增加如下配置（实际条件为启用二次映射）：
 
 ```ini
 ock.mmc.local_service.max.dram.size = 1024GB
@@ -86,15 +86,15 @@ ock.mmc.local_service.max.dram.size = 1024GB
 
 ### 日志
 
-申请成功时打印INFO级日志
+申请成功时打印INFO级日志：
 
-```text
+```output
 Successfully allocated DRAM hugepage via halMemAlloc ...
 ```
 
-申请失败时打印WARN级日志
+申请失败时打印WARN级日志：
 
-```text
+```output
 halMemAlloc not successful, ret: ...
 ```
 
@@ -110,15 +110,15 @@ halMemAlloc not successful, ret: ...
 
 ### 日志
 
-申请成功时打印INFO级日志
+申请成功时打印INFO级日志：
 
-```text
+```output
 Successfully allocated <size> bytes DRAM 4K page via mmap ...
 ```
 
-申请失败时打印ERROR级日志
+申请失败时打印ERROR级日志：
 
-```text
+```output
 Failed to alloc size: <size> ...
 ```
 
@@ -128,7 +128,7 @@ Failed to alloc size: <size> ...
 
 | 申请方式             | 性能 | 用法                                                                                           | 限制                                                                              |
 |----------------------|------|------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| 静态大页（2M）       | 最高 | 宿主机配置大页数量（如 `echo 409600 > /proc/sys/vm/nr_hugepages`）                             | 需要能操作宿主机且服务运行环境可访问/dev/hugepages，MA、k8s或云化场景可能无法使用 |
+| 静态大页（2M）       | 最高 | 宿主机配置大页数量（如 `echo 409600 > /proc/sys/vm/nr_hugepages`）                             | 需要能操作宿主机且服务运行环境可访问/dev/hugepages，MA、K8s或云化场景可能无法使用 |
 | 透明大页（2M）       | 较高 | 在local配置文件中增加 `ock.mmc.local_service.max.dram.size = 1024GB`（实际条件为启用二次映射） | 需在静态大页无法申请时采用，依赖二次映射配置生效                                  |
 | 系统默认内存页（4K） | 一般 | 无需额外配置，前两种方式均失败后自动采用                                                       | 仅支持基本功能，每卡申请容量无法超过30G，否则会导致注册失败                       |
 

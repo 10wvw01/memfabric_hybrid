@@ -1,10 +1,9 @@
-# 单机多卡 Memory Pool 快速开始
+# 单机多卡Memory Pool快速开始
 
 本文介绍完成 MemFabric Hybrid 安装后，如何从零开始运行
 `examples/memory_pool/02_scale_out/01_single_node_multi_device_dram` 中的单机双卡示例。
 
-示例会在一台机器上启动两个进程，分别使用逻辑设备 0 和 1，创建由两个 rank 组成的 DRAM 内存池，
-并依次验证两个 rank 之间的双向数据复制。
+示例会在一台机器上启动两个进程，分别使用逻辑设备 0 和 1，创建由两个 rank 组成的 DRAM 内存池，并依次验证两个 rank 之间的双向数据复制。
 
 ## 前置条件
 
@@ -69,7 +68,7 @@ python3 01_single_node_multi_device_dram.py
 
 示例成功时会依次打印两个 rank 的初始化信息、双向复制结果，并以如下信息结束：
 
-```text
+```output
 [rank 1] (2/4) Phase A OK (r0→r1)
 [rank 0] (3/4) Phase B OK (r1→r0)
 (4/4) 01_single_node_multi_device_dram: all ranks OK

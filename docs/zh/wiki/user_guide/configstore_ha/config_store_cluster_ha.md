@@ -4,19 +4,9 @@
 
 ---
 
-## 目录
-
-1. [概述](#概述)
-2. [架构概述](#架构概述)
-3. [第一部分：无 ETCD 模式](#第一部分无-etcd-模式)
-4. [第二部分：ETCD 模式 - 正常流程](#第二部分etcd-模式---正常流程)
-5. [第三部分：ETCD 模式 - 网络分区](#第三部分etcd-模式---网络分区)
-
----
-
 ## 概述
 
-configStore 是 MemFabric 的配置存储系统，用于管理集群配置（如节点数量、rank 分配等）。它支持两种模式：
+ConfigStore 是 MemFabric 的配置存储系统，用于管理集群配置（如节点数量、rank 分配等）。它支持两种模式：
 
 - **无 ETCD 模式**：使用简单的 TCP 服务器（适合单节点测试）。服务器会自动在 rank 0 的进程中启动，侦听指定的 IP 和端口，其他 rank 作为客户端连接。
 - **ETCD 模式**：使用 ETCD 作为分布式后端（适合多节点生产环境，支持高可用性和自动故障转移）。部署步骤请参考 [etcd 后端使用与部署指导](MemFabric的etcd后端使用与部署指导.md)。
@@ -34,7 +24,7 @@ TCP 服务器通过内部的 AccTcpServer 组件启动，它侦听客户端连�
 | `TcpConfigStore`    | TCP 配置存储，Server/Client 双角色                      | `CONNECT_RETRY_MAX_TIMES = 60`            |
 | `AccStoreServer`    | TCP Server 实现，KV 存储管理                           | `MF_CONFIG_STORE_HEARTBEAT_TIMEOUT_S` |
 | `HybridConfigStore` | ETCD 模式混合存储，基于 TcpConfigStore 代理实现，负责 Leader 选举 | `ETCD_LEASE_TTL_SEC = 5`                  |
-| `EtcdClientV3`      | ETCD v3 客户端，分布式协调，封装go api，c接口->c++接口           | Lease 自动续约                                |
+| `EtcdClientV3`      | ETCD v3 客户端，分布式协调，封装Go API，C接口->C++接口           | Lease 自动续约                                |
 | `NetworkEndpointUtil`| 网络连通性检查 (非阻塞)，Server连通性检查，查找本地可用bind端口          | `kConnectTimeoutMs = 1000`              |
 
 ### 关键时序参数
@@ -45,7 +35,7 @@ TCP 服务器通过内部的 AccTcpServer 组件启动，它侦听客户端连�
 | Leader 健康检查间隔  | 4 秒                 | 检测 ETCD 连接和 Lease 状态                             |
 | 随机退避           | 100-1000ms          | 避免选举惊群                                           |
 | 网络检查超时         | 1 秒                 | 判断 Leader 是否可达（源码中 kConnectTimeoutMs = 1000）|
-| 心跳超时 | 默认 60 秒 | `MF_CONFIG_STORE_HEARTBEAT_TIMEOUT_S`；0 表示永不超时，检测周期为 2 秒。判定前先扣除"本进程不可观测时长"，详见 1.5 节 |
+| 心跳超时 | 默认 60 秒 | `MF_CONFIG_STORE_HEARTBEAT_TIMEOUT_S`；0 表示永不超时，检测周期为 2 秒。判定前先扣除“本进程不可观测时长”，详见[1.5 节](#15-心跳超时判定与存活名单保护) |
 | 恢复等待           | 5秒                    | 新 Leader 等待旧 Rank 重连（源码中 SERVER_RECOVER_TIME = 5s，单阶段等待）|
 | 客户端重连次数        | 60 次 (间隔1秒)         | Client 最大重连尝试次数，每次间隔1秒                           |
 
@@ -56,7 +46,7 @@ TCP 服务器通过内部的 AccTcpServer 组件启动，它侦听客户端连�
 | `ETCD_KEY_LEADER`        | "192.168.1.1:9112" | 5s  | 当前 Leader 地址            |
 | `ETCD_KEY_LEADER_STATUS` | "true"             | 5s  | Leader 就绪状态，接受新的rank分配  |
 | `ETCD_KEY_WORLD_SIZE`    | "3"                | 5s  | 集群大小                    |
-| `ETCD_KEY_ALIVE_RANKS`   | "0,1,2"            | 5s  | 存活 Rank 列表，新leader，等待恢复 |
+| `ETCD_KEY_ALIVE_RANKS`   | "0,1,2"            | 5s  | 存活 Rank 列表，新Leader等待恢复 |
 
 ---
 
@@ -98,9 +88,9 @@ end
 Note over Store: aliveRankSet_ = {0, 1}
 ```
 
-### 1.2 节点2 (Follower) 下线 ✅
+### 1.2 节点2（Follower）下线 ✅
 
-**结果**: 集群继续正常运行，Server 自动清理节点2 的状态，通知其他 follower。
+**结果**：集群继续正常运行，Server 自动清理节点2 的状态，通知其他 Follower。
 
 ```mermaid
 sequenceDiagram
@@ -133,7 +123,7 @@ Note over Store: ✅ 集群状态: aliveRankSet_ = {0}
 > 也可能是对端确实停止上报（观测正常但无心跳到达），二者无法从超时本身区分，不等价于 rank 真的退出，
 > 因此**不同步持久化存活名单**——既不写也不删除 `KEY_ALIVE_RANK_LIST`，详见 1.5 节。
 
-### 1.3 节点1 (Config Store) 下线 ⚠️ 灾难性故障
+### 1.3 节点1（Config Store）下线 ⚠️ 灾难性故障
 
 > [!CAUTION] 注意
 > **严重问题**: 无 ETCD 模式下，Config Store Server 是**单点故障 (SPOF)**。Server 下线后，整个集群不可用，必须人工恢复！
@@ -197,12 +187,12 @@ end
 
 **背景**: 客户端周期性上报心跳，服务端 `CheckerThreadTask` 按巡检周期（默认 2 秒）扫描 `heartBeatMap_` 判定超时。以下场景会出现误判：服务端进程内的 acc worker 线程被长耗时回调占满（上层断链清理在百万级元数据下为全表扫描，单次可达秒级），期间心跳既收不到也记不上，导致**线程拿到执行权时所有时间戳都已过期、健康链路被批量误剔除**。
 
-#### 判定语义：逐链路扣除"本进程不可观测时长"
+#### 判定语义：逐链路扣除“本进程不可观测时长”
 
 | 项           | 说明                                                                                          |
 |-------------|---------------------------------------------------------------------------------------------|
 | 静默时长        | `now - 心跳记录时间戳`；时间戳与不可观测时长必须同源单调时钟，否则扣除速率不一致会导致判定失效                                          |
-| 不可观测时长      | acc worker **累计**的"单轮 epoll 迭代墙钟耗时超出轮询预算"的时长；预算 = `workerPollTimeoutMs`（默认 500ms）+ 100ms 余量，**包含当前尚未结束的这一轮**，worker 卡死期间该值持续增长 |
+| 不可观测时长      | acc worker **累计**的“单轮 epoll 迭代墙钟耗时超出轮询预算”的时长；预算 = `workerPollTimeoutMs`（默认 500ms）+ 100ms 余量，**包含当前尚未结束的这一轮**，worker 卡死期间该值持续增长 |
 | 有效静默        | `静默时长 - Δ不可观测时长`（Δ 取相邻两次快照之差，按静默时长封顶）                                                       |
 | 超时条件        | `有效静默 >= MF_CONFIG_STORE_HEARTBEAT_TIMEOUT_S`，即**只扣除、不放松阈值**                                 |
 
@@ -221,7 +211,7 @@ end
 
 注意删除有**两条**路径，二者都必须拦住：
 
-1. `PersistAliveRankIds(aliveRankSet_)` 在集合清空（最后一条链路断开）时会执行 `Delete(KEY_ALIVE_RANK_LIST)`；
+1. `PersistAliveRankIds(aliveRankSet_)` 在集合清空（最后一条链路断开）时会执行 `Delete(KEY_ALIVE_RANK_LIST)`。
 2. 全断分支（`aliveRankSet_.empty()`）末尾的显式 `Delete(KEY_ALIVE_RANK_LIST)`。
 
 ```mermaid
@@ -255,11 +245,11 @@ end
 
 ---
 
-## 第二部分：ETCD 模式 - 正常流程
+## 第二部分：ETCD 模式（正常流程）
 
-### 2.1 三节点同时启动 (Leader 选举)
+### 2.1 三节点同时启动（Leader选举）
 
-**场景设定**: 三个节点同时启动,通过 ETCD 进行 Leader 选举。使用随机退避 (100-1000ms) 避免惊群效应。
+**场景设定**：三个节点同时启动，通过 ETCD 进行 Leader 选举。使用随机退避（100-1000ms）避免惊群效应。
 
 ```mermaid
 sequenceDiagram
@@ -366,9 +356,9 @@ Note over N3: ✅ 节点3 重新连接
 
 ---
 
-## 第三部分：ETCD 模式 - 网络分区
+## 第三部分：ETCD 模式（网络分区）
 
-### 3.1 Leader 与 ETCD 失联 (降级机制生效) ✅
+### 3.1 Leader 与 ETCD 失联（降级机制生效） ✅
 
 > **降级机制保证安全**: Leader 检测到与 ETCD 失联后，主动停止 TCP Server，断开与所有 Follower 的连接，避免脑裂。
 
@@ -405,7 +395,7 @@ Note over N1: Leader 已降级
 end
 
 rect rgb(240, 248, 255)
-Note over N2,N3: Follower 检测到断连
+Note over N2,N3: Follower 检测到断链
 par BrokenHandler 触发异步重选
 N2->>N2: LinkBrokenHandler()
 N2->>N2: TriggerReElectionAsync()

@@ -1,7 +1,5 @@
 # 通过共享内存fd提供host侧GVA内存和批量复制带部分失败接口说明
 
-[TOC]
-
 ## 1 通过共享内存fd提供host侧GVA内存
 
 ### 1.1 对应接口说明
@@ -16,13 +14,13 @@
  * We need to specify different <i>id</i> for different Big Memory object.
  *
  * @param id               [in] identity of the Big Memory object
- * @param option           [in] smme bm create option
+ * @param option           [in] smem bm create option
  * @return Big Memory object handle if successful, nullptr if failed
  */
 smem_bm_t smem_bm_create2(uint32_t id, const smem_bm_create_option_t *option);
 ```
 
-接口的参数列表与返回值类型没有变化，变化的是在结构体入参`const smem_bm_create_option_t *option`中增加一个参数:
+接口的参数列表与返回值类型没有变化，变化的是在结构体入参`const smem_bm_create_option_t *option`中增加一个参数：
 
 ```cpp
 typedef struct {
@@ -72,7 +70,7 @@ auto handle = smem_bm_create2(instance_id, &create_options);
 
 ## 2 批量复制带部分失败接口说明
 
-原有复制接口原型如下：
+### 2.1 原有复制接口原型
 
 ```cpp
 /**
@@ -114,7 +112,7 @@ int32_t smem_bm_copy_batch_partial_succeed(smem_bm_t handle, smem_batch_copy_par
                                            uint32_t flags, smem_batch_copy_result *result);
 ```
 
-相对于前一个接口，增加一个出参`uint32_t flags, smem_batch_copy_result *result`，出参类型如下：
+相对于前一个接口，增加一个出参`smem_batch_copy_result *result`，出参类型如下：
 
 ```cpp
 typedef struct {
@@ -123,15 +121,14 @@ typedef struct {
 } smem_batch_copy_result;
 ```
 
-> [!NOTE] 使用说明
->
-> - `result`中的`batchSize`的值由调用者指定，必须与入参`params`中的`batchSize`值相同。
-> - `result`中的指针字段`int32_t *results`需要由调用者申请好，长度不小于`sizeof(int32_t) * batchSize`。
-> - 返回值需要判断以下三种类型：
-    >
-    >   - SMEM_OK(0) 批量中全部成功，`MemFabric`不会填充`result`中的值，此时调用者根据返回值直接认为复制全部成功；
-    >   - SMEM_PARTIAL_FAILED(-2012) 批量复制部分成功，调用者需要判断`result`中的指针字段`int32_t *results`，判断其中具体哪个成功，哪个失败。
-    >   - 其它值，批量中全部失败，`MemFabric`不会填充`result`中的值，此时调用者根据返回值直接认为复制全部失败。
+**使用说明**
+
+- `result`中的`batchSize`的值由调用者指定，必须与入参`params`中的`batchSize`值相同。
+- `result`中的指针字段`int32_t *results`需要由调用者申请好，长度不小于`sizeof(int32_t) * batchSize`。
+- 返回值需要判断以下三种类型：
+  - SMEM_OK(0) 批量中全部成功，`MemFabric`不会填充`result`中的值，此时调用者根据返回值直接认为复制全部成功。
+  - SMEM_PARTIAL_FAILED(-2012) 批量复制部分成功，调用者需要判断`result`中的指针字段`int32_t *results`，判断其中具体哪个成功，哪个失败。
+  - 其它值，批量中全部失败，`MemFabric`不会填充`result`中的值，此时调用者根据返回值直接认为复制全部失败。
 
 ### 2.2 使用代码段示例
 
@@ -149,7 +146,7 @@ std::vector<int32_t> resultsv(batch_size);
 // 填写批量中的信息到sourcesv， destinationsv， lengthsv
 ...
 
-mem_batch_copy_params batch_params = {sourcesv.data(),  destinationsv.data(), lengthsv.data(),  batch_size};
+smem_batch_copy_params batch_params = {sourcesv.data(),  destinationsv.data(), lengthsv.data(),  batch_size};
 smem_batch_copy_result copy_result = {resultsv.data(), batch_size};
 auto ret = smem_bm_copy_batch_partial_succeed(handle, &batch_params, copy_type, flags, &copy_result);
 if (ret == SMEM_OK) {

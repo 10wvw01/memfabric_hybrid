@@ -175,7 +175,7 @@ mfcli logs
 下面集中展示全部可选的采集参数，请按需删除不需要的参数：
 
 ```bash
-mfcli logs \                     # 收集故障诊断日志
+mfcli logs \                    # 收集故障诊断日志
   --output-dir=/data/logs \     # 指定压缩包输出目录，默认是当前目录
   --hours=6 \                   # 收集最近 N 小时的运行日志
   --max-size=2048 \             # 单类日志的最大收集容量，单位为 MB
@@ -185,7 +185,7 @@ mfcli logs \                     # 收集故障诊断日志
 
 ## 常见问题
 
-### 提示未设置 `ASCEND_HOME_PATH`
+### 提示未设置 ASCEND_HOME_PATH
 
 设置正确的 CANN 安装路径后重新执行命令：
 

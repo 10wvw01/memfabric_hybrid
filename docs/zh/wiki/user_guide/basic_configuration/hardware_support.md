@@ -133,9 +133,7 @@ MemCache Prefix Cache 池化特性的配套硬件与 MemFabric Hybrid 一致。
 [os-compatibility]: https://www.hiascend.com/hardware/compatibility
 [bios-upgrade]: https://gitcode.com/Ascend/memcache/wiki/MemCache扩大A3可用内存空间.md
 
-[^1]: 一般正常安装 HDK 后，此配套是准确的；如果 HDK 版本、灵衢交换机版本均正确，
-    但出现 `sdma move comperr`，可检查此配套。
+[^1]: 一般正常安装 HDK 后，此配套是准确的；如果 HDK 版本、灵衢交换机版本均正确，但出现 `sdma move comperr`，可检查此配套。
 [^2]: 检查命令：
-    `/usr/local/Ascend/driver/tools/upgrade-tool --device_index -1 --component -1 --version`
-[^3]: 典型内存配置：1 TB（必须升级）；1.5 TB/2 TB（建议升级扩展更大空间）；
-    3 TB（无需升级）。
+    `/usr/local/Ascend/driver/tools/upgrade-tool --device_index -1 --component -1 --version`。
+[^3]: 典型内存配置：1 TB（必须升级）；1.5 TB/2 TB（建议升级扩展更大空间）；3 TB（无需升级）。

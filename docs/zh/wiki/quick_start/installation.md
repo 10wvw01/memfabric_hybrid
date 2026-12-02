@@ -4,7 +4,7 @@
 
 ---
 
-## 一、 使用 Python API
+## 一、使用 Python API
 
 推荐通过 `pip` 进行安装，支持在线安装与离线安装两种方式。
 
@@ -38,7 +38,7 @@ pip install memfabric_hybrid==1.0.0
 
 ### 3. AICPU算子安装
 
-A2(device_rdma走hcomm)、A3 和 A5 需要安装一个AICPU算子。
+A2（DEVICE_RDMA走HCOMM）、A3 和 A5 需要安装一个AICPU算子。
 
 A3 上同步 G2G 拷贝默认走 AICPU SDMA，因此同样需要安装该算子。
 
@@ -75,7 +75,7 @@ Copy Extend 和 AIV Direct SDMA 是两个可选的加速扩展库，通过 `COPY
 
 ---
 
-## 二、 使用 C API
+## 二、使用 C API
 
 ### 1. 编译环境要求
 
@@ -106,11 +106,11 @@ git reset --hard
 
 使用封装脚本进行一键编译。脚本会自动处理依赖并生成安装包。
 
-``` bash
+```bash
 bash script/build_and_pack_run.sh
 ```
 
-`build_and_pack_run.sh` 脚本参数详解:
+`build_and_pack_run.sh` 脚本参数详解：
 
 | 参数 | 选项 | 默认值 | 说明                                                                                                                 |
 | --- | --- | --- |--------------------------------------------------------------------------------------------------------------------|
@@ -124,27 +124,23 @@ bash script/build_and_pack_run.sh
 | `--build_hcom_ub` | `ON` / `OFF` | `OFF` | (仅当 `build_hcom=ON` 有效) 是否启用 UB (URMA) 支持。<br>RDMA 和 UB 可同时开启。                                                     |
 | `--build_etcd_backend` | `ON` / `OFF` | `OFF` | 是否编译 etcd 后端 SO。<br>启用后支持 `etcd://` 配置存储 URL，用于 etcd HA 模式下的分布式选主和元数据存储。                                           |
 
-> [!NOTE] 说明
->
-> **设备端 DEVICE_RDMA 传输（基于 HCOMM）：** 需要 CANN >= 9.1。运行时根据 CANN 版本自动选择传输层实现：
->
-> - CANN >= 9.1 → `DeviceRdmaHcommTransportManager`（AICPU kernel + HCOMM，支持 A2/A5 RoCE 跨节点传输）
-> - CANN < 9.1  → native device RDMA（兼容旧 CANN 版本）
->
-> [环境安装参考链接](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html)
->
-> [参考安装Toolkit开发套件包的第三步配置环境变量](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html)
+**设备端DEVICE_RDMA传输（基于HCOMM）**
 
-<!-- -->
+需要 CANN >= 9.1。运行时根据 CANN 版本自动选择传输层实现：
 
-> [!NOTE] C++ ABI 兼容性
->
-> - 默认 `--build_open_abi OFF` 使用旧 C++ ABI（`_GLIBCXX_USE_CXX11_ABI=0`），用于与旧环境二进制兼容。
-> - 在 GCC 12.x 或较新 libstdc++ 的发行版（如 **openEuler 24.03 LTS**）上，系统库与预置依赖通常使用新 C++ ABI，沿用旧 ABI 可能导致链接/运行期符号不兼容；此时请显式指定 `--build_open_abi ON`：
->
-> ```bash
-> bash script/build_and_pack_run.sh --build_open_abi ON
-> ```
+- CANN >= 9.1 → `DeviceRdmaHcommTransportManager`（AICPU kernel + HCOMM，支持 A2/A5 RoCE 跨节点传输）。
+- CANN < 9.1 → native device RDMA（兼容旧 CANN 版本）。
+
+CANN的环境安装请参考[选择安装场景](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html)，配置环境变量请参考[安装Toolkit开发套件包](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/softwareinst/instg/instg_0089.html?OS=openEuler&InstallType=netyum)。
+
+**C++ ABI兼容性**
+
+- 默认 `--build_open_abi OFF` 使用旧 C++ ABI（`_GLIBCXX_USE_CXX11_ABI=0`），用于与旧环境二进制兼容。
+- 在 GCC 12.x 或较新 libstdc++ 的发行版（如 **openEuler 24.03 LTS**）上，系统库与预置依赖通常使用新 C++ ABI，沿用旧 ABI 可能导致链接/运行期符号不兼容；此时请显式指定 `--build_open_abi ON`：
+
+    ```bash
+    bash script/build_and_pack_run.sh --build_open_abi ON
+    ```
 
 ### 4. 安装
 
@@ -152,7 +148,7 @@ bash script/build_and_pack_run.sh
 
 > 其中 xpu_suffix 为空（NPU）/_cpu（XPU_TYPE=NONE）/_gpu（XPU_TYPE=GPU）
 
-运行以下命令默认安装至 `/usr/local/`。
+运行以下命令默认安装至 `/usr/local/`：
 
 ```bash
 bash memfabric_hybrid-*_*_*.run  # optional: --install-path=${your path}
@@ -162,42 +158,45 @@ source /usr/local/memfabric_hybrid/set_env.sh
 cat /usr/local/memfabric_hybrid/latest/version.info
 ```
 
-Copy Extend 和 AIV Direct SDMA 加速扩展库通过 `mfcli kernel install` 编译安装，详见「一、使用 Python API → 5. Copy Extend / AIV Direct SDMA 扩展库安装」。
+Copy Extend 和 AIV Direct SDMA 加速扩展库通过 `mfcli kernel install` 编译安装，详见[Copy Extend/AIV Direct SDMA扩展库安装](#5-copy-extend--aiv-direct-sdma-扩展库安装)。
 
 ### 5. AICPU算子安装
 
-A2(device_rdma走hcomm、AICPU)和A5需要安装一个AICPU算子。
+A2（DEVICE_RDMA走HCOMM、AICPU）和A5需要安装一个AICPU算子。
 
 安装 MemFabric Hybrid whl包后，执行 `mfcli kernel install` 完成部署。
 
 详细说明见 [安装 HYBM AICPU OPS](../user_guide/basic_configuration/installation_kernel.md)。
 
-> **A2 环境使用 DEVICE_RDMA：** A2（Ascend 910B3）上使用自定义 AICPU kernel 需先关闭驱动验签：
->
-> ```bash
-> npu-smi set -t custom-op-secverify-enable -i 0 -d 1
-> npu-smi set -t custom-op-secverify-mode -i 0 -d 0
-> ```
->
-> > 说明：A5（Ascend 950）使用 DEVICE_URMA 同样需关闭驱动验签（自定义 AICPU kernel 验签要求 A2/A5 一致）。
-> **A2 环境使用 DRAM 池化：** 需要根据每台机器池化内存的大小来配置大页内存，否则初始化失败
->
-> 检查是否配置大页:
->
-> ```bash
-> grep Huge /proc/meminfo
-> ```
->
-> 配置大页内存，以配置1024个大页为例:
->
-> ```bash
-> echo 1024 > /proc/sys/vm/nr_hugepages
-> ```
+- **A2 环境使用 DEVICE_RDMA：** A2（Ascend 910B3）上使用自定义 AICPU kernel 需先关闭驱动验签：
+
+    ```bash
+    npu-smi set -t custom-op-secverify-enable -i 0 -d 1
+    npu-smi set -t custom-op-secverify-mode -i 0 -d 0
+    ```
+
+    > [!NOTE] 说明
+    >A5（Ascend 950）使用 DEVICE_URMA 同样需关闭驱动验签（自定义 AICPU kernel 验签要求 A2/A5 一致）。
+
+- **A2 环境使用 DRAM 池化：** 需要根据每台机器池化内存的大小来配置大页内存，否则初始化失败。
+
+    检查是否配置大页：
+
+    ```bash
+    grep Huge /proc/meminfo
+    ```
+
+    配置大页内存，以配置1024个大页为例：
+
+    ```bash
+    echo 1024 > /proc/sys/vm/nr_hugepages
+    ```
 
 ---
+
 **卸载 Run 包**
 
-若为自定义路径，请替换为对应路径下的 uninstall.sh
+若为自定义路径，请替换为对应路径下的 uninstall.sh。
 
 ```bash
 bash /usr/local/memfabric_hybrid/latest/uninstall.sh
@@ -205,7 +204,7 @@ bash /usr/local/memfabric_hybrid/latest/uninstall.sh
 
 ---
 
-## 三、 包权限说明
+## 三、包权限说明
 
 Run 包安装后，动态库（`.so` 文件）权限默认为 `440`（属主和属组可读，其他用户无权限）。若以非安装用户运行程序，需将部署用户加入安装时指定的属组中。
 

@@ -1,4 +1,4 @@
-# MemFabric Hybrid — 远端开发 & 全量运行指南
+# MemFabric Hybrid远端开发&全量运行指南
 
 ## 前置条件
 
@@ -19,11 +19,11 @@ cd memfabric_hybrid
 
 ---
 
-## 2. VS Code SSH-Remote 连接
+## 2. VS Code SSH-Remote连接
 
 不需要手动在远端启动 VS Code Server，VS Code 会自动处理。
 
-**方式 A —— 命令行快捷连接**（本地终端执行）
+**方式A：命令行快捷连接**（本地终端执行）
 
 ```bash
 code --remote ssh-remote+<你的服务器地址> /path/to/memfabric_hybrid
@@ -35,7 +35,7 @@ code --remote ssh-remote+<你的服务器地址> /path/to/memfabric_hybrid
 code --remote ssh-remote+192.168.1.100 /home/user/memfabric_hybrid
 ```
 
-**方式 B —— VS Code UI**
+**方式B：VS Code UI**
 
 1. `F1` → `Remote-SSH: Connect to Host...`。
 2. 输入 `ssh user@host` 或从 `~/.ssh/config` 选择。
@@ -48,7 +48,7 @@ code --remote ssh-remote+192.168.1.100 /home/user/memfabric_hybrid
 
 ---
 
-## 3. 在 Dev Container 中打开
+## 3. 在Dev Container中打开
 
 1. 确保远端已安装 Docker（root 或 docker 组权限）。
 2. VS Code 中 `F1` → `Dev Containers: Reopen in Container`。
@@ -58,7 +58,7 @@ code --remote ssh-remote+192.168.1.100 /home/user/memfabric_hybrid
 > [!NOTE] 说明
 >
 > - 第一次会拉取 `quay.nju.edu.cn/ascend/vllm-ascend:v0.20.2rc1-a3`（约 15GB ~ 20GB），耗时较长。
-> - 官方镜像源为 quay.io/ascend/vllm-ascend:v0.22.1rc1-a3，配置中使用中国国内镜像加速下载。
+> - 官方镜像源为 quay.io/ascend/vllm-ascend:v0.22.1rc1-a3，配置中使用国内镜像加速下载。
 
 postCreateCommand 会自动执行以下操作：
 
@@ -72,7 +72,7 @@ postCreateCommand 会自动执行以下操作：
 
 ---
 
-## 4. 运行全部 Examples
+## 4. 运行全部Examples
 
 ### 参数说明
 

@@ -1,8 +1,6 @@
-# MemFabric 的 etcd 后端使用与部署指导
+# MemFabric的etcd后端使用与部署指导
 
-[TOC]
-
-## 一、模块定位：ConfigStore 与 etcd 后端
+## 一、模块定位：ConfigStore与etcd后端
 
 MemFabric 的多个进程要组成一个"内存池集群"，彼此需要知道对方的地址、各自贡献了多少内存、谁是管理节点等信息。这些集群元数据统一存放在一个叫做 **ConfigStore（配置存储）** 的模块中。可以把它理解为整个集群的"通讯录"和"公告板"：新成员加入要先来这里登记，成员状态变化也通过它同步给所有人。
 
@@ -25,7 +23,8 @@ ConfigStore 有两种工作形态，区别在于底层存储放在哪里：
 | Go 工具链 | 1.24 及以上 | 仅**源码出包**时需要，用于编译 etcd 客户端库；直接使用官方安装包可不装 |
 | MemFabric 安装包 | run 包或 wheel 包 | 需确认包内包含 etcd 后端（见 4.1） |
 
-> 提示：etcd 是一个独立的开源软件，与 MemFabric 分开安装。可以把它部署在任何 MF 节点可网络访问的机器上。
+> [!NOTE] 提示
+> etcd 是一个独立的开源软件，与 MemFabric 分开安装。可以把它部署在任何 MF 节点可网络访问的机器上。
 
 ## 三、部署安装
 
@@ -52,7 +51,9 @@ nohup etcd \
   --initial-cluster-state new &
 ```
 
-> 示例使用 12335/12336 端口（etcd 标准端口为 2379 客户端 / 2380 节点间通信）。后文 MF 侧地址的端口必须与 `listen-client-urls` 一致。
+> [!NOTE] 说明
+> 示例使用 12335/12336 端口（etcd 标准端口为 2379 客户端 / 2380 节点间通信）。
+> 后文 MF 侧地址的端口必须与 `listen-client-urls` 一致。
 
 验证 etcd 服务可用：
 
@@ -86,7 +87,8 @@ nohup etcd \
 
 MF 侧的地址填写任意一个存活节点即可，客户端会自动发现整个集群。
 
-> 运维建议：`--data-dir` 放独立磁盘分区；对 etcd 数据量做监控（默认配额 2GB）；通过防火墙限制 2379 端口的访问来源——MemFabric 当前不支持 etcd 的用户名密码认证，需靠网络隔离保证安全。
+> [!NOTE] 运维建议
+> `--data-dir` 放独立磁盘分区；对 etcd 数据量做监控（默认配额 2GB）；通过防火墙限制 2379 端口的访问来源——MemFabric 当前不支持 etcd 的用户名密码认证，需靠网络隔离保证安全。
 
 #### MVCC 存储与历史版本管理配置
 
@@ -110,7 +112,7 @@ nohup etcd \
 
 MVCC 关键参数说明：
 
-```bash
+```text
 --auto-compaction-mode 与 --auto-compaction-retention：开启自动压缩，periodic 模式下 1h 表示仅保留最近 1 小时的历史版本，更早的版本将被自动清理。
 --quota-backend-bytes：设置底层 BoltDB 的存储配额上限。默认值为 2GB（2147483648 字节），生产环境建议根据实际磁盘容量调大，但官方强烈建议不超过 8GB（8589934592 字节），否则会导致性能严重下降。
 ```
@@ -168,7 +170,8 @@ go build -o libetcd_client_v3.so -buildmode=c-shared etcd_client_v3.go
 
 将生成的 so 拷贝到 wheel 包的 lib 目录（`memfabric_hybrid/lib/`，可用 `python -c "import memfabric_hybrid; print(memfabric_hybrid.get_lib_path())"` 定位），Python 侧会在 import 时自动加载它。
 
-> 注意：请使用与所装版本匹配的源码编译，旧版 so 会因缺少符号而加载失败。
+> [!TIP] 注意
+> 请使用与所装版本匹配的源码编译，旧版 so 会因缺少符号而加载失败。
 
 ## 四、使用方法
 
@@ -215,16 +218,16 @@ export MF_CONFIG_STORE_URL=etcd://10.1.2.3:2379
 
 1. **看 MF 日志**，出现如下两行说明连接建立成功：
 
-   ```text
-   [ETCD] Initializing connection: http://10.1.2.3:2379
-   [ETCD] Connection initialized successfully, endPoint: http://10.1.2.3:2379
-   ```
+    ```output
+    [ETCD] Initializing connection: http://10.1.2.3:2379
+    [ETCD] Connection initialized successfully, endPoint: http://10.1.2.3:2379
+    ```
 
 2. **看 etcd 数据**，MF 集群运行后可查询到元数据键：
 
-   ```bash
-   etcdctl --endpoints=http://10.1.2.3:2379 get "" --prefix
-   ```
+    ```bash
+    etcdctl --endpoints=http://10.1.2.3:2379 get "" --prefix
+    ```
 
 ## 五、进阶用法
 
@@ -245,8 +248,8 @@ etcd 模式下 MemFabric 会自动基于 etcd 的分布式锁在多个管理节�
 
 ### 5.3 使用须知
 
-- 集群中**所有成员必须使用相同的 etcd 地址**，否则无法互相发现；
-- 同一个进程内只能连接一套 etcd，先后传入不同地址不会重建连接；
+- 集群中**所有成员必须使用相同的 etcd 地址**，否则无法互相发现。
+- 同一个进程内只能连接一套 etcd，先后传入不同地址不会重建连接。
 - 一个进程同时只能加入一个由该 etcd 管理的集群。
 
 ## 六、常见问题

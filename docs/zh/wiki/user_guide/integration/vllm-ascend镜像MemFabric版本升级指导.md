@@ -72,7 +72,7 @@ mfcli kernel install
 
 1. 在有网机器上下载对应目标版本的[memfabric-hybrid](https://pypi.org/simple/memfabric-hybrid/)与[memcache-hybrid](https://pypi.org/simple/memcache-hybrid/)包。
 
-2. 打包并拷贝到制作镜像的机器，将获取对应的 `.whl` 文件拷贝到制作镜像机器的 `/mnt/` 目录下。
+2. 打包并拷贝到制作镜像的机器，将获取的 `.whl` 文件拷贝到制作镜像机器的 `/mnt/` 目录下。
 
 3. 在容器内离线安装wheel包，离线环境下不建议省略 `--no-index`。
 

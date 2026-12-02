@@ -42,7 +42,7 @@ check driver version failed, read version is empty, baseVer: V100R0001C23SPC005B
 
 **问题根因**
 
-mf初始化是会校验HDK版本以保证后续流程正确，如果没有安装HDK或者在容器中没有映射HDK安装路径（一般在/usr/local/Ascend/driver/目录）
+MF初始化时会校验HDK版本以保证后续流程正确，如果没有安装HDK或者在容器中没有映射HDK安装路径（一般在/usr/local/Ascend/driver/目录）
 
 **解决方法**
 
@@ -113,12 +113,11 @@ frame #0: c10::Error::Error(c10::SourceLocation, std::__cxx11::basic_string<char
 
 **问题根因**
 
-MF初始化时存在一些较为耗时的操作，比如申请并映射大量内存，加入集群且加入事件为串行操作，导致有些前面启动的节点初始化完成之后继续执行上层业务的通信算子，而此时其他节点仍在处在初始化MF阶段，导致集合通信超时。
+MF初始化时存在一些较为耗时的操作，比如申请并映射大量内存，加入集群且加入事件为串行操作，导致有些前面启动的节点初始化完成之后继续执行上层业务的通信算子，而此时其他节点仍处在初始化MF阶段，导致集合通信超时。
 
 **解决方法**
 
-通过环境变量 export HCCL_EXEC_TIMEOUT=3600 增大集群加入超时时间
-参考文档：https://www.hiascend.com/document/detail/zh/canncommercial/900/API/hcclug/hcclenvref_07_0003.html
+通过环境变量 export HCCL_EXEC_TIMEOUT=3600 增大集群加入超时时间。参考文档[HCCL_EXEC_TIMEOUT](https://www.hiascend.com/document/detail/zh/canncommercial/900/API/hcclug/hcclenvref_07_0003.html)。
 
 <a id="config-store-port-range"></a>
 
@@ -158,12 +157,12 @@ INFO [SMEM smem_ha_config_store.cpp:586 ConnectToLeaderAsFollower] No leader reg
 
 1. 将配置存储 HA 端口区间放宽，保证同时存在 2 个以上空闲端口，例如：
 
-   ```shell
-   export MF_CONFIG_STORE_PORT_START=15950
-   export MF_CONFIG_STORE_PORT_END=15999
-   ```
+    ```shell
+    export MF_CONFIG_STORE_PORT_START=15950
+    export MF_CONFIG_STORE_PORT_END=15999
+    ```
 
-   也可以不设置这两个环境变量，使用默认区间（9000~65535）。
+    也可以不设置这两个环境变量，使用默认区间（9000~65535）。
 
 2. 确认已解决：leader 上任日志中不再出现 `no available port found`，且随后有 `Registered in backend: <ip>:<port>`；备节点上任后，客户端日志中 `discover leader url empty`、`ret: -404` 消失，读写恢复正常。
 
@@ -181,15 +180,15 @@ Driver version is lower than the minimum supported version V100R001C23SPC005B219
 
 **问题根因**
 
-mf初始化是会校验HDK版本以保证后续流程正确，如果安装HDK版本过低会导致不兼容初始化失败。
+MF初始化时会校验HDK版本以保证后续流程正确，如果安装HDK版本过低会导致不兼容初始化失败。
 
 **解决方法**
 
 检查物理机安装的HDK，若版本过低请升级HDK版本：
 
-1.使用`cat /usr/local/Ascend/driver/version.info`查看`compatible_version`的兼容性列表是否包含`V100R001C23`字段。
+1. 使用`cat /usr/local/Ascend/driver/version.info`查看`compatible_version`的兼容性列表是否包含`V100R001C23`字段。
 
-2.使用`npu-smi info`确认HDK版本[硬件支持](../user_guide/basic_configuration/hardware_support.md)。
+2. 使用`npu-smi info`确认HDK版本[硬件支持](../user_guide/basic_configuration/hardware_support.md)。
 
 ### 1.2 Copy 报错
 
@@ -255,15 +254,14 @@ Try HalMemCreate ret: 6
 
 1. 内存不足（5.10内核情况下）
 
-   如果指定了numa就是当前numa上DRAM不足，如果未指定numa则是当前环境内存不足。
-   因为hccs总线上的DRAM地址范围是固定的，部分环境上并不是所有DRAM都在hccs总线上，
-   只有和hccs地址有交集的部分可以被申请
+    如果指定了numa就是当前numa上DRAM不足，如果未指定numa则是当前环境内存不足。
+    因为hccs总线上的DRAM地址范围是固定的，部分环境上并不是所有DRAM都在hccs总线上，只有和hccs地址有交集的部分可以被申请。
 
 2. 使用了6.6版本内核
 
-   6.6的新版本内核的alloc_contig_range函数不支持传入__KA_GFP_NORETRY和__KA_GFP_ACCOUNT，HDK暂未适配该内核版本
-   该修改见 [Linux 内核提交][kernel-page-alloc]。
-   openEuler在6.6.0-114.0.0合入该修改，可以下载当前os的kernel-source包，并查看mm/page_alloc.c文件是否有该pr的修改
+    6.6的新版本内核的alloc_contig_range函数不支持传入__KA_GFP_NORETRY和__KA_GFP_ACCOUNT，HDK暂未适配该内核版本。
+    该修改见 [Linux 内核提交][kernel-page-alloc]。
+    openEuler在6.6.0-114.0.0合入该修改，可以下载当前os的kernel-source包，并查看mm/page_alloc.c文件是否有该pr的修改。
 
 **解决方法**
 
@@ -307,17 +305,17 @@ A3可用内存地址范围有限制，不同内存规格机器可用内存大小
 
 但是很多时候实际却申请不到那么多（报错见 [HalMemCreate 失败](#halmemcreate)），常见原因：
 
-1.机器运行时间久了，内存碎片化导致无法分配可用的连续1GB页
+1. 机器运行时间久了，内存碎片化导致无法分配可用的连续1GB页
 
-2.机器上的其他进程或者缓存占用了内存池可用的地址范围，导致可用内存不足
+2. 机器上的其他进程或者缓存占用了内存池可用的地址范围，导致可用内存不足
 
 **解决方法**
 
-1.如果扫描2MB页可用内存比1GB页多，那么就是内存碎片比较严重，这个时候又由于ZonePageSize的机制，导致可用内存急剧减少，没有比较好的方法，推荐重启机器
+1. 如果扫描2MB页可用内存比1GB页多，那么就是内存碎片比较严重，这个时候又由于ZonePageSize的机制，导致可用内存急剧减少，没有比较好的方法，推荐重启机器
 
-2.推荐杀掉占用进程，并使用 `echo 3 > /proc/sys/vm/drop_caches` 卸载缓存，然后采用[分离部署方案][memcache-separated]的方式，优先拉起内存池进程
+2. 推荐杀掉占用进程，并使用 `echo 3 > /proc/sys/vm/drop_caches` 卸载缓存，然后采用[分离部署方案][memcache-separated]的方式，优先拉起内存池进程
 
-3.参考[A3 HCCS场景扩大可用内存空间指导][memcache-bios]升级BIOS彻底解决
+3. 参考[A3 HCCS场景扩大可用内存空间指导][memcache-bios]升级BIOS彻底解决
 
 <a id="halmemimport"></a>
 
@@ -329,15 +327,15 @@ HalMemImport memory failed: 17 为内核请求错误，根本原因可能有多�
 
 **问题根因**
 
-1.驱动HDK版本太老，A3 走 device_sdma协议需要满足 HDK版本 >= 25.5.1，如果需要多机部署还需要升级1520交换机（升级方法见主页）
+1. 驱动HDK版本太老，A3 走 device_sdma协议需要满足 HDK版本 >= 25.5.1，如果需要多机部署还需要升级1520交换机（升级方法见主页）
 
-2.系统内核版本(`uname -a` 查看) >= 5.10
+2. 系统内核版本(`uname -a` 查看) >= 5.10
 
 **解决方法**
 
-1.升级HDK到推荐版本
+1. 升级HDK到推荐版本
 
-2.升级操作系统内核版本
+2. 升级操作系统内核版本
 
 <a id="sdma-copy"></a>
 
@@ -533,7 +531,7 @@ for i in $(seq 0 7); do echo "==> $i"; hccn_tool -i $i -link -g; done
 
 初始化时，日志中有如下打印：
 
-```
+```output
 Cannot allocate memory
 ```
 
@@ -545,13 +543,13 @@ conn_based_segment需要配置静态大页
 
 可以通过以下命令查询当前配置数量
 
-```
+```bash
 cat /proc/meminfo | grep HugePages_Total
 ```
 
 然后通过以下命令，临时配置所需的静态大页
 
-```
+```bash
 echo 65536 > /proc/sys/vm/nr_hugepages
 ```
 
@@ -563,7 +561,7 @@ echo 65536 > /proc/sys/vm/nr_hugepages
 
 plog
 
-```
+```output
 [ERROR] DRV(10457,):2026-06-18-07:01:55.619.835
     [drv_share_log.c:238][ascend][curpid:10457,10457][drv][devmm][share_log_read_in_single_module]Get_user_pages_fast
     fail. (va=0x280040000000; expected_page_num=512; real_got_page_num=0) Get pages fail. (va=0x280040000000;
@@ -701,11 +699,11 @@ socket-over-RoCE 建链。
 
 1. 在所有节点的宿主机上统一全部 NPU 的 tls 状态（8 卡为例）。沿用[环境连通性检查 1.3](../quick_start/环境连通性检查.md#13-检查tls配置一致性)的既有做法，统一保持 TLS 关闭：
 
-   ```bash
-   for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
-   ```
+    ```bash
+    for i in {0..7}; do hccn_tool -i $i -tls -s enable 0; done
+    ```
 
-   统一开启（`-s enable 1`）亦可，两种方向均可，关键是全集群一致。
+    统一开启（`-s enable 1`）亦可，两种方向均可，关键是全集群一致。
 
 2. 重新执行问题根因中的查询命令，确认所有节点所有芯片输出一致（全为 `tls switch[0]` 或全为 `tls switch[1]`），
    然后重启业务，确认 Join 正常。
@@ -726,7 +724,7 @@ MF报错：
 RaSendWrV2 failed, ret: 328100
 ```
 
-**问题跟因**
+**问题根因**
 
 短时间内下发的 WR 数量超过已完成的数量 32767 个。
 `328100` 是 HCCP 内部`-ENOMEM` 经过`ConverReturnCode()` 转换后的错误码，含义是 RoCE/lite 发送队列已满（SQ backpressure，发送队列无法继续接收新的 WR）。
@@ -736,19 +734,19 @@ HCCP 后台`hccp_hdc_lite` 线程 每 10ms 才轮询一次 CQE 回收，在轮�
 
 1. 调整队列深度到最大
 
-   ```shell
-   export MF_NPU_RDMA_SEND_CQ_DEPTH=32768
-   export MF_NPU_RDMA_RECV_CQ_DEPTH=32768
-   export MF_NPU_RDMA_MAX_SEND_WR=32767
-   export MF_NPU_RDMA_MAX_RECV_WR=32767
-   ```
+    ```shell
+    export MF_NPU_RDMA_SEND_CQ_DEPTH=32768
+    export MF_NPU_RDMA_RECV_CQ_DEPTH=32768
+    export MF_NPU_RDMA_MAX_SEND_WR=32767
+    export MF_NPU_RDMA_MAX_RECV_WR=32767
+    ```
 
 2. 1.3.0 及以上版本，可以使用基于AICPU的device_rdma方案
 
-   ```shell
-   mfcli kernel install
-   export MF_HYBM_RDMA_USE_AICPU=1
-   ```
+    ```shell
+    mfcli kernel install
+    export MF_HYBM_RDMA_USE_AICPU=1
+    ```
 
 <a id="rdma-copy-port-bridge"></a>
 
@@ -756,17 +754,17 @@ HCCP 后台`hccp_hdc_lite` 线程 每 10ms 才轮询一次 CQE 回收，在轮�
 
 **问题现象**
 
-   ```text
-   HcommChannelFenceOnThread failed, rank: N ret: 19
-   ```
+```text
+HcommChannelFenceOnThread failed, rank: N ret: 19
+```
 
 对应 plog：
 
-   ```text
-   ibv_poll_cq error. wc[0] status[12]        // IBV_WC_RETRY_EXC_ERR
-   WaitForSingleQpWqeCompletion: hcclRet -> 19
-   BuiltinFenceOnThread FAIL
-   ```
+```text
+ibv_poll_cq error. wc[0] status[12]        // IBV_WC_RETRY_EXC_ERR
+WaitForSingleQpWqeCompletion: hcclRet -> 19
+BuiltinFenceOnThread FAIL
+```
 
 **问题根因**
 
@@ -774,69 +772,72 @@ HCCP 后台`hccp_hdc_lite` 线程 每 10ms 才轮询一次 CQE 回收，在轮�
 
 **解决方案**
 
-交换机对应接口开启**端口桥**（port bridge）功能。
-
-> 详细说明：[配置端口桥功能](https://support.huawei.com/hedex/hdx.do?docid=EDOC1100558302&id=ZH-CN_TASK_0000001176744393)
+交换机对应接口开启**端口桥**（port bridge）功能，配置端口桥的详细说明请参见 [配置端口桥功能](https://support.huawei.com/hedex/hdx.do?docid=EDOC1100558302&id=ZH-CN_TASK_0000001176744393)。
 
 1. 确认 NPU 所连交换机端口，首先需要了解物理连线，明确网卡各端口与 NPU 卡的对应关系（即哪些 NPU 共用同一网卡端口）。
 
-   **常用排布参考（8卡机型）：**
+    **常用排布参考（8卡机型）：**
 
-   | NPU 卡 | 网卡设备 |
-   |--------|----------|
-   | 0、1   | hrn5_1   |
-   | 2、3   | hrn5_0   |
-   | 4、5   | hrn5_3   |
-   | 6、7   | hrn5_2   |
+    | NPU 卡 | 网卡设备 |
+    |--------|----------|
+    | 0、1   | hrn5_1   |
+    | 2、3   | hrn5_0   |
+    | 4、5   | hrn5_3   |
+    | 6、7   | hrn5_2   |
 
-   例如，若需要 NPU 6 和 NPU 7 之间通信，二者共用 `hrn5_2` 端口，需在交换机对应的 `hrn5_2` 端口上开启端口桥。
+    例如，若需要 NPU 6 和 NPU 7 之间通信，二者共用 `hrn5_2` 端口，需在交换机对应的 `hrn5_2` 端口上开启端口桥。
 
-   - 通过 `ibv_devinfo` 或 `hiroce5 gids` 查看网络设备（`net_dev` 列）：
+    - 通过 `ibv_devinfo` 或 `hiroce5 gids` 查看网络设备（`net_dev` 列）：
 
-     ```bash
-     ibv_devinfo
-     # 或
-     hiroce5 gids
-     ```
+        ```bash
+        ibv_devinfo
+        # 或
+        hiroce5 gids
+        ```
 
-   ![ibv_devinfo 或 hiroce5 gids 输出示例](../../source/port_bridge_ibv_devinfo.png)
+        回显如下：
 
-   - 通过 `ifconfig <net_dev>` 或 `ip link show <net_dev>` 查看对应接口的 MAC 地址：
+        ![ibv_devinfo 或 hiroce5 gids 输出示例](../../source/port_bridge_ibv_devinfo.png)
 
-     ```bash
-     ifconfig <net_dev>
-     # 或
-     ip link show <net_dev>
-     ```
+    - 通过 `ifconfig <net_dev>` 或 `ip link show <net_dev>` 查看对应接口的 MAC 地址：
 
-   ![ifconfig 输出示例](../../source/port_bridge_ifconfig.png)
+        > [!NOTE] 说明
+        >
+        > - 下述命令中的 `<net_dev>` 需替换为上一步查询到的实际网络设备名（如 `enp3s0`），`<mac-address>` 需替换为上一步查询到的实际 MAC 地址（格式如 `aabb-ccdd-eeff`）。
+        > - 若需查询 NPU 6、7（共用 `hrn5_2`，需端口桥）或 NPU 5、6（跨 `hrn5_3` 与 `hrn5_2`，无需端口桥）对应的交换机端口，需先在这两组 NPU 之间各进行一次 RDMA 通信（例如运行 `rdma_demo`），使交换机学到对应的 MAC 表项，否则 `display mac-address` 可能查不到对应记录。
 
-   - 根据该 MAC 地址，在交换机上查询对应端口号：
+        ```bash
+        ifconfig <net_dev>
+        # 或
+        ip link show <net_dev>
+        ```
 
-     ```bash
-     display mac-address | include <mac-address>
-     ```
+        ![ifconfig 输出示例](../../source/port_bridge_ifconfig.png)
 
-   ![display mac-address 查询示例](../../source/port_bridge_mac_table.png)
+        根据该 MAC 地址，在交换机上查询对应端口号：
 
-   > 注：上述命令中的 `<net_dev>` 需替换为上一步查询到的实际网络设备名（如 `enp3s0`），`<mac-address>` 需替换为上一步查询到的实际 MAC 地址（格式如 `aabb-ccdd-eeff`）。
-   >
-   > 注：若需查询 NPU 6、7（共用 `hrn5_2`，需端口桥）或 NPU 5、6（跨 `hrn5_3` 与 `hrn5_2`，无需端口桥）对应的交换机端口，需先在这两组 NPU 之间各进行一次 RDMA 通信（例如运行 `rdma_demo`），使交换机学到对应的 MAC 表项，否则 `display mac-address` 可能查不到对应记录。
+        ```bash
+        display mac-address | include <mac-address>
+        ```
 
-2. 登录交换机，进入系统视图：`system-view`
+        回显如下：
+
+        ![display mac-address 查询示例](../../source/port_bridge_mac_table.png)
+
+2. 登录交换机，进入系统视图：`system-view`。
 3. 进入对应接口（以 100GE1/0/1 为例，按实际替换）：
 
-   ```bash
-   interface 100GE1/0/1
-   ```
+    ```bash
+    interface 100GE1/0/1
+    ```
 
 4. 开启端口桥：
 
-   ```bash
-   port bridge enable
-   ```
+    ```bash
+    port bridge enable
+    ```
 
-5. 提交：`commit`
+5. 提交：`commit`。
 6. 验证：`display current-configuration | include port bridge`，输出含 `port bridge enable` 即成功。
 7. 多个接口需同端口通信时，对每个接口重复 3-5。
 
@@ -924,10 +925,10 @@ device_urma batch notify synchronize failed, rankNum: 1 waitRet: 0 syncRet: 1070
 
 1. 先在故障环境执行不同方向（如d2rh） benchmark：
 
-   ```bash
-   mfcli benchmark --device 0,1,2,3,4,5,6,7 --protocol device_urma \
-     --direction d2rh --block-size 2M
-   ```
+    ```bash
+    mfcli benchmark --device 0,1,2,3,4,5,6,7 --protocol device_urma \
+        --direction d2rh --block-size 2M
+    ```
 
 2. 若 benchmark 也出现异常，尝试2.3.RC1.SPC1版本之后的LingQu Computing Link 的 CC 包，并按实际组网检查 CFG，保留 benchmark 输出及故障时间附近的日志。
 3. 若 benchmark 通过，再结合原业务场景排查。

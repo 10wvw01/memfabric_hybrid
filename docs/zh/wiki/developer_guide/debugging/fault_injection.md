@@ -32,11 +32,11 @@
 
     负责故障点的生命周期管理，包括：
 
-   - `Init` / `Exit`
-   - `Register` / `Unregister`
-   - `Activate` / `Deactivate` / `DeactivateAll`
-   - `Reload`
-   - `Begin`
+    - `Init` / `Exit`
+    - `Register` / `Unregister`
+    - `Activate` / `Deactivate` / `DeactivateAll`
+    - `Reload`
+    - `Begin`
 
 2. `FIP_START` / `FIP_END`
 
@@ -80,20 +80,16 @@ FaultInjectionPoint 功能由 `MF_ENABLE_TRACEPOINT` 控制。
 
 `FaultInjectionPointManager::Init()` 做两件事：
 
-- 维护引用计数，支持多次初始化/退出
-- 建立当前进程 FaultInjectionPoint 状态
+- 维护引用计数，支持多次初始化/退出。
+- 建立当前进程 FaultInjectionPoint 状态。
 
-安装成功后，配置文件路径固定为：
-
-`/tmp/mf_failpoints_<pid>.conf`
-
-其中 `<pid>` 是目标进程的进程号。
+安装成功后，配置文件路径固定为：`/tmp/mf_failpoints_<pid>.conf`，其中 `<pid>` 是目标进程的进程号。
 
 `FaultInjectionPointManager::Exit()` 在引用计数归零时会：
 
-- 清空已注册故障点
-- 清空文件配置缓存
-- 清空当前进程的配置文件状态缓存
+- 清空已注册故障点。
+- 清空文件配置缓存。
+- 清空当前进程的配置文件状态缓存。
 
 ### 3.3 注册
 
@@ -148,20 +144,20 @@ FIP_END;
 
 命中时 `FaultInjectionPointManager::Begin()` 的处理逻辑是：
 
-1. 若检测到当前 pid 配置文件发生变化，则先执行一次 `Reload()`
-2. 查找故障点是否已注册
-3. 判断是否处于激活状态，且 `timeAlive > 0`
-4. 对 callback 类型额外校验签名是否与当前实参匹配
-5. 命中后递减 `timeAlive`
-6. 当 `timeAlive` 递减到 `0` 时自动失活
-7. 根据动作类型决定是否执行原代码块
+1. 若检测到当前 pid 配置文件发生变化，则先执行一次 `Reload()`。
+2. 查找故障点是否已注册。
+3. 判断是否处于激活状态，且 `timeAlive > 0`。
+4. 对 callback 类型额外校验签名是否与当前实参匹配。
+5. 命中后递减 `timeAlive`。
+6. 当 `timeAlive` 递减到 `0` 时自动失活。
+7. 根据动作类型决定是否执行原代码块。
 
 是否跳过原代码块由 `FaultInjectionPointExecution::skipBlock` 控制：
 
-- `callback`：跳过原代码块
-- `reset`：跳过原代码块
-- `abort`：跳过原代码块
-- `pause`：不跳过原代码块，只是先 sleep 再继续执行
+- `callback`：跳过原代码块。
+- `reset`：跳过原代码块。
+- `abort`：跳过原代码块。
+- `pause`：不跳过原代码块，只是先 sleep 再继续执行。
 
 ## 4. 配置文件格式
 
@@ -193,17 +189,17 @@ MMAP abort 1
 
 ### 4.2 行解析规则
 
-- 空行会被忽略
-- 以 `#` 开头的行会被当作注释忽略
-- 非法行会被跳过，并输出 warning 日志
-- 同一个故障点在同一个配置文件里重复出现时，只接受第一条，后续重复项会被忽略
+- 空行会被忽略。
+- 以 `#` 开头的行会被当作注释忽略。
+- 非法行会被跳过，并输出 warning 日志。
+- 同一个故障点在同一个配置文件里重复出现时，只接受第一条，后续重复项会被忽略。
 
-### 4.3 `user_param` 规则
+### 4.3 user_param规则
 
 `FaultInjectionPointParam::paramData` 长度固定为 32 字节，因此：
 
-- `user_param` 最长只能保存 31 个可见字符，结尾还要留 `'\0'`
-- 过长内容会被截断
+- `user_param` 最长只能保存 31 个可见字符，结尾还要留 `'\0'`。
+- 过长内容会被截断。
 
 当前内置动作对 `user_param` 的使用如下：
 
@@ -215,8 +211,8 @@ MMAP abort 1
 
     把 `user_param` 当作毫秒数解析。
 
-    - 合法且大于 `0`：按指定毫秒数 sleep
-    - 为空、非法或等于 `0`：回退到默认值 `10000ms`
+    - 合法且大于 `0`：按指定毫秒数 sleep。
+    - 为空、非法或等于 `0`：回退到默认值 `10000ms`。
 
 3. `reset`
 
@@ -228,61 +224,61 @@ MMAP abort 1
 
 ## 5. 四种动作的语义
 
-### 5.1 `callback`
+### 5.1 callback
 
 用途：
 
-- 修改返回值
-- 修改输出参数
-- 模拟底层调用失败
-- 注入额外状态
+- 修改返回值。
+- 修改输出参数。
+- 模拟底层调用失败。
+- 注入额外状态。
 
 行为：
 
-- 命中后执行注册时绑定的 callback
-- 跳过 `FIP_START` 和 `FIP_END` 中间的原始代码块
+- 命中后执行注册时绑定的 callback。
+- 跳过 `FIP_START` 和 `FIP_END` 中间的原始代码块。
 
 如果故障点没有注册 callback，却试图以 `callback` 类型激活：
 
-- 直接调用 `Activate()` 会返回 `CALLBACK_NULL`
-- 通过文件 `Reload()` 激活时，这一行会被保留在文件配置里，但不会真正激活该点，并打印 warning
+- 直接调用 `Activate()` 会返回 `CALLBACK_NULL`。
+- 通过文件 `Reload()` 激活时，这一行会被保留在文件配置里，但不会真正激活该点，并打印 warning。
 
-### 5.2 `pause`
-
-用途：
-
-- 模拟超时
-- 模拟慢路径
-- 放大竞态窗口
-
-行为：
-
-- 先 sleep 指定毫秒数
-- 然后继续执行原代码块
-
-### 5.3 `reset`
+### 5.2 pause
 
 用途：
 
-- 模拟进程被外部终止
-- 验证上层恢复流程
+- 模拟超时。
+- 模拟慢路径。
+- 放大竞态窗口。
 
 行为：
 
-- 命中后调用 `raise(SIGTERM)`
-- 跳过原代码块
+- 先 sleep 指定毫秒数。
+- 然后继续执行原代码块。
 
-### 5.4 `abort`
+### 5.3 reset
 
 用途：
 
-- 模拟致命错误
-- 验证 core dump / watchdog / supervisor 恢复逻辑
+- 模拟进程被外部终止。
+- 验证上层恢复流程。
 
 行为：
 
-- 命中后调用 `std::abort()`
-- 跳过原代码块
+- 命中后调用 `raise(SIGTERM)`。
+- 跳过原代码块。
+
+### 5.4 abort
+
+用途：
+
+- 模拟致命错误。
+- 验证 core dump / watchdog / supervisor 恢复逻辑。
+
+行为：
+
+- 命中后调用 `std::abort()`。
+- 跳过原代码块。
 
 ## 6. 如何激活故障
 
@@ -290,9 +286,9 @@ MMAP abort 1
 
 先确认以下前提：
 
-- 目标程序是 debug/asan 构建，编译时开启了 `MF_ENABLE_TRACEPOINT`
-- 目标程序已经把需要的故障点注册进 `FaultInjectionPointManager`
-- 对于仓库内置故障点，要确认目标流程会调用 `FaultInjectionPointRegistry::Register()`
+- 目标程序是 debug/asan 构建，编译时开启了 `MF_ENABLE_TRACEPOINT`。
+- 目标程序已经把需要的故障点注册进 `FaultInjectionPointManager`。
+- 对于仓库内置故障点，要确认目标流程会调用 `FaultInjectionPointRegistry::Register()`。
 
 ### 6.2 找到目标进程 PID
 
@@ -322,8 +318,8 @@ EOF
 
 ### 6.4 首次激活与后续更新
 
-- 如果配置文件在 `FaultInjectionPointRegistry::Register()` 结束前已经存在，注册器会立刻执行一次 `Reload()`，第一轮即可生效
-- 如果配置文件是在进程运行过程中新增、删除或修改的，后续下一次进入 `FaultInjectionPointManager` 路径时会自动 `Reload()`
+- 如果配置文件在 `FaultInjectionPointRegistry::Register()` 结束前已经存在，注册器会立刻执行一次 `Reload()`，第一轮即可生效。
+- 如果配置文件是在进程运行过程中新增、删除或修改的，后续下一次进入 `FaultInjectionPointManager` 路径时会自动 `Reload()`。
 
 ### 6.5 验证是否生效
 
@@ -346,20 +342,20 @@ EOF
 
     例如：
 
-    - 返回值是否变成注入值
-    - 操作是否明显 sleep
-    - 进程是否被 `SIGTERM` 结束
-    - 进程是否 `abort`
+    - 返回值是否变成注入值。
+    - 操作是否明显 sleep。
+    - 进程是否被 `SIGTERM` 结束。
+    - 进程是否 `abort`。
 
 ### 6.6 如何取消故障
 
 有三种方式：
 
-- 命中次数耗尽
+- 命中次数耗尽。
 
     `time_alive` 减到 `0` 后会自动失活。
 
-- 删除配置后重载
+- 删除配置后重载。
 
     ```bash
     rm -f /tmp/mf_failpoints_12345.conf
@@ -367,7 +363,7 @@ EOF
 
     配置文件删除后，后续下一次进入 `FaultInjectionPointManager` 路径时，`Reload()` 会清空当前文件驱动的激活状态。
 
-- 进程内主动关闭
+- 进程内主动关闭。
 
     ```cpp
     FaultInjectionPointManager::Deactivate("MMAP");
@@ -382,9 +378,9 @@ EOF
 
 先明确三个问题：
 
-- 故障发生在哪一行或哪一个调用前后
-- 需要跳过原逻辑，还是只做延时
-- 需要修改哪些变量或返回值
+- 故障发生在哪一行或哪一个调用前后。
+- 需要跳过原逻辑，还是只做延时。
+- 需要修改哪些变量或返回值。
 
 如果只是想制造延迟，通常只需要 `pause`。
 
@@ -405,9 +401,9 @@ FIP_END;
 
 说明：
 
-- `MY_NEW_POINT` 会被宏展开成字符串 `"MY_NEW_POINT"`
-- 如果 callback 需要修改外部变量，必须把指针传进去，例如 `&ret`
-- 如果传的是值而不是指针，callback 改到的只是内部临时副本
+- `MY_NEW_POINT` 会被宏展开成字符串 `"MY_NEW_POINT"`。
+- 如果 callback 需要修改外部变量，必须把指针传进去，例如 `&ret`。
+- 如果传的是值而不是指针，callback 改到的只是内部临时副本。
 
 如果只是做 `pause`，也可以不传参数：
 
@@ -445,16 +441,16 @@ auto status = ock::mf::FaultInjectionPointManager::Register(
     "MY_SLOW_POINT", "inject slow path");
 ```
 
-#### 方式 B：加入 `FaultInjectionPointRegistry`
+#### 方式 B：加入FaultInjectionPointRegistry
 
 适合要做成仓库内置默认故障点的场景。
 
 当前做法可以参考 `src/util/csrc/mf_fault_injection_point_registry.cpp`：
 
-- 定义故障点名和描述
-- 提供统一 callback
-- 在 `FaultInjectionPointRegistry::Register()` 中调用 `RegisterPoint(...)`
-- 在 `FaultInjectionPointRegistry::Unregister()` 中补对应 `UnregisterPoint(...)`
+- 定义故障点名和描述。
+- 提供统一 callback。
+- 在 `FaultInjectionPointRegistry::Register()` 中调用 `RegisterPoint(...)`。
+- 在 `FaultInjectionPointRegistry::Unregister()` 中补对应 `UnregisterPoint(...)`。
 
 如果你希望它跟随 BM 初始化自动注册，这一步是必要的，因为当前 `smem_bm_init()` 调用的是 `FaultInjectionPointRegistry::Register()`。
 
@@ -462,12 +458,12 @@ auto status = ock::mf::FaultInjectionPointManager::Register(
 
 建议至少补以下几类测试，`test/ut/testcase/utils/mf_failpoint_test.cpp` 里已经有现成样例：
 
-- 注册/反注册
-- callback 命中后是否跳过原代码块
-- pause 是否真的 sleep
-- 文件 reload 是否生效
-- 先 reload 再 register 是否能继承待生效配置
-- 配置文件变更后的自动重载是否生效
+- 注册/反注册。
+- callback 命中后是否跳过原代码块。
+- pause 是否真的 sleep。
+- 文件 reload 是否生效。
+- 先 reload 再 register 是否能继承待生效配置。
+- 配置文件变更后的自动重载是否生效。
 
 ## 8. 新增故障点时的几个关键约束
 
@@ -495,9 +491,9 @@ void InjectMyPoint(ock::mf::FaultInjectionPointParam *userParam, int32_t *ret)
 
 建议：
 
-- 要改返回值，传 `&ret`
-- 要改结构体内容，传结构体指针
-- 要改上下文字段，传上下文对象指针
+- 要改返回值，传 `&ret`。
+- 要改结构体内容，传结构体指针。
+- 要改上下文字段，传上下文对象指针。
 
 不要依赖按值传参，因为当前实现会把实参先存入内部 tuple，再把内部副本地址传给 callback。
 
@@ -511,9 +507,9 @@ void InjectMyPoint(ock::mf::FaultInjectionPointParam *userParam, int32_t *ret)
 
 因此如果你把新故障点做进默认注册器，需要同时确认：
 
-- 对应模块的注册代码已经加到 `FaultInjectionPointRegistry`
-- 目标初始化流程确实调用了 `FaultInjectionPointRegistry::Register()`
-- 构建系统已经定义了 `MF_ENABLE_TRACEPOINT`
+- 对应模块的注册代码已经加到 `FaultInjectionPointRegistry`。
+- 目标初始化流程确实调用了 `FaultInjectionPointRegistry::Register()`。
+- 构建系统已经定义了 `MF_ENABLE_TRACEPOINT`。
 
 如果这些条件不满足，业务代码里即使埋了 `FIP_START(...)`，默认故障点也不会自动注册。
 
@@ -523,9 +519,9 @@ void InjectMyPoint(ock::mf::FaultInjectionPointParam *userParam, int32_t *ret)
 
 推荐直接走“配置文件 + 自动重载”方式：
 
-- 不需要重启进程
-- 可以动态切换故障
-- 可以快速复现偶发问题
+- 不需要重启进程。
+- 可以动态切换故障。
+- 可以快速复现偶发问题。
 
 ### 9.2 单元测试阶段
 
@@ -542,9 +538,9 @@ void InjectMyPoint(ock::mf::FaultInjectionPointParam *userParam, int32_t *ret)
 
 如果某个故障点对排障价值高、复用频繁，建议：
 
-- 在业务代码里保留固定埋点
-- 在 `FaultInjectionPointRegistry` 里做成默认注册点
-- 在单测里补齐注册、激活和 reload 用例
+- 在业务代码里保留固定埋点。
+- 在 `FaultInjectionPointRegistry` 里做成默认注册点。
+- 在单测里补齐注册、激活和 reload 用例。
 
 ## 10. 一个完整示例
 
@@ -628,19 +624,19 @@ EOF
 
 因此：
 
-- 旧的 `MF_FAILPOINTS="MMAP@0=fail(count=1)"` 语法已经不再适用
-- 新方案的核心入口是“注册故障点”和“向目标进程写配置文件”
+- 旧的 `MF_FAILPOINTS="MMAP@0=fail(count=1)"` 语法已经不再适用。
+- 新方案的核心入口是“注册故障点”和“向目标进程写配置文件”。
 
 ## 12. 排障建议
 
 如果配置了故障但没有生效，优先检查下面几项：
 
-1. 是否是 debug/asan 构建，编译时是否定义了 `MF_ENABLE_TRACEPOINT`
-2. 故障点名称是否和 `FIP_START(NAME, ...)` 完全一致
-3. 目标进程是否真的调用过 `FaultInjectionPointManager::Init()` 或 `FaultInjectionPointRegistry::Register()`
-4. 配置文件路径里的 PID 是否写对
-5. 配置文件是否已经写入目标进程可见的 `/tmp`
-6. 配置文件写入、更新或删除后，目标进程是否又进入过一次 `FaultInjectionPointManager` 路径
-7. 如果希望第一轮就生效，配置文件是否已经早于 `FaultInjectionPointRegistry::Register()` 准备完成
-8. callback 签名是否与宏实参严格匹配
-9. `user_param` 是否超过 31 字符而被截断
+1. 是否是 debug/asan 构建，编译时是否定义了 `MF_ENABLE_TRACEPOINT`。
+2. 故障点名称是否和 `FIP_START(NAME, ...)` 完全一致。
+3. 目标进程是否真的调用过 `FaultInjectionPointManager::Init()` 或 `FaultInjectionPointRegistry::Register()`。
+4. 配置文件路径里的 PID 是否写对。
+5. 配置文件是否已经写入目标进程可见的 `/tmp`。
+6. 配置文件写入、更新或删除后，目标进程是否又进入过一次 `FaultInjectionPointManager` 路径。
+7. 如果希望第一轮就生效，配置文件是否已经早于 `FaultInjectionPointRegistry::Register()` 准备完成。
+8. callback 签名是否与宏实参严格匹配。
+9. `user_param` 是否超过 31 字符而被截断。

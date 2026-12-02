@@ -15,32 +15,42 @@
 
 ## 安装memfabric-hybrid
 
-1. 安装memfabric-hybrid
+1. 安装memfabric-hybrid。
 
-    `pip install memfabric-hybrid`
+    ```bash
+    pip install memfabric-hybrid
+    ```
 
-2. 下载memfabric-hybrid 适配Mooncake的patch文件
+2. 下载memfabric-hybrid 适配Mooncake的patch文件。
 
-    `https://gitcode.com/Ascend/memfabric_hybrid/blob/release/1.1/patches/mooncake/tag_v0.3.9.patch`
+    ```text
+    https://gitcode.com/Ascend/memfabric_hybrid/blob/release/1.1/patches/mooncake/tag_v0.3.9.patch
+    ```
 
 ## 安装Mooncake
 
-1. Mooncake 是 Moonshot AI 提供的领先 LLM 服务 Kimi 的推理平台。首先，我们需要获取 Mooncake 项目。参考以下命令：
+Mooncake是Moonshot AI提供的领先LLM服务Kimi的推理平台。
 
-    `git clone -b v0.3.9 --depth 1 https://github.com/kvcache-ai/Mooncake.git`
+1. 首先，获取Mooncake项目。参考以下命令：
 
-2. 拉取Mooncake 依赖
+    ```bash
+    git clone -b v0.3.9 --depth 1 https://github.com/kvcache-ai/Mooncake.git
+    ```
+
+2. 拉取Mooncake依赖。
 
     ```bash
     cd Mooncake
     git submodule update --init --recursive
     ```
 
-3. 应用memfabric_hybrid 适配Mooncake的patch
+3. 应用memfabric_hybrid适配Mooncake的patch。
 
-    `git apply  ../tag_v0.3.9.patch`
+    ```bash
+    git apply ../tag_v0.3.9.patch
+    ```
 
-4. 编译与安装
+4. 编译与安装。
 
     ```bash
     mkdir -p build
@@ -52,17 +62,18 @@
 
 ## 启动Mooncake Master
 
+在任意一个节点拉起一个Mooncake Master即可。
+
 ```bash
-# 在任意一个节点拉起一个Mooncake Master 即可
 export LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/python/site-packages/mooncake:$LD_LIBRARY_PATH
 mooncake_master --eviction_high_watermark_ratio 0.9 --eviction_ratio 0.05 --port 50021
 ```
 
 ## 配置mooncake.json
 
-在所有节点都需要配置这个配置文件，其中local_hostname建议设置为各个节点的IP，master_server_address配置为Mooncake Master拉起节点的IP
+在所有节点都需要配置这个配置文件，其中local_hostname建议设置为各个节点的IP，master_server_address配置为Mooncake Master拉起节点的IP。
 
-```ini
+```json
 {
     "local_hostname": "xx.xx.xx.xx",
     "metadata_server": "P2PHANDSHAKE",
@@ -74,9 +85,9 @@ mooncake_master --eviction_high_watermark_ratio 0.9 --eviction_ratio 0.05 --port
 }
 ```
 
-## PD 分离场景(2机 1P 1D场景，dp=1)
+## PD分离场景（2机 1P 1D场景，dp=1）
 
-### prefill节点脚本如下
+### prefill节点脚本
 
 run_dp_template.sh
 
@@ -180,7 +191,7 @@ vllm serve /home/weights/GLM-5-w8a8/ \
 }'
 ```
 
-### decode节点如下
+### decode节点脚本
 
 run_dp_template.sh
 
@@ -287,14 +298,15 @@ vllm serve /home/weights/GLM-5-w8a8/ \
 }'
 ```
 
-### 获取各个节点启动prefill 或 decode需要的脚本
+### 获取各个节点启动prefill或decode所需脚本
 
-```ini
-# 下载此文件和vllm 启动脚本同一目录
+请下载以下链接对应的文件，并将其与vllm启动脚本放在同一目录下。
+
+```text
 https://github.com/vllm-project/vllm-ascend/blob/main/examples/external_online_dp/launch_online_dp.py
 ```
 
-### 各节点启动命令如下
+### 各节点启动命令
 
 ```bash
 # # change ip to your own
@@ -304,16 +316,17 @@ python launch_online_dp.py --dp-size 1 --tp-size 16 --dp-size-local 1 --dp-rank-
 python launch_online_dp.py --dp-size 1 --tp-size 16 --dp-size-local 1 --dp-rank-start 0 --dp-address 141.61.39.235 --dp-rpc-port 10523 --vllm-start-port 6721
 ```
 
-### 获取proxy代理需要的脚本
+### 获取proxy所需脚本
 
-```ini
-# 下载以下脚本在任意节点拉起即可
+请下载以下脚本，并在任意节点拉起即可。
+
+```text
 https://github.com/vllm-project/vllm-ascend/blob/main/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py
 ```
 
-## PD 分离场景(4机 1P 1D场景，dp=2)
+## PD分离场景（4机 1P 1D场景，dp=2）
 
-### prefill 节点脚本如下
+### prefill节点脚本
 
 run_dp_template.sh
 
@@ -421,7 +434,7 @@ vllm serve /home/weights/GLM-5-w8a8/ \
 }'
 ```
 
-### decode节点脚本如下
+### decode节点脚本
 
 run_dp_template.sh
 
@@ -532,14 +545,15 @@ vllm serve /home/weights/GLM-5-w8a8/ \
 }'
 ```
 
-### 获取各个节点启动prefill 或 decode需要的脚本
+### 获取各个节点启动prefill或decode所需脚本
 
-```ini
-# 下载此文件和vllm 启动脚本同一目录
+下载以下链接对应的文件，并将其与vllm启动脚本放在同一目录下。
+
+```text
 https://github.com/vllm-project/vllm-ascend/blob/main/examples/external_online_dp/launch_online_dp.py
 ```
 
-### 各节点启动命令如下
+### 各节点启动命令
 
 ```bash
 # # change ip to your own

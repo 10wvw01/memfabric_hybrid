@@ -10,7 +10,7 @@
 
 ---
 
-## 一、 环境准备
+## 一、环境准备
 
 | 项目 | 说明 |
 |------|------|
@@ -29,7 +29,7 @@ export LD_LIBRARY_PATH=/usr/local/memfabric_hybrid/1.3.0/x86_64-linux/lib64:$LD_
 
 ---
 
-## 二、 安装 CX7 网卡驱动（Mellanox OFED）
+## 二、安装 CX7 网卡驱动（Mellanox OFED）
 
 到官网选择对应操作系统的对应版本，执行安装（以 OFED 24.10 为例）。
 
@@ -56,7 +56,7 @@ sudo ./mlnxofedinstall --skip-distro-check --add-kernel-support \
 
 ---
 
-## 三、 编译并加载 NDR 内核模块（npu_peermem.ko）
+## 三、编译并加载 NDR 内核模块（npu_peermem.ko）
 
 ### 1. 编译
 
@@ -108,7 +108,7 @@ ip link set <网卡2> up
 
 ---
 
-## 五、 安装验证
+## 五、安装验证
 
 ### 1. 网卡与 RDMA 状态确认
 
@@ -142,7 +142,7 @@ ib_write_bw -d <RDMA设备名> -p 20000 -s 8388608 --tx-depth 1024 localhost
 
 ---
 
-## 六、 安装流程一览
+## 六、安装流程一览
 
 1. 安装 OFED 驱动（`mlnxofedinstall`）
    - 验证：`ofed_info -s` → 例如 24.10-5.1.6.1
@@ -156,14 +156,14 @@ ib_write_bw -d <RDMA设备名> -p 20000 -s 8388608 --tx-depth 1024 localhost
    - 验证：`lsmod | grep peermem` → `npu_peermem` 已加载
 
 3. 配置网卡 IP
-   - 为两张 RDMA 网卡分别配置同网段 IP，参见「四、 网卡 IP 配置」
+   - 为两张 RDMA 网卡分别配置同网段 IP，参见[四、网卡IP配置](#四-网卡-ip-配置)
 
 4. 导出编译/运行时环境变量
    - `CPATH`、`LD_LIBRARY_PATH`
 
 ---
 
-## 七、 常见问题排查
+## 七、常见问题排查
 
 | 问题 | 现象 | 解决方法 |
 |------|------|----------|

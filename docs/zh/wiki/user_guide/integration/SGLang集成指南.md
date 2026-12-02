@@ -1,4 +1,4 @@
-# SGLang 集成指南
+# SGLang集成指南
 
 ## 概述
 
@@ -6,16 +6,16 @@
 
 SGLang 的 PD 分离架构中：
 
-- **Prefill 节点**：处理大量 Prefill 计算，将 KV Cache 传输给 Decode 节点
-- **Decode 节点**：接收 KV Cache，执行自回归解码产出 Token
+- **Prefill 节点**：处理大量 Prefill 计算，将 KV Cache 传输给 Decode 节点。
+- **Decode 节点**：接收 KV Cache，执行自回归解码产出 Token。
 
-MemFabric 提供 sdma, rdma 等多种传输协议，能够高效支撑上述数据传输。
+MemFabric 提供 sdma、rdma 等多种传输协议，能够高效支撑上述数据传输。
 
-## 核心机制一句话
+**核心机制一句话**
 
 MemFabric 通过 Config Store（ASCEND_MF_STORE_URL）做 Prefill/Decode 的相互发现，每个 TransferEngine 实例用 ip:port 作为 session_id 唯一标识——多实例共存的全部麻烦，本质上都源于三件事：端口唯一、协议一致、设备隔离。
 
-部署前必查的 5 项
+**部署前必查的5项：**
 
 | 检查项 | 关键点 | 踩坑后果 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ MemFabric 通过 Config Store（ASCEND_MF_STORE_URL）做 Prefill/Decode 的相�
 | session_id 端口 | 每个实例唯一；不指定或传 0 时从 MF_CONFIG_STORE_PORT_START~END 自动分配 | 第二个实例初始化失败，返回非 0 |
 | 传输协议 | 同一集群内所有实例必须一致（A2 推荐 device_rdma，A3 推荐 sdma/host_rdma） | 内存注册分布不匹配，传输失败 |
 | NPU 隔离 | ASCEND_RT_VISIBLE_DEVICES + --base-gpu-id 不能重叠；容器里另加 ASCEND_NPU_PHY_ID | 多实例抢占同一设备 |
-| RDMA swap 空间 | MF_HYBM_RDMA_SWAP_SPACE_SIZE × 实例数 总量 ≤ 可用 DRAM | 内存不足，传输性能下降或 OOM |
+| RDMA swap 空间 | MF_HYBM_RDMA_SWAP_SPACE_SIZE × 实例数总量 ≤ 可用 DRAM | 内存不足，传输性能下降或 OOM |
 
 ## 环境要求
 
@@ -284,7 +284,8 @@ python -m sglang.launch_server ... --disaggregation-mode prefill ...
 python -m sglang.launch_server ... --disaggregation-mode decode ...
 ```
 
-> **注意**：当前 SGLang 集成中每个 sglang 进程内只有一个 `AscendTransferEngine` 实例。
+> [!NOTE] **注意**
+> 当前 SGLang 集成中每个 sglang 进程内只有一个 `AscendTransferEngine` 实例。
 
 ### HCOMM vs Native RDMA
 
@@ -301,7 +302,7 @@ python -m sglang.launch_server ... --disaggregation-mode decode ...
 
 ## NPU 设备管理与隔离
 
-### `ASCEND_RT_VISIBLE_DEVICES`
+### ASCEND_RT_VISIBLE_DEVICES
 
 控制每个进程可见的 NPU 设备列表。多实例必须正确设置以确保不同实例绑定到不同 NPU：
 
@@ -313,7 +314,7 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
 export ASCEND_RT_VISIBLE_DEVICES=4,5,6,7
 ```
 
-### `ASCEND_NPU_PHY_ID`
+### ASCEND_NPU_PHY_ID
 
 容器环境中，SGLang 需要通过 `ASCEND_NPU_PHY_ID` 映射物理 NPU ID。多容器多实例时：
 
@@ -327,7 +328,7 @@ export ASCEND_NPU_PHY_ID=1
 export ASCEND_RT_VISIBLE_DEVICES=1
 ```
 
-### SGLang `--base-gpu-id`
+### SGLang --base-gpu-id
 
 SGLang 的 `--base-gpu-id` 参数指定当前进程的起始 GPU ID。在单机多实例场景中用于分配不同的 TP 组：
 
@@ -367,14 +368,14 @@ MemFabric 注册内存对齐到 2 MiB 边界。SGLang 在 `AscendKVManager.regis
 
 ### 多实例注意事项
 
-1. **内存区域隔离**：不同进程的 KV Cache 位于不同 NPU 的 HBM 上，天然隔离，无冲突风险
+1. **内存区域隔离**：不同进程的 KV Cache 位于不同 NPU 的 HBM 上，天然隔离，无冲突风险。
 2. **注册失败诊断**：当前 SGLang 对注册失败仅打 debug 日志。如需排查，设置日志级别：
 
-   ```bash
-   export MF_LOG_LEVEL=0  # DEBUG 级别
-   ```
+    ```bash
+    export MF_LOG_LEVEL=0  # DEBUG 级别
+    ```
 
-3. **内存容量**：多实例共享同一物理机的 DRAM/HBM 时，确保 `--mem-fraction-static` 参数总和不超过 1.0
+3. **内存容量**：多实例共享同一物理机的 DRAM/HBM 时，确保 `--mem-fraction-static` 参数总和不超过 1.0。
 
 ---
 
@@ -544,7 +545,7 @@ Mooncake 模式下 `ASCEND_MF_STORE_URL` 仍然需要设置，但主要用于 SG
 |---------|---------|
 | `TransferEngine initialize failed` | 1. 检查 `ASCEND_MF_STORE_URL` 是否正确且可路由<br>2. 确认端口未被占用（使用 `netstat -tlnp \| grep PORT`）<br>3. 验证 `session_id` 是否唯一（所有实例端口不冲突） |
 | `initialize` 返回非 0 | 1. 设置 `MF_LOG_LEVEL=0` 查看 MemFabric debug 日志<br>2. 检查 CANN 环境和 NPU 驱动是否正确加载 |
-| Config Store 连接超时 | 1. 使用 `telnet <ip> <port>` 验证连通性<br>2. 防火墙是否拦截了 Config Store 端口 |
+| Config Store 连接超时 | 1. 使用 `telnet <ip> <port>` 验证连通性<br>2. 检查防火墙是否拦截了 Config Store 端口 |
 
 ### 数据传输失败
 

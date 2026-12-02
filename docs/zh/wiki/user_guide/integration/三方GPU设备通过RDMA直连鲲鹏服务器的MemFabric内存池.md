@@ -1,4 +1,4 @@
-# 三方 GPU 设备通过 RDMA 直连鲲鹏服务器的 MemFabric 内存池
+# 三方GPU设备通过RDMA直连鲲鹏服务器的MemFabric内存池
 
 **作者 (Authors):** @hhy<br>
 **创建日期 (Created):** 2026-07-29<br>
@@ -6,43 +6,43 @@
 
 ---
 
-# 1. 概述
+## 1. 概述
 
-## 1.1 简介
+### 1.1 简介
 
 本方案实现**三方 GPU/NPU 设备通过 RDMA 直连鲲鹏服务器的 MemFabric 内存池**，达到数据零拷贝、跨机直接访问的目标。
 
 鲲鹏服务器（2P 架构）提供 2 个 NUMA 内存池实例，外部 GPU/NPU 节点通过标准 verbs RDMA 直连读写池内存。NPU 节点侧采用 **CPU 控制面 + GPU 数据面** 分离架构：CPU 侧处理集群控制面（TCP），GPU 侧走 RDMA 数据面（标准 verbs），实现控制通路与数据通路解耦。
 
-## 1.2 动机
+### 1.2 动机
 
 在 LLM 推理和 GR 推理场景中，KVCache 需要跨机共享。当前问题：
 
-- **跨机数据搬运延迟高**：传统 TCP 拷贝路径经过 CPU，延迟大、带宽低
-- **多 client 难以共享同一份数据**：每个 client 只能看到自己注册的 MR 地址，无法直接定位其他节点写入的数据
-- **NUMA 非亲和访问损失性能**：RDMA 网卡跨 socket 访问内存导致额外延迟
+- **跨机数据搬运延迟高**：传统 TCP 拷贝路径经过 CPU，延迟大、带宽低。
+- **多 client 难以共享同一份数据**：每个 client 只能看到自己注册的 MR 地址，无法直接定位其他节点写入的数据。
+- **NUMA 非亲和访问损失性能**：RDMA 网卡跨 socket 访问内存导致额外延迟。
 
 本方案通过 RDMA 直连 + MF GVA 管理 + GPU/CPU 分离架构解决上述问题。
 
-## 1.3 目标
+### 1.3 目标
 
 **目标：**
 
-- 鲲鹏 2P 服务器提供 2 个 NUMA 内存池实例，每实例绑 2 张 RDMA 网卡
-- NPU 节点通过 RDMA verbs 直连池内存，零拷贝
-- CPU 控制面不参与数据路径，只做 join / GVA 查询
-- 多 client 多 server 共享统一 GVA 地址空间
-- **全程不调数据拷贝接口**，只调控制面接口
+- 鲲鹏 2P 服务器提供 2 个 NUMA 内存池实例，每实例绑 2 张 RDMA 网卡。
+- NPU 节点通过 RDMA verbs 直连池内存，零拷贝。
+- CPU 控制面不参与数据路径，只做 join / GVA 查询。
+- 多 client 多 server 共享统一 GVA 地址空间。
+- **全程不调数据拷贝接口**，只调控制面接口。
 
 **非目标：**
 
-- 不实现 MemCache / MF 内部协议改造（复用现有）
-- 不实现 NPU 驱动层适配（使用标准 verbs）
-- 不作为通用 RDMA 存储方案（仅 KVCache 场景）
+- 不实现 MemCache / MF 内部协议改造（复用现有）。
+- 不实现 NPU 驱动层适配（使用标准 verbs）。
+- 不作为通用 RDMA 存储方案（仅 KVCache 场景）。
 
-# 2. 用例分析（需求分析）
+## 2. 用例分析（需求分析）
 
-## 2.1 功能需求
+### 2.1 功能需求
 
 | #   | 功能  | 说明  |
 | --- | --- | --- |
@@ -53,7 +53,7 @@
 | F5  | GPU 数据面 | NPU 侧 GPU 进程：标准 verbs OOB 建链 + RDMA read/write |
 | F6  | 零拷贝 | 数据从 GPU 直接写入 Server 池内存，不经过 CPU memcpy |
 
-## 2.2 关键性能指标
+### 2.2 关键性能指标
 
 | 指标  | 目标  |
 | --- | --- |
@@ -61,17 +61,17 @@
 | OOB 建链时间 | TBD |
 | 控制面延迟 | TBD |
 
-## 2.3 约束
+### 2.3 约束
 
-- NPU 节点必须支持标准 libibverbs（`ibv_post_read/write`）
-- Server 端无 NPU，纯 CPU 节点
-- 跨 socket 不访问（NUMA 隔离）
+- NPU 节点必须支持标准 libibverbs（`ibv_post_read/write`）。
+- Server 端无 NPU，纯 CPU 节点。
+- 跨 socket 不访问（NUMA 隔离）。
 
-# 3. 方案设计
+## 3. 方案设计
 
-## 3.1 总体方案
+### 3.1 总体方案
 
-### 3.1.1 系统拓扑
+#### 3.1.1 系统拓扑
 
 ```mermaid
 graph TB
@@ -105,7 +105,7 @@ graph TB
     GPU_P -- "RDMA OOB + 读写" --> SVR1
 ```
 
-### 3.1.2 核心架构原则
+#### 3.1.2 核心架构原则
 
 ```mermaid
 graph LR
@@ -139,7 +139,7 @@ GPU 数据面做的事：
 2. `ibv_post_write(gva, rkey, data)` 写数据
 3. `ibv_post_read(gva, rkey, buf, len)` 读数据
 
-### 3.1.3 数据流
+#### 3.1.3 数据流
 
 ```mermaid
 flowchart TB
@@ -165,7 +165,7 @@ flowchart TB
     style Phase3 fill:#e8f5e9,stroke:#2e7d32
 ```
 
-## 3.2 技术选型
+### 3.2 技术选型
 
 | 方案  | 优点  | 缺点  | 决策  |
 | --- | --- | --- | --- |
@@ -174,9 +174,9 @@ flowchart TB
 | 全走 TCP 数据面 | 无需 RDMA 硬件 | 性能差，CPU 参与数据拷贝 | ❌   |
 | GPU 也跑完整 MF | 统一技术栈 | GPU 侧 MF 依赖重，部署复杂 | ❌   |
 
-## 3.3 功能与性能设计
+### 3.3 功能与性能设计
 
-### 3.3.1 Server 端流程
+#### 3.3.1 Server端流程
 
 每 NUMA 实例运行一个 Server 进程：
 
@@ -212,7 +212,7 @@ int main(int argc, char *argv[]) {
 }
 ```
 
-### 3.3.2 NPU CPU 侧流程
+#### 3.3.2 NPU CPU侧流程
 
 ```cpp
 // npu_cpu.cpp — NPU 节点 CPU 侧
@@ -246,7 +246,7 @@ int main() {
 }
 ```
 
-### 3.3.3 GPU 侧流程
+#### 3.3.3 GPU侧流程
 
 ```cpp
 // gpu_data.cpp — NPU 节点 GPU 侧（已有 device_rdma 代码）
@@ -265,7 +265,7 @@ ibv_post_write(gva, rkey, data_buf, len);   // 写数据到池
 ibv_post_read(gva, rkey, read_buf, len);     // 从池读数据
 ```
 
-### 3.3.4 建链协议
+#### 3.3.4 建链协议
 
 ```mermaid
 sequenceDiagram
@@ -295,21 +295,21 @@ sequenceDiagram
 | `QpExchangeInfo` | 60B | lid + qpn + gid + wr 配置 |
 | `DemoMrInfo` | 24B | addr(8B) + rkey(8B) + size(8B) |
 
-## 3.4 安全隐私与DFX设计
+### 3.4 安全隐私与DFX设计
 
-### 可测试性
+**可测试性**
 
-- **device_rdma 独立验证**：可在无 MF 的单机上用 SoftRoCE 测试 RDMA 建链和数据读写
-- **分阶段验证**：先验证 RDMA 通路，再验证 MF 池集成，再端到端
+- **device_rdma 独立验证**：可在无 MF 的单机上用 SoftRoCE 测试 RDMA 建链和数据读写。
+- **分阶段验证**：先验证 RDMA 通路，再验证 MF 池集成，再端到端。
 
-### 可靠性
+**可靠性**
 
-- MetaService 提供 HA 模式
-- MF 内置连接心跳和重连机制
+- MetaService 提供 HA 模式。
+- MF 内置连接心跳和重连机制。
 
-## 3.5 编程与调用设计
+### 3.5 编程与调用设计
 
-### 3.5.1 开发环境
+#### 3.5.1 开发环境
 
 | 组件  | 环境  |
 | --- | --- |
@@ -317,9 +317,9 @@ sequenceDiagram
 | GPU 编译 | NPU 侧, 需 libibverbs-dev + 对应 GPU SDK |
 | 依赖库 | libmf_smem.so, libmemcache_hybrid.so, libibverbs |
 
-### 3.5.2 接口定义
+#### 3.5.2 接口定义
 
-#### Server 启动接口
+**Server启动接口**
 
 ```bash
 ./server_process --device-id <0|1> \
@@ -329,7 +329,7 @@ sequenceDiagram
     --hcom-url <ip:port[,ip:port]>
 ```
 
-#### NPU CPU 控制面接口
+**NPU CPU控制面接口**
 
 ```cpp
 // MemCache ObjectStore API
@@ -339,7 +339,7 @@ store->BatchMalloc(keys, sizes, media); // 返回 GVA
 store->BatchGetKeyInfo(keys);           // 查询 GVA + loc
 ```
 
-#### GPU 数据面接口
+**GPU数据面接口**
 
 ```cpp
 // 标准 verbs，无 MF 依赖
@@ -349,7 +349,7 @@ ibv_post_send(qp, buf, len);            // SEND
 ibv_poll_cq(cq, 1, &wc);               // 轮询完成
 ```
 
-# 4. 缺点和风险
+## 4. 缺点和风险
 
 | 风险  | 影响  | 应对措施 |
 | --- | --- | --- |
@@ -357,8 +357,8 @@ ibv_poll_cq(cq, 1, &wc);               // 轮询完成
 | 多 client 并发时 Server 端 listener 瓶颈 | 建链超时 | 每 NIC 独立 listener 线程，或使用线程池 |
 | MF/MemCache 版本升级导致 API 不兼容 | 编译失败 | 锁定版本号，构建时验证 |
 
-# 5. 现有技术
+## 5. 现有技术
 
-- **MemFabric** (memfabric_hybrid)：提供 `libmf_smem.so`，实现 GVA 管理和 RDMA 传输
-- **MemCache** (memcache_hybrid)：提供 `ObjectStore` KV 接口，封装 MF
-- **SoftRoCE**：无 RDMA 硬件时可用软件模拟验证
+- **MemFabric** (memfabric_hybrid)：提供 `libmf_smem.so`，实现 GVA 管理和 RDMA 传输。
+- **MemCache** (memcache_hybrid)：提供 `ObjectStore` KV 接口，封装 MF。
+- **SoftRoCE**：无 RDMA 硬件时可用软件模拟验证。
