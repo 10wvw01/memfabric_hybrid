@@ -12,9 +12,9 @@ import time
 from transformers import AutoTokenizer
 
 if __package__:
-    from .vllm_integration_test import VLLMBenchmark
+    from .vllm_simple_test import VLLMBenchmark
 else:
-    from vllm_integration_test import VLLMBenchmark
+    from vllm_simple_test import VLLMBenchmark
 
 INPUT_TOKENS = 4096
 RATIOS = (0, 25, 50, 75, 100)
