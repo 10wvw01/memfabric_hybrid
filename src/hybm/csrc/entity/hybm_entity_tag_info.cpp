@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 
+#include "hybm_mem_segment.h"
+
 namespace ock {
 namespace mf {
 
@@ -46,6 +48,7 @@ static std::vector<std::string> SplitLayerProtocols(const std::string &protocol)
 
 Result HybmEntityTagInfo::TagInfoInit(const hybm_options &option)
 {
+    localRank_ = option.rankId;
     const std::string protocol = option.tagOpInfo;
     if (protocol.empty()) {
         legacyOpType_ = static_cast<uint32_t>(option.bmDataOpType);
@@ -235,17 +238,9 @@ void HybmEntityTagInfo::GetTopologyPair(uint32_t localRank, uint32_t remoteRank,
 
 std::vector<hybm_data_op_type> HybmEntityTagInfo::ResolvePeerProtocols(const PeerProtocolInfo &peerInfo) const
 {
-    static constexpr std::array<hybm_data_op_type, 2> kSameNodeProtocols = {
-        HYBM_DOP_TYPE_SDMA,
-        HYBM_DOP_TYPE_HOST_SHM,
-    };
     static constexpr std::array<hybm_data_op_type, 7> kFallbackProtocols = {
         HYBM_DOP_TYPE_SDMA,      HYBM_DOP_TYPE_DEVICE_RDMA, HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DOP_TYPE_HOST_RDMA,
         HYBM_DOP_TYPE_HOST_URMA, HYBM_DOP_TYPE_HOST_TCP,    HYBM_DOP_TYPE_HOST_SHM,
-    };
-    static constexpr std::array<hybm_data_op_type, 5> kRemoteNodeProtocols = {
-        HYBM_DOP_TYPE_DEVICE_RDMA, HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DOP_TYPE_HOST_RDMA,
-        HYBM_DOP_TYPE_HOST_URMA,   HYBM_DOP_TYPE_HOST_TCP,
     };
 
     const auto matched = GetRank2RankLayers(peerInfo.localRank, peerInfo.remoteRank);
@@ -260,33 +255,74 @@ std::vector<hybm_data_op_type> HybmEntityTagInfo::ResolvePeerProtocols(const Pee
         }
         return protocols;
     }
-
-    bool topologyKnown = false;
-    bool sameNode = false;
-    GetTopologyPair(peerInfo.localRank, peerInfo.remoteRank, topologyKnown, sameNode);
-    const bool sameSuperPod = IsSameSuperPod(peerInfo.localRank, peerInfo.remoteRank);
-
     for (auto layer : matched) {
-        const bool inSameNodeProtocols = std::any_of(kSameNodeProtocols.begin(), kSameNodeProtocols.end(),
-                                                     [layer](auto protocol) { return protocol == layer; });
-        const bool inRemoteNodeProtocols = std::any_of(kRemoteNodeProtocols.begin(), kRemoteNodeProtocols.end(),
-                                                       [layer](auto protocol) { return protocol == layer; });
-        // SDMA/AIV_SDMA/MTE 走的是 SDMA 引擎，可达域由 MemSegment::CanSdmaReaches 决定：同 server 或同
-        // superPod。跨 server 但同 superPod 时不能按“同机层”提前滤掉，否则超节点内跨机 SDMA 会退化成
-        // 无算子可用；跨 superPod 时仍按不可达处理。
-        const bool sdmaEngineLayer =
-            layer == HYBM_DOP_TYPE_SDMA || layer == HYBM_DOP_TYPE_AIV_SDMA || layer == HYBM_DOP_TYPE_MTE;
-        if (topologyKnown && sameNode && !inSameNodeProtocols && !sdmaEngineLayer) {
-            continue;
-        }
-        if (topologyKnown && !sameNode && !inRemoteNodeProtocols && !(sdmaEngineLayer && sameSuperPod)) {
-            continue;
-        }
-        if (std::find(protocols.begin(), protocols.end(), layer) == protocols.end()) {
+        if (PeerRankProtocolIsOK(peerInfo.localRank, peerInfo.remoteRank, layer)) {
             protocols.emplace_back(layer);
         }
     }
     return protocols;
+}
+
+bool HybmEntityTagInfo::PeerRankProtocolIsOK(uint32_t localRank, uint32_t remoteRank, hybm_data_op_type op) const
+{
+    switch (op) {
+        case HYBM_DOP_TYPE_DEVICE_RDMA:
+        case HYBM_DOP_TYPE_DEVICE_URMA:
+        case HYBM_DOP_TYPE_HOST_RDMA:
+        case HYBM_DOP_TYPE_HOST_URMA:
+        case HYBM_DOP_TYPE_HOST_TCP:
+            return true;
+        case HYBM_DOP_TYPE_SDMA:
+        case HYBM_DOP_TYPE_MTE:
+        case HYBM_DOP_TYPE_AIV_SDMA:
+        case HYBM_DOP_TYPE_HOST_SHM:
+            break;
+        default:
+            return false;
+    }
+
+    if (localRank == remoteRank) {
+        // 自拷贝不经网络；本机 topology 在 InitTagManager 阶段可能尚未填充，不能据此裁剪声明层。
+        return true;
+    }
+
+    uint32_t localSuperPodId = 0;
+    uint32_t localServerId = 0;
+    int32_t localDevicePhyId = -1;
+    MemSegment::GetLocalPhysicalInfo(localSuperPodId, localServerId, localDevicePhyId);
+    if (localDevicePhyId < 0 || (localSuperPodId == 0U && localServerId == 0U)) {
+        // 本机物理信息尚未初始化（UT / 非 NPU 构建）：退回按声明层的拓扑关系裁剪，避免裁掉全部可达层。
+        bool topologyKnown = false;
+        bool sameNode = false;
+        GetTopologyPair(localRank, remoteRank, topologyKnown, sameNode);
+        if (!topologyKnown) {
+            return true;
+        }
+        return op == HYBM_DOP_TYPE_HOST_SHM ? sameNode : (sameNode || IsSameSuperPod(localRank, remoteRank));
+    }
+
+    const auto rankReachable = [this, op](uint32_t rank) {
+        RankTopology peer{};
+        // 对端 topology 尚未填充/导出时按“未知”处理：不裁剪声明层，与 ComposeTransportManager 保持一致。
+        if (!GetRankTopology(rank, peer) || peer.devicePhyId < 0) {
+            return true;
+        }
+        const auto peerDevId = static_cast<uint32_t>(peer.devicePhyId);
+        if (op == HYBM_DOP_TYPE_HOST_SHM) {
+            return MemSegment::CanLocalHostReaches(peer.superPodId, peer.serverId, peerDevId);
+        }
+        return MemSegment::CanSdmaReaches(peer.superPodId, peer.serverId, peerDevId);
+    };
+
+    // 调用方可能传 (self, peer)、(peer, self) 或 (src, dest)，统一按本进程视角解析对端。
+    if (localRank == localRank_) {
+        return rankReachable(remoteRank);
+    }
+    if (remoteRank == localRank_) {
+        return rankReachable(localRank);
+    }
+    // 两端都不是本进程（proxy pair）：SDMA/HOST_SHM 需要两个端点都能本地映射。
+    return rankReachable(localRank) && rankReachable(remoteRank);
 }
 
 bool HybmEntityTagInfo::IsLayerLayoutCompatible(const std::vector<hybm_data_op_type> &left,

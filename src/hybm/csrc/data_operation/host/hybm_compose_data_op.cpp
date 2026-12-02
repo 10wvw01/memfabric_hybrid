@@ -358,8 +358,11 @@ bool HostComposeDataOp::AllSupportSdma(const ExtOptions &options) noexcept
     }
 
     for (auto &[p2pInfo, indices] : options.groupMap) {
-        auto opTypes = entityTagInfo_->GetRank2RankOpType(p2pInfo.first, p2pInfo.second);
-        if (!(opTypes & static_cast<uint32_t>(HYBM_DOP_TYPE_SDMA))) {
+        (void)indices;
+        ExtOptions copyOptions{p2pInfo.first, p2pInfo.second, options.stream, options.flags, {}};
+        copyOptions.hostShmPolicy = options.hostShmPolicy;
+        auto availableOps = GetPrioritedDataOperators(copyOptions);
+        if (availableOps.empty() || availableOps.front().second != sdmaDataOperator_) {
             return false;
         }
     }
