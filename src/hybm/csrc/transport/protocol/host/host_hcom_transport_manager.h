@@ -248,6 +248,7 @@ private:
     size_t slot_{INVALID_SLOT};
     std::string serviceName_{};
     std::string nicProtocol_{};
+    Service_Type enumProtocolType_{};
     uint32_t hcomAutoPort_{0};
     static hybm_tls_config tlsConfig_;
     static char keyPass_[KEYPASS_MAX_LEN];

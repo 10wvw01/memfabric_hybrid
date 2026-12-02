@@ -158,15 +158,15 @@ Result HcomTransportManager::OpenDevice(const TransportOptions &options)
     opt.workerGroupMode = C_SERVICE_BUSY_POLLING;
     opt.maxSendRecvDataSize = runtimeConfig_.recvDataSize;
     opt.workerThreadPriority = HCOM_THREAD_PRIORITY;
-    Service_Type enumProtocolType = HostHcomHelper::HybmDopTransHcomProtocol(options.protocol, options.nic);
-    ret = DlHcomApi::ServiceCreate(enumProtocolType, serviceName_.c_str(), opt, &rpcService_);
+    enumProtocolType_ = HostHcomHelper::HybmDopTransHcomProtocol(options.protocol, options.nic);
+    ret = DlHcomApi::ServiceCreate(enumProtocolType_, serviceName_.c_str(), opt, &rpcService_);
     if (ret != 0) {
-        BM_LOG_ERROR("Failed to create hcom service, nic: " << options.nic << " type: " << enumProtocolType
+        BM_LOG_ERROR("Failed to create hcom service, nic: " << options.nic << " type: " << enumProtocolType_
                                                             << " ret: " << ret);
         ReleaseSlot();
         return BM_DL_FUNCTION_FAILED;
     }
-    BM_LOG_TRACE("Create hcom service successful, nic: " << options.nic << " type: " << enumProtocolType
+    BM_LOG_TRACE("Create hcom service successful, nic: " << options.nic << " type: " << enumProtocolType_
                                                          << " name: " << serviceName_);
     DlHcomApi::ServiceSetHeartBeatOptions(rpcService_, 10, 3, 5); /* idle 10s, probe 3*5s, total ~25s */
     tlsConfig_ = options.tlsOption;
@@ -179,7 +179,7 @@ Result HcomTransportManager::OpenDevice(const TransportOptions &options)
     DlHcomApi::ServiceRegisterHandler(rpcService_, C_SERVICE_REQUEST_POSTED, TransportRpcHcomRequestPosted, slot_);
     DlHcomApi::ServiceRegisterHandler(rpcService_, C_SERVICE_READWRITE_DONE, TransportRpcHcomOneSideDone, slot_);
 
-    if (enumProtocolType != Service_Type::C_SERVICE_UBC) {
+    if (enumProtocolType_ != Service_Type::C_SERVICE_UBC) {
         std::string ipMask = localIp_ + "/32";
         DlHcomApi::ServiceSetDeviceIpMask(rpcService_, ipMask.c_str());
     }
@@ -204,7 +204,7 @@ Result HcomTransportManager::OpenDevice(const TransportOptions &options)
     }
     ret = DlHcomApi::ServiceStart(rpcService_);
     if (ret != 0) {
-        BM_LOG_ERROR("Failed to start hcom service, nic: " << localNic_ << " type: " << enumProtocolType
+        BM_LOG_ERROR("Failed to start hcom service, nic: " << localNic_ << " type: " << enumProtocolType_
                                                            << " ret: " << ret);
         DlHcomApi::ServiceDestroy(rpcService_, serviceName_.c_str());
         reconnect_.Stop();
@@ -306,6 +306,9 @@ Result HcomTransportManager::RegisterMemoryRegion(const TransportMemoryRegion &m
     BM_ASSERT_LOG_AND_RETURN(mr.addr != 0 && mr.size != 0, "mr.addr = " << mr.addr << ", " << "mr.size = " << mr.size,
                              BM_INVALID_PARAM);
     const bool isHbm = (mr.flags & transport::REG_MR_FLAG_HBM) != 0;
+    if (enumProtocolType_ == C_SERVICE_TCP && isHbm) {
+        return BM_OK;
+    }
     if ((mr.flags & (transport::REG_MR_FLAG_DRAM | transport::REG_MR_FLAG_HBM)) == 0) {
         BM_LOG_WARN("Only support register dram/hbm memory, skip flag:" << mr.flags);
         return BM_OK;
