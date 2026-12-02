@@ -40,7 +40,7 @@ int32_t AccOffloadEntryManager::Initialize(const offload_config_t &config)
         return OFFLOAD_OK;
     }
 
-    auto ret = CreateEntry(config.scene, config.executor);
+    auto ret = entry_ == nullptr ? CreateEntry(config.scene, config.executor) : OFFLOAD_OK;
     if (ret != OFFLOAD_OK) {
         return ret;
     }
@@ -66,6 +66,40 @@ int32_t AccOffloadEntryManager::Initialize(const offload_config_t &config)
                      << ", allocSize: " << config.allocSize << ", worldSize: " << config.worldSize
                      << ", rankId: " << config.rankId << ", entityId: " << entityId_);
     return OFFLOAD_OK;
+}
+
+int32_t AccOffloadEntryManager::JoinGroup(const offload_config_t &config, bool contribute, const std::string &identity,
+                                          uint32_t timeoutSeconds, uint32_t &rank, std::vector<uint32_t> &owners)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entry_ != nullptr || config.scene != OFFLOAD_SCENE_SHARED) {
+        OFFLOAD_LOG_ERROR("join requires an uninitialized SHARED pool, scene: " << config.scene);
+        return OFFLOAD_ERROR;
+    }
+    auto ret = CreateEntry(config.scene, config.executor);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    scene_ = config.scene;
+    executor_ = config.executor;
+    deviceId_ = config.deviceId;
+    ret = static_cast<AccOffloadSharedDramEntry *>(entry_.get())
+              ->JoinGroup(config, contribute, identity, timeoutSeconds, rank, owners);
+    if (ret != OFFLOAD_OK) {
+        entry_->UnInitialize();
+        entry_.reset();
+    }
+    return ret;
+}
+
+int32_t AccOffloadEntryManager::Synchronize(const std::string &tag, const std::string &error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entry_ == nullptr || scene_ != OFFLOAD_SCENE_SHARED) {
+        OFFLOAD_LOG_ERROR("synchronize requires a joined SHARED pool, tag: " << tag);
+        return OFFLOAD_ERROR;
+    }
+    return static_cast<AccOffloadSharedDramEntry *>(entry_.get())->Synchronize(tag, error);
 }
 
 int32_t AccOffloadEntryManager::AllocateEntityId(uint16_t &entityId)
@@ -100,13 +134,10 @@ int32_t AccOffloadEntryManager::CreateEntry(offload_scene_t scene, offload_execu
 void AccOffloadEntryManager::UnInitialize()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!inited_) {
+    if (entry_ == nullptr) {
         return;
     }
-
-    if (entry_ != nullptr) {
-        entry_->UnInitialize();
-    }
+    entry_->UnInitialize();
     entry_.reset();
     inited_ = false;
     OFFLOAD_LOG_INFO("entry manager uninitialized, scene: " << static_cast<uint32_t>(scene_)

@@ -147,23 +147,11 @@ int32_t SmemBmEntryManager::RacingForStoreServer()
 
 int32_t SmemBmEntryManager::AutoRanking()
 {
-    std::vector<uint8_t> rankIdData;
-    auto ret = confStore_->GetCoreStore()->Get(AutoRankingStr, rankIdData, SMEM_DEFAUT_WAIT_TIME * SECOND_TO_MILLSEC);
-    if (ret == SM_OK && rankIdData.size() == sizeof(uint32_t)) {
-        union Transfer {
-            uint32_t rankId;
-            uint8_t data[4];
-        } trans{};
-        std::copy_n(rankIdData.begin(), sizeof(trans.data), trans.data);
-        config_.rankId = trans.rankId;
-        auto tcpConfigStore = Convert<ConfigStore, ConfigStoreManager>(confStore_);
-        tcpConfigStore->SetRankId(config_.rankId);
-        SM_LOG_INFO("Success to auto ranking rankId: " << trans.rankId << " deviceId: " << deviceId_);
-        return SM_OK;
+    auto ret = StoreFactory::AssignRank(confStore_, config_.rankId, SMEM_DEFAUT_WAIT_TIME * SECOND_TO_MILLSEC);
+    if (ret == SM_OK) {
+        SM_LOG_INFO("Success to auto ranking rankId: " << config_.rankId << " deviceId: " << deviceId_);
     }
-    SM_LOG_ERROR("AutoRanking failed, deviceId: " << deviceId_ << ", ret: " << ret
-                                                  << ", dataSize: " << rankIdData.size());
-    return SM_ERROR;
+    return ret;
 }
 
 Result SmemBmEntryManager::CreateEntryById(uint32_t id, SmemBmEntryPtr &entry /* out */)

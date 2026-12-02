@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
+#include <fstream>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -25,13 +26,11 @@
 
 namespace ock::offload {
 
-int32_t AccOffloadSharedDramAicpuEntry::ValidateBackendConfig(const offload_config_t &config) const
+int32_t AccOffloadSharedDramAicpuEntry::ValidateBackendConfig(const offload_config_t &) const
 {
     const auto soc = mf::VendorApi::Api()->GetSocName();
-    const auto localWorld = NormalizeLocalWorldSize(config.worldSize, config.localWorldSize);
-    if (soc != mf::ASCEND_910B || localWorld < 2U) {
-        OFFLOAD_LOG_ERROR("shared AICPU requires Ascend910B and at least two local NPUs, soc="
-                          << static_cast<uint32_t>(soc) << " localWorldSize=" << localWorld);
+    if (soc != mf::ASCEND_910B) {
+        OFFLOAD_LOG_ERROR("shared AICPU requires Ascend910B, soc=" << static_cast<uint32_t>(soc));
         return OFFLOAD_ERROR;
     }
     return OFFLOAD_OK;
@@ -64,7 +63,6 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePool(const offload_config_t &c
     options_.scene = HYBM_SCENE_OFFLOAD; // offload 独立 VA 区段(常规 GVM 区最前2T)，与 BM 物理隔离
     options_.flags = HYBM_FLAG_DRAM_MAP_HOST_VA;
     options_.dramShmFd = -1;
-    localWorldSize_ = NormalizeLocalWorldSize(config.worldSize, config.localWorldSize);
     if (options_.hostVASpace != 0) {
         const auto enable4K = mf::MfEnvUtil::GetOptionalUintOrDefault(mf::env::MF_HYBM_ENABLE_4K_PAGE, 0U) != 0U;
         backingFd_ = memfd_create("mf-offload", MFD_CLOEXEC | (enable4K ? 0U : MFD_HUGETLB));
@@ -132,36 +130,96 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePool(const offload_config_t &c
     return PrepareSharedCopy();
 }
 
-int32_t AccOffloadSharedDramAicpuEntry::RegisterPeerPool()
+int32_t AccOffloadSharedDramAicpuEntry::GetPoolBacking(PoolBacking &backing) const
 {
-    struct PoolBacking {
-        uint64_t size;
-        uint64_t device;
-        uint64_t inode;
-        int32_t pid;
-        int32_t fd;
-    };
+    std::ifstream bootIdFile("/proc/sys/kernel/random/boot_id");
+    std::string bootId;
+    bootIdFile >> bootId;
     struct stat status {};
+    if (bootId.size() != backing.bootId.size() || stat("/proc/self/ns/pid", &status) != 0) {
+        OFFLOAD_LOG_ERROR("read local host identity failed, rank=" << options_.rankId << " errno=" << errno);
+        return OFFLOAD_ERROR;
+    }
+    std::copy(bootId.begin(), bootId.end(), backing.bootId.begin());
+    backing.pidNamespace = status.st_ino;
+    auto ret = mf::VendorApi::Api()->GetPhyDevIdByLogicDevId(options_.devId, &backing.physicalDevice);
+    if (ret != OFFLOAD_OK || backing.physicalDevice < 0) {
+        OFFLOAD_LOG_ERROR("query physical device failed, rank=" << options_.rankId << " device=" << options_.devId
+                                                                << " ret=" << ret);
+        return OFFLOAD_ERROR;
+    }
+    status = {};
     if (options_.dramShmFd >= 0 && fstat(options_.dramShmFd, &status) != 0) {
         OFFLOAD_LOG_ERROR("stat shared DRAM failed, rank=" << options_.rankId << " errno=" << errno);
         return OFFLOAD_ERROR;
     }
-    PoolBacking self{options_.hostVASpace, status.st_dev, status.st_ino, getpid(), options_.dramShmFd};
+    backing.size = options_.hostVASpace;
+    backing.device = status.st_dev;
+    backing.inode = status.st_ino;
+    backing.pid = getpid();
+    backing.fd = options_.dramShmFd;
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramAicpuEntry::SelectLocalPeers(const std::vector<PoolBacking> &pools)
+{
+    const auto &self = pools[options_.rankId];
+    std::vector<uint32_t> localRanks;
+    for (uint32_t rank = 0; rank < pools.size(); ++rank) {
+        if (pools[rank].bootId == self.bootId && pools[rank].pidNamespace == self.pidNamespace) {
+            localRanks.push_back(rank);
+        }
+    }
+    if (localRanks.size() < 2U) {
+        OFFLOAD_LOG_ERROR("shared AICPU requires two local NPUs in the same PID namespace, rank="
+                          << options_.rankId << " localRanks=" << localRanks.size());
+        return OFFLOAD_ERROR;
+    }
+    std::sort(localRanks.begin(), localRanks.end(), [&pools](uint32_t left, uint32_t right) {
+        return pools[left].physicalDevice < pools[right].physicalDevice;
+    });
+    for (size_t i = 1; i < localRanks.size(); ++i) {
+        if (pools[localRanks[i - 1]].physicalDevice == pools[localRanks[i]].physicalDevice) {
+            OFFLOAD_LOG_ERROR("shared AICPU ranks use the same physical NPU, ranks="
+                              << localRanks[i - 1] << "," << localRanks[i]
+                              << " device=" << pools[localRanks[i]].physicalDevice);
+            return OFFLOAD_ERROR;
+        }
+    }
+    const auto index = std::find(localRanks.begin(), localRanks.end(), options_.rankId) - localRanks.begin();
+    previousPeerRank_ = localRanks[(index + localRanks.size() - 1) % localRanks.size()];
+    nextPeerRank_ = localRanks[(index + 1) % localRanks.size()];
+    OFFLOAD_LOG_INFO("shared AICPU local peers, rank=" << options_.rankId << " previous=" << previousPeerRank_
+                                                       << " next=" << nextPeerRank_);
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramAicpuEntry::RegisterPeerPool()
+{
+    PoolBacking self{};
+    auto ret = GetPoolBacking(self);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
     std::vector<PoolBacking> pools(options_.rankCount);
-    auto ret = group_->GroupAllGather(reinterpret_cast<const char *>(&self), sizeof(self),
-                                      reinterpret_cast<char *>(pools.data()), pools.size() * sizeof(self));
+    ret = group_->GroupAllGather(reinterpret_cast<const char *>(&self), sizeof(self),
+                                 reinterpret_cast<char *>(pools.data()), pools.size() * sizeof(self));
     if (ret != OFFLOAD_OK) {
         OFFLOAD_LOG_ERROR("shared DRAM backing exchange failed, rank=" << options_.rankId << " ret=" << ret);
         return ret;
     }
-    const auto rank =
-        options_.rankId / localWorldSize_ * localWorldSize_ + (options_.rankId + localWorldSize_ - 1) % localWorldSize_;
+    ret = SelectLocalPeers(pools);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    const auto rank = previousPeerRank_;
     const auto &peer = pools[rank];
     if (peer.size == 0) {
         return OFFLOAD_OK;
     }
     auto path = "/proc/" + std::to_string(peer.pid) + "/fd/" + std::to_string(peer.fd);
     auto fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    struct stat status {};
     if (fd < 0 || fstat(fd, &status) != 0 || status.st_dev != peer.device || status.st_ino != peer.inode ||
         peer.size > options_.maxDRAMSize || status.st_size < 0 || static_cast<uint64_t>(status.st_size) != peer.size) {
         OFFLOAD_LOG_ERROR("open local peer DRAM failed, rank=" << options_.rankId << " peer=" << rank << " path="
@@ -208,22 +266,19 @@ int32_t AccOffloadSharedDramAicpuEntry::MapPeerPool(int fd, uint32_t rank, uint6
 
 int32_t AccOffloadSharedDramAicpuEntry::PrepareSharedCopy()
 {
-    const auto first = options_.rankId / localWorldSize_ * localWorldSize_;
-    const auto next = first + (options_.rankId + 1) % localWorldSize_;
-    const auto previous = first + (options_.rankId + localWorldSize_ - 1) % localWorldSize_;
     auto ret = OFFLOAD_OK;
     if (size_ != 0) {
-        ret = hybm_prepare_device_copy(entity_, next, reinterpret_cast<uint64_t>(base_), size_);
+        ret = hybm_prepare_device_copy(entity_, nextPeerRank_, reinterpret_cast<uint64_t>(base_), size_);
         if (ret != OFFLOAD_OK) {
-            OFFLOAD_LOG_ERROR("prepare own shared pool failed, peer=" << next << " ret=" << ret);
+            OFFLOAD_LOG_ERROR("prepare own shared pool failed, peer=" << nextPeerRank_ << " ret=" << ret);
             return ret;
         }
     }
     if (peerPoolSize_ != 0) {
-        auto address = reinterpret_cast<uint64_t>(hostGva_) + options_.maxDRAMSize * previous;
-        ret = hybm_prepare_device_copy(entity_, previous, address, peerPoolSize_);
+        auto address = reinterpret_cast<uint64_t>(hostGva_) + options_.maxDRAMSize * previousPeerRank_;
+        ret = hybm_prepare_device_copy(entity_, previousPeerRank_, address, peerPoolSize_);
         if (ret != OFFLOAD_OK) {
-            OFFLOAD_LOG_ERROR("prepare mapped peer pool failed, peer=" << previous << " ret=" << ret);
+            OFFLOAD_LOG_ERROR("prepare mapped peer pool failed, peer=" << previousPeerRank_ << " ret=" << ret);
         }
     }
     return ret;
@@ -312,7 +367,8 @@ void AccOffloadSharedDramAicpuEntry::ReleaseBackendResources()
     }
     options_.dramShmFd = -1;
     peerPoolSize_ = 0;
-    localWorldSize_ = 0;
+    previousPeerRank_ = UINT32_MAX;
+    nextPeerRank_ = UINT32_MAX;
 }
 
 } // namespace ock::offload

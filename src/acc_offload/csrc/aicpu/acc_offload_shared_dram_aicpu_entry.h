@@ -12,6 +12,7 @@
 #ifndef MEMFABRIC_ACC_OFFLOAD_SHARED_DRAM_AICPU_ENTRY_H
 #define MEMFABRIC_ACC_OFFLOAD_SHARED_DRAM_AICPU_ENTRY_H
 
+#include <array>
 #include "acc_offload_shared_dram_entry.h"
 
 namespace ock::offload {
@@ -35,12 +36,26 @@ protected:
     void ReleaseBackendResources() override;
 
 private:
+    struct PoolBacking {
+        uint64_t size{0};
+        uint64_t device{0};
+        uint64_t inode{0};
+        uint64_t pidNamespace{0};
+        std::array<char, 36> bootId{};
+        int32_t physicalDevice{-1};
+        int32_t pid{0};
+        int32_t fd{-1};
+    };
+
     int32_t ValidateBackendConfig(const offload_config_t &config) const;
+    int32_t GetPoolBacking(PoolBacking &backing) const;
+    int32_t SelectLocalPeers(const std::vector<PoolBacking> &pools);
     int32_t PrepareSharedCopy();
     int32_t RegisterPeerPool();
     int32_t MapPeerPool(int fd, uint32_t rank, uint64_t size);
     int backingFd_{-1};
-    uint32_t localWorldSize_{0};
+    uint32_t previousPeerRank_{UINT32_MAX};
+    uint32_t nextPeerRank_{UINT32_MAX};
     uint64_t peerPoolSize_{0};
 };
 

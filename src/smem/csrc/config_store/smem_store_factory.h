@@ -86,6 +86,8 @@ public:
 
     static int GetFailedReason() noexcept;
 
+    static int AssignRank(const StorePtr &store, uint32_t &rankId, uint64_t timeoutMs);
+
     static void SetTlsInfo(const smem_tls_config &tlsOption) noexcept;
 
 private:

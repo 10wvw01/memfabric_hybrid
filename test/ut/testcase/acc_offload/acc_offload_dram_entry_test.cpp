@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
 #include "hybm_big_mem.h"
+#include "hybm_device_copy.h"
 #include "acc_offload_launch.h"
 #include "vendor/vendor_api.h"
 
@@ -298,6 +299,64 @@ protected:
     offload_config_t config_{};
 };
 
+TEST_F(AccOffloadDramEntryTest, SharedAutoRankReusesGroupAndReportsLoadFailure)
+{
+    AccOffloadSharedDramMteEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    config_.scene = OFFLOAD_SCENE_SHARED;
+    snprintf(config_.storeUrl, sizeof(config_.storeUrl), "%s", SHARED_STORE_URL);
+    MOCKER_CPP(&AscendApiImpl::GetPhyDevIdByLogicDevId, int32_t(*)(AscendApiImpl *, int32_t, int32_t *))
+        .stubs()
+        .will(returnValue(OFFLOAD_OK));
+    uint32_t rank = UINT32_MAX;
+    std::vector<uint32_t> owners;
+    ASSERT_EQ(entry.JoinGroup(config_, true, "checkpoint-a/layout", 5, rank, owners), OFFLOAD_OK);
+    EXPECT_EQ(rank, 0U);
+    EXPECT_EQ(owners, std::vector<uint32_t>({0}));
+    EXPECT_EQ(gInitCount, 0U);
+    auto group = entry.group_;
+    EXPECT_EQ(entry.Initialize(config_), OFFLOAD_OK);
+    EXPECT_EQ(entry.group_.Get(), group.Get());
+    EXPECT_NE(entry.Synchronize("table/0", "checkpoint read failed"), OFFLOAD_OK);
+    EXPECT_EQ(entry.Synchronize("table/0", ""), OFFLOAD_OK);
+    entry.UnInitialize();
+    EXPECT_FALSE(entry.joined_);
+    EXPECT_TRUE(entry.storeUrl_.empty());
+}
+
+TEST_F(AccOffloadDramEntryTest, SharedJoinWithoutContributorReleasesStore)
+{
+    AccOffloadSharedDramMteEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    config_.scene = OFFLOAD_SCENE_SHARED;
+    snprintf(config_.storeUrl, sizeof(config_.storeUrl), "%s", SHARED_STORE_URL);
+    MOCKER_CPP(&AscendApiImpl::GetPhyDevIdByLogicDevId, int32_t(*)(AscendApiImpl *, int32_t, int32_t *))
+        .stubs()
+        .will(returnValue(OFFLOAD_OK));
+    uint32_t rank = UINT32_MAX;
+    std::vector<uint32_t> owners;
+    EXPECT_NE(entry.JoinGroup(config_, false, "checkpoint-a/layout", 5, rank, owners), OFFLOAD_OK);
+    entry.UnInitialize();
+    EXPECT_EQ(gInitCount, 0U);
+    EXPECT_EQ(entry.JoinGroup(config_, true, "checkpoint-a/layout", 5, rank, owners), OFFLOAD_OK);
+    entry.UnInitialize();
+}
+
+TEST_F(AccOffloadDramEntryTest, SharedJoinedContributionCannotChangeAtAllocation)
+{
+    AccOffloadSharedDramMteEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    config_.scene = OFFLOAD_SCENE_SHARED;
+    snprintf(config_.storeUrl, sizeof(config_.storeUrl), "%s", SHARED_STORE_URL);
+    MOCKER_CPP(&AscendApiImpl::GetPhyDevIdByLogicDevId, int32_t(*)(AscendApiImpl *, int32_t, int32_t *))
+        .stubs()
+        .will(returnValue(OFFLOAD_OK));
+    uint32_t rank = UINT32_MAX;
+    std::vector<uint32_t> owners;
+    ASSERT_EQ(entry.JoinGroup(config_, true, "checkpoint-a/layout", 5, rank, owners), OFFLOAD_OK);
+    config_.allocSize = 0;
+    EXPECT_NE(entry.Initialize(config_), OFFLOAD_OK);
+    EXPECT_EQ(gInitCount, 0U);
+    entry.UnInitialize();
+}
+
 TEST_F(AccOffloadDramEntryTest, SharedAicpuInitFailureDoesNotBlockPoolInitialization)
 {
     AccOffloadSharedDramMteEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
@@ -352,6 +411,71 @@ TEST_F(AccOffloadDramEntryTest, SharedAicpuBackendRejectsA3WithoutMteWarmup)
     EXPECT_NE(entry.Initialize(config_), OFFLOAD_OK);
     EXPECT_EQ(gAicpuInitCount, 0U);
     EXPECT_TRUE(gCreatedIds.empty());
+}
+
+TEST_F(AccOffloadDramEntryTest, SharedAicpuPeersFollowHostAndDeviceInsteadOfRankBlocks)
+{
+    AccOffloadSharedDramAicpuEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    std::vector<AccOffloadSharedDramAicpuEntry::PoolBacking> pools(5);
+    const std::array<char, 5> hosts{'a', 'b', 'a', 'b', 'a'};
+    const std::array<int32_t, 5> devices{5, 1, 1, 5, 3};
+    const std::array<uint32_t, 5> previous{4, 3, 0, 1, 2};
+    const std::array<uint32_t, 5> next{2, 3, 4, 1, 0};
+    for (uint32_t rank = 0; rank < pools.size(); ++rank) {
+        pools[rank].bootId[0] = hosts[rank];
+        pools[rank].pidNamespace = 10;
+        pools[rank].physicalDevice = devices[rank];
+    }
+    for (uint32_t rank = 0; rank < pools.size(); ++rank) {
+        entry.options_.rankId = rank;
+        ASSERT_EQ(entry.SelectLocalPeers(pools), OFFLOAD_OK);
+        EXPECT_EQ(entry.previousPeerRank_, previous[rank]);
+        EXPECT_EQ(entry.nextPeerRank_, next[rank]);
+    }
+}
+
+TEST_F(AccOffloadDramEntryTest, SharedAicpuPeersExcludeOtherPidNamespacesAndDuplicateDevices)
+{
+    AccOffloadSharedDramAicpuEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    entry.options_.rankId = 0;
+    std::vector<AccOffloadSharedDramAicpuEntry::PoolBacking> pools(3);
+    for (uint32_t rank = 0; rank < pools.size(); ++rank) {
+        pools[rank].bootId[0] = 'a';
+        pools[rank].physicalDevice = rank;
+        pools[rank].pidNamespace = rank == 1 ? 20 : 10;
+    }
+    ASSERT_EQ(entry.SelectLocalPeers(pools), OFFLOAD_OK);
+    EXPECT_EQ(entry.previousPeerRank_, 2U);
+    EXPECT_EQ(entry.nextPeerRank_, 2U);
+    pools[2].physicalDevice = pools[0].physicalDevice;
+    EXPECT_NE(entry.SelectLocalPeers(pools), OFFLOAD_OK);
+    pools[2].pidNamespace = 20;
+    EXPECT_NE(entry.SelectLocalPeers(pools), OFFLOAD_OK);
+}
+
+TEST_F(AccOffloadDramEntryTest, SharedAicpuCopyUsesDiscoveredPeersAndSkipsEmptyPools)
+{
+    AccOffloadSharedDramAicpuEntry entry(HYBM_ENTITY_ID_OFFLOAD_BASE);
+    entry.options_.rankId = 0;
+    entry.options_.maxDRAMSize = POOL_SIZE;
+    entry.previousPeerRank_ = 4;
+    entry.nextPeerRank_ = 2;
+    entry.hostGva_ = reinterpret_cast<void *>(QUERY_VA);
+    entry.base_ = reinterpret_cast<void *>(QUERY_VA);
+    entry.size_ = POOL_SIZE;
+    entry.peerPoolSize_ = POOL_SIZE;
+    MOCKER(hybm_prepare_device_copy)
+        .expects(once())
+        .with(any(), eq(2U), eq(QUERY_VA), eq(POOL_SIZE))
+        .will(returnValue(OFFLOAD_OK));
+    MOCKER(hybm_prepare_device_copy)
+        .expects(once())
+        .with(any(), eq(4U), eq(QUERY_VA + 4 * POOL_SIZE), eq(POOL_SIZE))
+        .will(returnValue(OFFLOAD_OK));
+    EXPECT_EQ(entry.PrepareSharedCopy(), OFFLOAD_OK);
+    entry.size_ = 0;
+    entry.peerPoolSize_ = 0;
+    EXPECT_EQ(entry.PrepareSharedCopy(), OFFLOAD_OK);
 }
 
 TEST_F(AccOffloadDramEntryTest, ValidateRejectsBadSharedGeometry)
@@ -733,7 +857,7 @@ TEST_F(AccOffloadDramEntryTest, SharedStillRejectsStoreUrlAlreadyUsedByAnotherIn
     const std::string storeUrl = "tcp://127.0.0.1:19999";
     entry.storeUrl_ = storeUrl;
     ASSERT_TRUE(AccOffloadSharedDramMteEntry::gStores.insert(storeUrl).second);
-    EXPECT_EQ(entry.AcquireStore(config_), nullptr);
+    EXPECT_EQ(entry.AcquireStore(config_, 5), nullptr);
     EXPECT_TRUE(entry.storeUrl_.empty());
     EXPECT_EQ(AccOffloadSharedDramMteEntry::gStores.erase(storeUrl), 1U);
 }

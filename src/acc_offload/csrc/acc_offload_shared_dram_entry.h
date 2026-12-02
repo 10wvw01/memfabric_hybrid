@@ -50,6 +50,11 @@ public:
 
     int32_t RegisterEntryTable(uint32_t entryBytes, uint32_t rowsPerSlot) override;
 
+    int32_t JoinGroup(const offload_config_t &config, bool contribute, const std::string &identity,
+                      uint32_t timeoutSeconds, uint32_t &rank, std::vector<uint32_t> &owners);
+
+    int32_t Synchronize(const std::string &tag, const std::string &error);
+
 protected:
     virtual int32_t InitializePool(const offload_config_t &config) = 0;
     virtual void ReleaseBackendResources() {}
@@ -65,9 +70,13 @@ protected:
 
     int32_t ResolveStoreUrl(const offload_config_t &config);
 
-    int32_t CreateGroupStore(const offload_config_t &config);
+    int32_t CreateGroupStore(const offload_config_t &config, uint32_t timeoutSeconds = 0);
 
-    smem::StorePtr AcquireStore(const offload_config_t &config);
+    smem::StorePtr AcquireStore(offload_config_t &config, uint32_t timeoutSeconds);
+
+    int32_t GatherStrings(const std::string &value, std::vector<std::string> &values);
+
+    int32_t DiscoverMembers(bool contribute, std::vector<uint32_t> &owners);
 
     void ReleaseStore();
 
@@ -94,6 +103,9 @@ protected:
     std::string storeUrl_;
     smem::StorePtr entryStore_;
     smem::SmemGroupEnginePtr group_;
+    offload_config_t groupConfig_{};
+    bool joined_ = false;
+    bool contribute_ = false;
     hybm_entity_t entity_ = nullptr;
     std::vector<hybm_mem_slice_t> slices_;
     std::vector<hybm_exchange_info> sliceInfos_;

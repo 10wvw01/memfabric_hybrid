@@ -10,13 +10,17 @@
  * See the Mulan PSL v2 for more details.
  */
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <fstream>
 #include <new>
 #include "hybm_big_mem.h"
 #include "smem_net_common.h"
 #include "smem_store_factory.h"
+#include "network_endpoint_util.h"
 #include "mf_env_define.h"
 #include "mf_env_util.h"
+#include "mf_ipv4_validator.h"
 #include "vendor/vendor_api.h"
 #include "acc_offload_launch.h"
 #include "acc_offload_pool_fingerprint.h"
@@ -225,15 +229,22 @@ int32_t AccOffloadSharedDramEntry::ResolveStoreUrl(const offload_config_t &confi
     return OFFLOAD_OK;
 }
 
-int32_t AccOffloadSharedDramEntry::CreateGroupStore(const offload_config_t &config)
+int32_t AccOffloadSharedDramEntry::CreateGroupStore(const offload_config_t &config, uint32_t timeoutSeconds)
 {
+    if (group_ != nullptr) {
+        return OFFLOAD_OK;
+    }
     UrlExtraction extraction;
     if (extraction.ExtractIpPortFromUrl(storeUrl_) != OFFLOAD_OK) {
         OFFLOAD_LOG_ERROR("extract ip port from url failed, storeUrl: " << storeUrl_ << ", rankId: " << config.rankId);
         return OFFLOAD_ERROR;
     }
 
-    auto baseStore = AcquireStore(config);
+    if (timeoutSeconds == 0) {
+        timeoutSeconds = mf::MfEnvUtil::GetUintOrDefault(mf::env::MF_GROUP_JOIN_MAX_TIMEOUT, SMEM_DEFAUT_WAIT_TIME);
+    }
+    groupConfig_ = config;
+    auto baseStore = AcquireStore(groupConfig_, timeoutSeconds);
     if (baseStore == nullptr) {
         return OFFLOAD_ERROR;
     }
@@ -246,9 +257,8 @@ int32_t AccOffloadSharedDramEntry::CreateGroupStore(const offload_config_t &conf
         return OFFLOAD_ERROR;
     }
 
-    auto timeoutSeconds = mf::MfEnvUtil::GetUintOrDefault(mf::env::MF_GROUP_JOIN_MAX_TIMEOUT, SMEM_DEFAUT_WAIT_TIME);
     SmemGroupOption groupOpt = {config.worldSize,
-                                config.rankId,
+                                groupConfig_.rankId,
                                 static_cast<uint64_t>(timeoutSeconds) * SECOND_TO_MILLSEC,
                                 false,
                                 nullptr,
@@ -269,7 +279,7 @@ int32_t AccOffloadSharedDramEntry::CreateGroupStore(const offload_config_t &conf
     return OFFLOAD_OK;
 }
 
-StorePtr AccOffloadSharedDramEntry::AcquireStore(const offload_config_t &config)
+StorePtr AccOffloadSharedDramEntry::AcquireStore(offload_config_t &config, uint32_t timeoutSeconds)
 {
     std::lock_guard<std::mutex> lock(gStoreMutex);
     if (gStores.count(storeUrl_) != 0) {
@@ -281,15 +291,191 @@ StorePtr AccOffloadSharedDramEntry::AcquireStore(const offload_config_t &config)
     }
     smem_tls_config tlsCfg{};
     StoreFactory::SetTlsInfo(tlsCfg);
+    const bool autoRanking = config.rankId == UINT32_MAX;
     uint16_t model = config.rankId == 0 ? CSM_BOTH : CSM_CLIENT;
-    auto store = StoreFactory::CreateStoreByUrl(storeUrl_, model, config.worldSize, config.rankId);
+    if (autoRanking) {
+        UrlExtraction extraction;
+        std::string localIp;
+        if (extraction.ExtractIpPortFromUrl(storeUrl_) != OFFLOAD_OK ||
+            !NetworkEndpointUtil::GetLocalIpWithTarget(extraction.ip, localIp)) {
+            OFFLOAD_LOG_ERROR("cannot resolve local store endpoint, storeUrl: " << storeUrl_);
+            return nullptr;
+        }
+        model = (localIp == extraction.ip || mf::NetValidator::IsZeroIpV4(extraction.ip)) ? CSM_BOTH : CSM_CLIENT;
+    }
+    auto store = StoreFactory::CreateStoreByUrl(storeUrl_, model, config.worldSize,
+                                                autoRanking ? -1 : static_cast<int32_t>(config.rankId),
+                                                autoRanking ? static_cast<int32_t>(timeoutSeconds) : -1);
+    if (autoRanking && model == CSM_BOTH && store == nullptr && StoreFactory::GetFailedReason() == SM_RESOURCE_IN_USE) {
+        store = StoreFactory::CreateStoreByUrl(storeUrl_, CSM_CLIENT, config.worldSize, -1, timeoutSeconds);
+    }
     if (store == nullptr) {
         OFFLOAD_LOG_ERROR("create store failed, storeUrl: " << storeUrl_ << ", rankId: " << config.rankId
                                                             << ", worldSize: " << config.worldSize);
         return nullptr;
     }
     gStores.insert(storeUrl_);
+    if (autoRanking && (StoreFactory::AssignRank(store, config.rankId,
+                                                 static_cast<uint64_t>(timeoutSeconds) * SECOND_TO_MILLSEC) != SM_OK ||
+                        config.rankId >= config.worldSize)) {
+        OFFLOAD_LOG_ERROR("assign offload rank failed, rankId: " << config.rankId
+                                                                 << ", worldSize: " << config.worldSize);
+        return nullptr;
+    }
     return store;
+}
+
+int32_t AccOffloadSharedDramEntry::GatherStrings(const std::string &value, std::vector<std::string> &values)
+{
+    constexpr uint32_t maxMetadataBytes = 64 * 1024;
+    if (group_ == nullptr || value.size() > maxMetadataBytes) {
+        OFFLOAD_LOG_ERROR("invalid pool metadata exchange, bytes: " << value.size());
+        return OFFLOAD_ERROR;
+    }
+    const uint32_t size = value.size();
+    std::vector<uint32_t> sizes(groupConfig_.worldSize);
+    auto ret = group_->GroupAllGather(reinterpret_cast<const char *>(&size), sizeof(size),
+                                      reinterpret_cast<char *>(sizes.data()), sizes.size() * sizeof(size));
+    if (ret != OFFLOAD_OK) {
+        OFFLOAD_LOG_ERROR("metadata size exchange failed, rank: " << groupConfig_.rankId << ", ret: " << ret);
+        return ret;
+    }
+    const auto stride = std::max(1U, *std::max_element(sizes.begin(), sizes.end()));
+    if (stride > maxMetadataBytes) {
+        OFFLOAD_LOG_ERROR("peer metadata exceeds limit, bytes: " << stride);
+        return OFFLOAD_ERROR;
+    }
+    std::string padded = value;
+    padded.resize(stride, '\0');
+    std::vector<char> received(static_cast<size_t>(stride) * sizes.size());
+    ret = group_->GroupAllGather(padded.data(), stride, received.data(), received.size());
+    if (ret != OFFLOAD_OK) {
+        OFFLOAD_LOG_ERROR("metadata exchange failed, rank: " << groupConfig_.rankId << ", ret: " << ret);
+        return ret;
+    }
+    values.clear();
+    for (size_t peer = 0; peer < sizes.size(); ++peer) {
+        values.emplace_back(received.data() + peer * stride, sizes[peer]);
+    }
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramEntry::JoinGroup(const offload_config_t &config, bool contribute,
+                                             const std::string &identity, uint32_t timeoutSeconds, uint32_t &rank,
+                                             std::vector<uint32_t> &owners)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (group_ != nullptr || config.worldSize == 0 || config.worldSize > MAX_RANK_COUNT || config.storeUrl[0] == '\0' ||
+        identity.empty() || identity.size() > 64 * 1024 || timeoutSeconds == 0 || timeoutSeconds > INT32_MAX) {
+        OFFLOAD_LOG_ERROR("invalid shared pool join, worldSize: " << config.worldSize
+                                                                  << ", timeout: " << timeoutSeconds);
+        return OFFLOAD_ERROR;
+    }
+    auto resolved = config;
+    resolved.rankId = UINT32_MAX;
+    auto ret = ResolveStoreUrl(resolved);
+    if (ret != OFFLOAD_OK || (ret = CreateGroupStore(resolved, timeoutSeconds)) != OFFLOAD_OK) {
+        return ret;
+    }
+    std::vector<std::string> identities;
+    ret = GatherStrings(identity, identities);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    for (uint32_t peer = 0; peer < identities.size(); ++peer) {
+        if (identities[peer] != identity) {
+            OFFLOAD_LOG_ERROR("pool layout/checkpoint differs, rank: " << groupConfig_.rankId << ", peer: " << peer);
+            return OFFLOAD_ERROR;
+        }
+    }
+    ret = DiscoverMembers(contribute, owners);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    rank = groupConfig_.rankId;
+    contribute_ = contribute;
+    joined_ = true;
+    OFFLOAD_LOG_INFO("joined shared pool, rank: " << rank << ", worldSize: " << config.worldSize
+                                                  << ", contributors: " << owners.size());
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramEntry::DiscoverMembers(bool contribute, std::vector<uint32_t> &owners)
+{
+    struct Member {
+        std::array<char, 36> host;
+        uint32_t contribute;
+        int32_t device;
+        uint32_t soc;
+    } self{};
+    std::string bootId;
+    std::ifstream("/proc/sys/kernel/random/boot_id") >> bootId;
+    if (bootId.size() != self.host.size()) {
+        OFFLOAD_LOG_ERROR("read pool host identity failed, rank: " << groupConfig_.rankId);
+        return OFFLOAD_ERROR;
+    }
+    std::copy(bootId.begin(), bootId.end(), self.host.begin());
+    self.contribute = contribute;
+    self.soc = mf::VendorApi::Api()->GetSocName();
+    auto ret = mf::VendorApi::Api()->GetPhyDevIdByLogicDevId(groupConfig_.deviceId, &self.device);
+    if (ret != OFFLOAD_OK || self.device < 0) {
+        OFFLOAD_LOG_ERROR("query pool physical device failed, device: " << groupConfig_.deviceId << ", ret: " << ret);
+        return OFFLOAD_ERROR;
+    }
+    std::vector<Member> members(groupConfig_.worldSize);
+    ret = group_->GroupAllGather(reinterpret_cast<const char *>(&self), sizeof(self),
+                                 reinterpret_cast<char *>(members.data()), members.size() * sizeof(self));
+    if (ret != OFFLOAD_OK) {
+        OFFLOAD_LOG_ERROR("pool membership exchange failed, rank: " << groupConfig_.rankId << ", ret: " << ret);
+        return ret;
+    }
+    owners.clear();
+    bool singleHost = true;
+    std::set<std::pair<std::array<char, 36>, int32_t>> devices;
+    for (uint32_t peer = 0; peer < members.size(); ++peer) {
+        if (members[peer].soc != self.soc || !devices.emplace(members[peer].host, members[peer].device).second) {
+            OFFLOAD_LOG_ERROR("pool device type differs or physical NPU is duplicated, peer: " << peer);
+            return OFFLOAD_ERROR;
+        }
+        if (members[peer].contribute) {
+            owners.push_back(peer);
+        }
+        singleHost = singleHost && members[peer].host == self.host;
+    }
+    if (owners.empty()) {
+        OFFLOAD_LOG_ERROR("shared pool has no contributors, worldSize: " << groupConfig_.worldSize);
+        return OFFLOAD_ERROR;
+    }
+    // Auto-ranked peers need not be contiguous; this field only selects local/cross-host backend support.
+    groupConfig_.localWorldSize = singleHost ? groupConfig_.worldSize : 1;
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramEntry::Synchronize(const std::string &tag, const std::string &error)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!joined_ || tag.empty() || tag.find('\0') != std::string::npos) {
+        OFFLOAD_LOG_ERROR("invalid shared pool synchronization, tag: " << tag << ", joined: " << joined_);
+        return OFFLOAD_ERROR;
+    }
+    const auto prefix = tag + '\0';
+    std::vector<std::string> values;
+    auto ret = GatherStrings(prefix + error, values);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    for (uint32_t peer = 0; peer < values.size(); ++peer) {
+        if (values[peer].compare(0, prefix.size(), prefix) != 0) {
+            OFFLOAD_LOG_ERROR("pool synchronization step differs, tag: " << tag << ", peer: " << peer);
+            return OFFLOAD_ERROR;
+        }
+        if (values[peer].size() != prefix.size()) {
+            OFFLOAD_LOG_ERROR("pool participant failed, tag: " << tag << ", peer: " << peer
+                                                               << ", error: " << values[peer].substr(prefix.size()));
+            ret = OFFLOAD_ERROR;
+        }
+    }
+    return ret;
 }
 
 void AccOffloadSharedDramEntry::ReleaseStore()
@@ -413,13 +599,24 @@ int32_t AccOffloadSharedDramEntry::ExchangeSliceInfos()
     return AllGatherAndImportPeers(group_, sliceInfos_, entity_, 0, options_.rankCount, options_.rankId);
 }
 
-int32_t AccOffloadSharedDramEntry::Initialize(const offload_config_t &config)
+int32_t AccOffloadSharedDramEntry::Initialize(const offload_config_t &input)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (inited_) {
         return OFFLOAD_OK;
     }
 
+    auto config = input;
+    if (joined_) {
+        if (input.worldSize != groupConfig_.worldSize || input.deviceId != groupConfig_.deviceId ||
+            std::string(input.storeUrl) != storeUrl_ || (input.allocSize != 0) != contribute_) {
+            OFFLOAD_LOG_ERROR("initialization differs from joined pool, worldSize: "
+                              << input.worldSize << ", deviceId: " << input.deviceId);
+            return OFFLOAD_ERROR;
+        }
+        config.rankId = groupConfig_.rankId;
+        config.localWorldSize = groupConfig_.localWorldSize;
+    }
     int32_t ret = ValidateSharedConfig(config);
     if (ret != OFFLOAD_OK) {
         return ret;
@@ -448,12 +645,10 @@ int32_t AccOffloadSharedDramEntry::Initialize(const offload_config_t &config)
 
     inited_ = true;
     OFFLOAD_LOG_INFO("shared dram entry initialized, rankId(global): "
-                     << config.rankId << ", machineRank: " << config.rankId / localWorld
-                     << ", localRank: " << config.rankId % localWorld << ", worldSize: " << config.worldSize
-                     << ", localWorldSize: " << localWorld << ", storeUrl: " << storeUrl_
-                     << ", poolGva: " << reinterpret_cast<uint64_t>(hostGva_) << ", deviceId: " << config.deviceId
-                     << ", base: " << reinterpret_cast<void *>(base_) << ", slotStride: " << options_.maxDRAMSize
-                     << ", localAllocSize: " << options_.hostVASpace);
+                     << config.rankId << ", worldSize: " << config.worldSize << ", localWorldSize: " << localWorld
+                     << ", storeUrl: " << storeUrl_ << ", poolGva: " << reinterpret_cast<uint64_t>(hostGva_)
+                     << ", deviceId: " << config.deviceId << ", base: " << reinterpret_cast<void *>(base_)
+                     << ", slotStride: " << options_.maxDRAMSize << ", localAllocSize: " << options_.hostVASpace);
     return OFFLOAD_OK;
 }
 
@@ -467,9 +662,6 @@ void AccOffloadSharedDramEntry::Cleanup()
 {
     entryTable_ = {};
     entryTableRegistered_ = false;
-    if (!hybmInitialized_ && !inited_) {
-        return;
-    }
     uint32_t flags = 0;
     memMng_.reset();
     if (group_ != nullptr) {
@@ -492,6 +684,8 @@ void AccOffloadSharedDramEntry::Cleanup()
     ReleaseBackendResources();
     entryStore_ = nullptr;
     ReleaseStore();
+    joined_ = false;
+    groupConfig_ = {};
     if (launchLoaded_) {
         AccOffloadLaunchApi::CleanupLibrary();
         launchLoaded_ = false;

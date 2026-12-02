@@ -179,6 +179,26 @@ void DefineAccOffloadInstanceApi(py::module_ &m)
 {
     auto cls = py::class_<AccOffloadEntryManager>(m, "_Offload");
     cls.def(py::init<>());
+    cls.def(
+        "join",
+        [](AccOffloadEntryManager &self, const offload_config_t &config, bool contribute, const std::string &identity,
+           uint32_t timeoutSeconds) {
+            uint32_t rank = UINT32_MAX;
+            std::vector<uint32_t> owners;
+            if (self.JoinGroup(config, contribute, identity, timeoutSeconds, rank, owners) != 0) {
+                throw std::runtime_error(
+                    "MemFabric pool join failed; check native logs for membership/layout mismatch");
+            }
+            return std::make_pair(rank, owners);
+        },
+        py::call_guard<py::gil_scoped_release>(), py::arg("config"), py::arg("contribute"), py::arg("identity"),
+        py::arg("timeout_seconds") = 1800,
+        "Join a fixed SHARED group before initialize; return the auto-assigned rank and ordered contributor ranks. "
+        "All participants must provide the same opaque layout/checkpoint identity.");
+    cls.def("synchronize", &AccOffloadEntryManager::Synchronize, py::call_guard<py::gil_scoped_release>(),
+            py::arg("tag"), py::arg("error") = "",
+            "Wait for every participant at the same step; return failure on any participant's error. "
+            "Call outside graph capture and before reading newly loaded storage.");
     cls.def("get_mapped_pool", [](AccOffloadEntryManager &self) {
         uint64_t base = 0;
         uint64_t rankStride = 0;

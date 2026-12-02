@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include "smem_config_store_logger.h"
 #include "smem_tcp_config_store.h"
 #include "smem_prefix_config_store.h"
@@ -29,6 +30,19 @@ static __thread int failedReason_ = 0;
 std::mutex StoreFactory::storesMutex_;
 std::unordered_map<std::string, StorePtr> StoreFactory::storesMap_;
 smem_tls_config StoreFactory::tlsOption_{};
+
+int StoreFactory::AssignRank(const StorePtr &store, uint32_t &rankId, uint64_t timeoutMs)
+{
+    std::vector<uint8_t> data;
+    auto ret = store->GetCoreStore()->Get(AutoRankingStr, data, timeoutMs);
+    if (ret != SM_OK || data.size() != sizeof(rankId)) {
+        STORE_LOG_ERROR("auto ranking failed, ret: " << ret << ", dataSize: " << data.size());
+        return SM_ERROR;
+    }
+    std::memcpy(&rankId, data.data(), sizeof(rankId));
+    Convert<ConfigStore, ConfigStoreManager>(store)->SetRankId(rankId);
+    return SM_OK;
+}
 
 namespace {
 

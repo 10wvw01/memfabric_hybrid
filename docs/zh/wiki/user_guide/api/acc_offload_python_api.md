@@ -30,6 +30,39 @@ tensor_b = pool_b.empty([512, 1])
 LOCAL要求GB对齐后的 `alloc_size` 与 `reserve_size` 相等；SHARED以 `reserve_size` 作为各rank一致的槽位步长，
 按本rank的 `alloc_size` 分配物理内存。SHARED的不同实例必须使用不同的 `store_url`，同一实例各rank使用相同URL。
 
+### 自动编号的共享池
+
+显式 `Offload` 实例可先调用 `join`，复用 ConfigStore 的自动编号能力，
+不需要应用建立 Python TCPStore、指定 rank 或按 Host 排列 rank。
+
+```python
+rank, owners = pool.join(config, contribute, identity, timeout_seconds=1800)
+# 根据 len(owners) 计算每个贡献者的表分片大小。
+config.reserve_size = slot_bytes
+config.alloc_size = slot_bytes if contribute else 0
+assert pool.initialize(config) == 0
+# 将权重写入 pool.malloc 返回的本地 DRAM 后：
+assert pool.synchronize("table/0", error="") == 0
+```
+
+`config` 必须设置 `scene=SHARED`、`device_id`、`store_url`、`world_size` 和所需的 `executor`。
+`join` 返回本进程的池 rank 及按 rank 升序排列的贡献者列表，后续 `initialize` 使用已分配的编号。
+`rank_id`、`local_world_size` 无需由应用设置。贡献者必须分配非零内存，消费者必须设置 `alloc_size=0`；
+所有成员的 `reserve_size` 仍需一致。`join` 不分配数据池，允许应用在获知贡献者数量后确定分片大小。
+
+`identity` 是不透明的非空字符串，所有成员必须相同；应用应将布局、数据类型及不可变 checkpoint
+标识包含在其中。MemFabric 在分配数据池前校验它，不读取或计算模型权重的哈希。
+`timeout_seconds` 默认 1800 秒，控制成员和后续控制面同步等待；慢启动场景可显式增大。
+它是每次操作的等待超时，不是整个服务启动期限，框架的引擎启动超时也应相应配置。
+
+`synchronize(tag, error="")` 在图外调用。所有成员按相同顺序使用相同 tag；任一成员报告非空 error，
+所有成员均返回失败，并在原生日志中记录失败 rank。重复 tag 使用新的同步轮次。
+初始化或校验失败后可调用 `uninitialize` 释放已建立的控制面；不需要先成功分配内存。
+
+池成员与贡献者在本次初始化期间固定。成员退出、贡献者重启后，需要协调重建池；不支持透明重入或在线扩缩容。
+A2 每个参与 Host/PID namespace 至少需要两个不同 NPU 的 worker；本机 peer 由实际 Host/设备信息识别，
+不要求 rank 连续，也不要求各 Host 的 worker 数量相同。
+
 ### 1. 初始化/退出接口
 
 #### initialize
