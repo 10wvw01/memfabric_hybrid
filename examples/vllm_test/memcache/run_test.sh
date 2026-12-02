@@ -8,13 +8,12 @@
 #
 # Environment variables:
 #   MMC_TEST_VLLM_MODEL_PATH <PATH>          W8A8 model path (required for integration/
-#                                           largecap/puredram; not needed for workload)
+#                                           puredram; not needed for workload)
 #
 # Options:
 #   --memcache-dir <DIR>                    memcache repo dir (required)
-#   --type workload|integration|largecap|puredram  test type (default: workload)
-#                                           integration: 3 specs (integration/largecap/puredram) TP=2
-#                                           largecap: only largecap spec, TP=2
+#   --type workload|integration|puredram  test type (default: workload)
+#                                           integration: 2 specs (integration/puredram) TP=2
 #                                           puredram: only puredram spec, TP=2
 #   --rank 2                                rank count; integration uses TP=2 only (default: 2)
 #   --device-ids <a,b>                      NPU device IDs, 2 devices for TP=2 (default: 6,7)
@@ -28,23 +27,20 @@
 #   --split                                 run each integration test separately with NPU cleanup
 #                                           between (recommended for 310P3)
 #   --gpu-mem-util <float>                  GPU memory utilization for vLLM (default: per-spec built-in:
-#                                           integration 0.80 / largecap 0.70 / puredram 0.60).
-#                                           指定后覆盖三规格默认值，统一使用该值。
+#                                           integration 0.80 / puredram 0.60).
+#                                           指定后覆盖两规格默认值，统一使用该值。
 #   --help                                  show help
 #
 # Examples:
 #   # MemCache workload tests
 #   bash run_test.sh --memcache-dir /path/to/memcache --type workload --device-ids 6,7
 #
-#   # 3 规格 TP=2 命中率可调 TTFT 功能验证（vllm_simple_test + prefix_cache_ratio_test）
+#   # 2 规格 TP=2 命中率可调 TTFT 功能验证（vllm_simple_test + prefix_cache_ratio_test）
 #   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --device-ids 6,7 \
 #       --corpus /path/to/prefix75.jsonl --result-dir /path/to/results --log
 #
 #   # 仅跑 vllm_simple_test（不提供 corpus/result-dir 自动跳过 prefix_cache_ratio_test）
 #   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --device-ids 6,7 --log
-#
-#   # 单独跑 largecap 规格
-#   bash run_test.sh --memcache-dir /path/to/memcache --type largecap --device-ids 6,7 --log
 #
 #   # 单独跑 puredram 规格
 #   bash run_test.sh --memcache-dir /path/to/memcache --type puredram --device-ids 6,7 --log
@@ -66,8 +62,8 @@ RESULT_DIR_BASE=""
 ENABLE_LOG=0
 SKIP_CLEAN=0
 SPLIT_TESTS=0
-# integration 三规格统一 GPU 显存利用率默认值：largecap/puredram 配 10GB DRAM，
-# 需留足 headroom；35B 大模型共享设备时也按此默认。0.75 为三规格共用安全值。
+# integration 两规格统一 GPU 显存利用率默认值：puredram 配 10GB DRAM，
+# 需留足 headroom；35B 大模型共享设备时也按此默认。0.75 为两规格共用安全值。
 GPU_MEM_UTIL=""
 
 while [[ $# -gt 0 ]]; do
@@ -91,7 +87,7 @@ done
 [[ -z "$MEMCACHE_DIR" ]] && { echo "[ERROR] --memcache-dir <DIR> 是必选参数"; exit 1; }
 [[ ! -d "$MEMCACHE_DIR" ]] && { echo "[ERROR] 目录不存在: $MEMCACHE_DIR"; exit 1; }
 
-# --gpu-mem-util 指定后覆盖 integration 三规格默认显存利用率；未指定时由测试按规格内置默认。
+# --gpu-mem-util 指定后覆盖 integration 两规格默认显存利用率；未指定时由测试按规格内置默认。
 # 通过环境变量 MMC_TEST_GPU_MEM_UTIL_OVERRIDE 透传给 vllm_simple_test.py。
 if [[ -n "$GPU_MEM_UTIL" ]]; then
     export MMC_TEST_GPU_MEM_UTIL_OVERRIDE="$GPU_MEM_UTIL"
@@ -100,8 +96,8 @@ else
 fi
 
 case "$TEST_TYPE" in
-    workload|integration|largecap|puredram) ;;
-    *) echo "[ERROR] --type 只能是 workload, integration, largecap 或 puredram"; exit 1 ;;
+    workload|integration|puredram) ;;
+    *) echo "[ERROR] --type 只能是 workload, integration 或 puredram"; exit 1 ;;
 esac
 
 if [[ -n "$RANK" && "$RANK" != "2" ]]; then
@@ -184,9 +180,9 @@ case "$TEST_TYPE" in
     workload)
         export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-workload.conf"
         ;;
-    integration|largecap|puredram)
-        # 三种规格的 100% 命中 TTFT 功能验证用例各自管理 MetaService 与配置，
-        # shell 层只设置 TP=2 和设备号；/dev/shm 需容纳 largecap/puredram 的 10GB×2。
+    integration|puredram)
+        # 两种规格的 100% 命中 TTFT 功能验证用例各自管理 MetaService 与配置，
+        # shell 层只设置 TP=2 和设备号；/dev/shm 需容纳 puredram 的 10GB×2。
         resize_shm_for_dram 30 100
         export MMC_TEST_TENSOR_PARALLEL_SIZE="$RANK"
         ;;
@@ -246,7 +242,7 @@ fi
 
 # Verify the repository revisions and runtime packages before starting tests.
 VERIFY_ARGS=(verify --memcache-dir "$MEMCACHE_DIR")
-if [[ "$TEST_TYPE" == integration || "$TEST_TYPE" == largecap || "$TEST_TYPE" == puredram ]]; then
+if [[ "$TEST_TYPE" == integration || "$TEST_TYPE" == puredram ]]; then
     VERIFY_ARGS+=(--require-vllm)
 fi
 python3 "$PKG_DIR/source_manifest.py" "${VERIFY_ARGS[@]}"
@@ -477,7 +473,7 @@ run_integration() {
         log "[SKIP] vLLM not available, skipping integration tests"
         exit 0
     fi
-    # 1) vllm_simple_test: 3 规格 TP=2 命中率可调 TTFT 功能验证
+    # 1) vllm_simple_test: 2 规格 TP=2 命中率可调 TTFT 功能验证
     local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
     if [[ -n "$TEST_FILTER" ]]; then
         run_pytest "$test_file" -v -s -m "$TEST_FILTER"
@@ -485,10 +481,9 @@ run_integration() {
         # 每个规格单独跑，中间做 NPU 清理（310P3 vLLM 退出会遗留 NPU context）。
         run_pytest_split "$test_file" \
             "test_integration_hit_ttft" \
-            "test_largecap_hit_ttft" \
             "test_puredram_hit_ttft"
     else
-        # 3 个规格（integration/largecap/puredram）TP=2 命中率可调 TTFT 功能验证。
+        # 2 个规格（integration/puredram）TP=2 命中率可调 TTFT 功能验证。
         # 命中率由 MMC_TEST_HIT_RATIO 控制（默认 0.5 = 50%）。
         run_pytest "$test_file" -v -s -m rank2
     fi
@@ -515,20 +510,6 @@ run_puredram() {
     run_pytest "$test_file" -v -s -k "test_puredram_hit_ttft"
 }
 
-run_largecap_integration() {
-    if ! python3 -c "import vllm" 2>/dev/null; then
-        log "[SKIP] vLLM not available, skipping vLLM integration tests"
-        return 0
-    fi
-    ensure_meta_service
-    local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
-    log "[INFO] Starting large-capacity spec (device_sdma, 3GB HBM + 10GB DRAM, TP=2)..."
-    run_pytest "$test_file" -v -s -k "test_largecap_hit_ttft"
-    local test_exit=$?
-    pkill -9 -f 'VLLM::' 2>/dev/null || true
-    return "$test_exit"
-}
-
 # ============================================================================
 # Main dispatch
 # ============================================================================
@@ -540,9 +521,6 @@ case "$TEST_TYPE" in
         ;;
     integration)
         run_integration || OVERALL_EXIT=$?
-        ;;
-    largecap)
-        run_largecap_integration || OVERALL_EXIT=$?
         ;;
     puredram)
         run_puredram || OVERALL_EXIT=$?
