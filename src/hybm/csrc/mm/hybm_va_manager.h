@@ -166,6 +166,7 @@ struct AllocatedGvaInfo {
     BaseAllocatedGvaInfo base;
     uint32_t localRankId{INVALID_RANK_ID};    // Must be set >=0
     uint32_t importedRankId{INVALID_RANK_ID}; // can be set >=0
+    bool crossCard{false};                    // 310P导入设备映射与本地设备位于不同卡。
 
     AllocatedGvaInfo() = default;
     AllocatedGvaInfo(BaseAllocatedGvaInfo b, uint32_t localRankId) : base{b}, localRankId(localRankId) {}
@@ -225,6 +226,7 @@ struct AddrQueryResult {
     bool inAllocGva{false};
     hybm_mem_type memType{HYBM_MEM_TYPE_BUTT};
     uint32_t importedRankId{INVALID_RANK_ID};
+    bool crossCard{false};
 };
 
 /*
@@ -327,6 +329,7 @@ public:
             result.inAllocGva = true;
             result.memType = info.base.memType;
             result.importedRankId = info.importedRankId;
+            result.crossCard = info.crossCard;
         }
         return result;
     }

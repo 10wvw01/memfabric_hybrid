@@ -139,8 +139,9 @@ Result HybmVmmBasedSegment::UnReserveMemorySpace() noexcept
         auto freeRet = DlHalApi::HalMemAddressFree(lva);
         BM_LOG_INFO("free reserved address va:" << lva << " return:" << freeRet);
         if (freeRet != BM_OK) {
-            BM_LOG_WARN("Unable to free reserved VA, ret:" << freeRet << " gva:" << globalVirtualAddress_
-                                                           << " va:" << lva);
+            BM_LOG_WARN("Unable to free reserved VA, ret:" << freeRet
+                                                           << " gva:" << static_cast<void *>(globalVirtualAddress_)
+                                                           << " va:" << static_cast<void *>(lva));
         }
     }
     if (globalVirtualAddress_ != nullptr) {
@@ -214,10 +215,12 @@ Result HybmVmmBasedSegment::MallocFromHost(size_t size, uint32_t devId, drv_mem_
     return ret;
 }
 
-Result HybmVmmBasedSegment::MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept
+Result HybmVmmBasedSegment::MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle,
+                                             bool *sameCardOnly) noexcept
 {
+    // 普通设备DDR可在同卡双die间共享，包含跨卡访问的多rank设备池须保留P2P_DDR。
     const bool allowDdrFallback = options_.rankCnt <= 2;
-    auto ret = CreateHalMemory(devId, size, handle, allowDdrFallback);
+    auto ret = CreateHalMemory(devId, size, handle, allowDdrFallback, sameCardOnly);
     if (Is310PPath() && !allowDdrFallback && ret == HAL_OUT_OF_MEMORY_ERROR) {
         BM_LOG_ERROR("310P BM设备池P2P_DDR内存不足，超过2个rank不支持回退普通设备DDR rank:"
                      << options_.rankId << " rankCnt:" << options_.rankCnt << " device:" << devId << " size:" << size
@@ -282,9 +285,10 @@ Result HybmVmmBasedSegment::AllocLocalMemory(uint64_t size, MemSlicePtr &slice) 
     auto gva = reinterpret_cast<uint64_t>(globalVirtualBase + allocatedSize_);
     drv_mem_handle_t *handle = nullptr;
     Result ret = BM_OK;
+    bool sameCardOnly = false;
     switch (options_.segType) {
         case HYBM_MST_HBM:
-            ret = MallocFromDevice(size, logicDeviceId_, &handle);
+            ret = MallocFromDevice(size, logicDeviceId_, &handle, &sameCardOnly);
             break;
         case HYBM_MST_DRAM:
             ret = MallocFromHost(size, logicDeviceId_, &handle);
@@ -303,6 +307,7 @@ Result HybmVmmBasedSegment::AllocLocalMemory(uint64_t size, MemSlicePtr &slice) 
     slice = std::make_shared<MemSlice>(sliceCount_++, memType, MEM_PT_TYPE_GVM, gva, allocAddr, size);
     BM_ASSERT_LOG_AND_RETURN(slice != nullptr, "slice is nullptr", BM_MALLOC_FAILED);
     slices_.emplace(slice->index_, MemSliceStatus(slice, reinterpret_cast<void *>(handle)));
+    slices_.at(slice->index_).sameCardOnly = sameCardOnly;
     auto type = options_.segType == HYBM_MST_HBM ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
     ret =
         HybmVaManager::GetInstance().AddVaInfo({gva, slice->vAddress_, slice->vAddress_, size, type}, options_.rankId);
@@ -455,8 +460,8 @@ Result HybmVmmBasedSegment::ExportInner(const MemSlicePtr &slice, MemShareHandle
         ret = DlHalApi::HalMemShareHandleSetAttribute(shareable, SHR_HANDLE_ATTR_NO_WLIST_IN_SERVER, attr);
         BM_VALIDATE_RETURN(ret == BM_OK, "HAL handle attribute failed, rank:" << options_.rankId << " ret:" << ret,
                            BM_DL_FUNCTION_FAILED);
-        /* Store shareable handle (uint64_t) in the first 8 bytes of MemShareHandle */
-        memcpy(info.shareHandle.share_info, &shareable, sizeof(shareable));
+        Share310PInfo shared{shareable, Share310PInfo{}.magic, pos->second.sameCardOnly ? 1U : 0U};
+        memcpy(info.shareHandle.share_info, &shared, sizeof(shared));
     } else {
         ret = DlHalApi::HalMemExport(reinterpret_cast<drv_mem_handle_t *>(pos->second.handle), MEM_HANDLE_TYPE_FABRIC,
                                      0, &info.shareHandle);
@@ -527,8 +532,114 @@ Result HybmVmmBasedSegment::GetExportSliceSize(size_t &size) noexcept
     return BM_OK;
 }
 
+Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info,
+                                                  std::map<uint32_t, uint32_t> &rankDevices) const noexcept
+{
+    if (!CanLocalHostReaches(info.superPodId, info.serverId, info.devicePhyId)) {
+        BM_LOG_ERROR("310P设备池要求同一主机 rank:" << options_.rankId << " peer_rank:" << info.rankId
+                                                    << " peer_phy:" << info.devicePhyId);
+        return BM_NOT_SUPPORTED;
+    }
+    if ((options_.rankCnt == 2 || options_.rankCnt == 4) && info.rankId >= options_.rankCnt) {
+        BM_LOG_ERROR("310P设备池rank超出范围 rank:" << info.rankId << " rankCnt:" << options_.rankCnt);
+        return BM_INVALID_PARAM;
+    }
+    auto [pos, inserted] = rankDevices.emplace(info.rankId, info.devicePhyId);
+    if (!inserted && pos->second != info.devicePhyId) {
+        BM_LOG_ERROR("310P同一rank的设备描述不一致 rank:" << info.rankId << " previous_phy:" << pos->second
+                                                          << " peer_phy:" << info.devicePhyId);
+        return BM_NOT_SUPPORTED;
+    }
+    return BM_OK;
+}
+
+Result HybmVmmBasedSegment::Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept
+{
+    if (options_.rankCnt != 2 && options_.rankCnt != 4) {
+        return BM_OK;
+    }
+    std::set<uint32_t> devices;
+    std::map<uint32_t, uint32_t> cardRanks;
+    for (const auto &[rank, device] : rankDevices) {
+        if (!devices.insert(device).second) {
+            BM_LOG_ERROR("310P不同rank要求不同die rank:" << rank << " devicePhyId:" << device);
+            return BM_NOT_SUPPORTED;
+        }
+        ++cardRanks[PhysicalCardId(device)];
+    }
+    // 增量导入允许暂时缺少rank，完整组必须由每卡两个不同die组成。
+    const auto expectedCards = options_.rankCnt / 2;
+    if (cardRanks.size() > expectedCards ||
+        (rankDevices.size() == options_.rankCnt && cardRanks.size() != expectedCards)) {
+        BM_LOG_ERROR("310P BM要求TP2使用同卡两个die，TP4使用两张卡且每卡两个die rankCnt:"
+                     << options_.rankCnt << " ranks:" << rankDevices.size() << " cards:" << cardRanks.size()
+                     << " local_phy:" << devicePhyId_);
+        return BM_NOT_SUPPORTED;
+    }
+    return BM_OK;
+}
+
+Result HybmVmmBasedSegment::Validate310PSharing(const std::vector<std::string> &allExInfo) const noexcept
+{
+    if (!Is310PPath() || !options_.shared || options_.segType != HYBM_MST_HBM) {
+        return BM_OK;
+    }
+    bool sameCardOnly = false;
+    bool crossCard = !p2pLeases_.empty();
+    std::map<uint32_t, uint32_t> rankDevices{{options_.rankId, static_cast<uint32_t>(devicePhyId_)}};
+    for (const auto &slice : slices_) {
+        sameCardOnly = sameCardOnly || slice.second.sameCardOnly;
+    }
+    auto collect = [&](const HostSdmaExportInfo &info) {
+        if (info.magic != VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC) {
+            return BM_OK;
+        }
+        auto ret = Collect310PRankDevice(info, rankDevices);
+        if (ret != BM_OK || info.size == 0) {
+            return ret;
+        }
+        Share310PInfo shared{};
+        std::memcpy(&shared, info.shareHandle.share_info, sizeof(shared));
+        sameCardOnly = sameCardOnly || shared.magic != Share310PInfo{}.magic || shared.sameCardOnly != 0U;
+        crossCard = crossCard || !IsSameCard(info.devicePhyId);
+        return BM_OK;
+    };
+    for (const auto &info : imports_) {
+        auto ret = collect(info);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    for (const auto &encoded : allExInfo) {
+        HostSdmaExportInfo info{};
+        auto ret = LiteralExInfoTranslater<HostSdmaExportInfo>{}.Deserialize(encoded, info);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("310P共享内存描述符解析失败 rank:" << options_.rankId << " ret:" << ret);
+            return BM_INVALID_PARAM;
+        }
+        ret = collect(info);
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
+    auto ret = Validate310PTopology(rankDevices);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    if (sameCardOnly && crossCard) {
+        BM_LOG_ERROR("310P跨卡设备池要求P2P_DDR内存及共享能力标记 rank:" << options_.rankId
+                                                                         << " devicePhyId:" << devicePhyId_);
+        return BM_NOT_SUPPORTED;
+    }
+    return BM_OK;
+}
+
 Result HybmVmmBasedSegment::Import(const std::vector<std::string> &allExInfo, void *addresses[]) noexcept
 {
+    auto sharingRet = Validate310PSharing(allExInfo);
+    if (sharingRet != BM_OK) {
+        return sharingRet;
+    }
     LiteralExInfoTranslater<HostSdmaExportInfo> translator;
     uint64_t exportMagic = (options_.segType == HYBM_MST_DRAM) ? VMM_BASE_DRAM_SLICE_EXPORT_INFO_MAGIC
                                                                : VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
@@ -550,14 +661,6 @@ Result HybmVmmBasedSegment::Import(const std::vector<std::string> &allExInfo, vo
         if (info.magic != exportMagic) {
             BM_LOG_ERROR("import info(" << i << ") magic(" << info.magic << ") invalid.");
             return BM_INVALID_PARAM;
-        }
-        if (Is310PPath() && options_.shared && options_.rankCnt == 2 && info.rankId != options_.rankId &&
-            (!CanLocalHostReaches(info.superPodId, info.serverId, info.devicePhyId) || !IsSameCard(info.devicePhyId) ||
-             devicePhyId_ == static_cast<int>(info.devicePhyId))) {
-            BM_LOG_ERROR("310P BM双rank仅支持同卡两个不同die rank:" << options_.rankId << " local_phy:" << devicePhyId_
-                                                                    << " peer_rank:" << info.rankId
-                                                                    << " peer_phy:" << info.devicePhyId);
-            return BM_NOT_SUPPORTED;
         }
         if (options_.shared && options_.segType == HYBM_MST_HBM && info.rankId != options_.rankId &&
             devicePhyId_ != static_cast<int>(info.devicePhyId) &&
@@ -795,8 +898,9 @@ Result HybmVmmBasedSegment::Mmap() noexcept
         }
 
         auto memType = IsHbmSlice(im.magic) ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
-        ret = HybmVaManager::GetInstance().AddVaInfoFromExternal({im.gva, lva, 0, im.size, memType}, options_.rankId,
-                                                                 im.rankId);
+        AllocatedGvaInfo vaInfo({im.gva, lva, 0, im.size, memType}, options_.rankId, im.rankId);
+        vaInfo.crossCard = Is310PPath() && !IsSameCard(im.devicePhyId);
+        ret = HybmVaManager::GetInstance().AddVaInfo(vaInfo);
         if (ret != BM_OK) {
             DlHalApi::HalMemUnmap(reinterpret_cast<void *>(lva));
             ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(mapHandle));
