@@ -16,12 +16,16 @@
 #                                           integration: 2 specs (integration/puredram) TP=2
 #                                           puredram: only puredram spec, TP=2
 #   --rank 2                                rank count; integration uses TP=2 only (default: 2)
-#   --device-ids <a,b>                      NPU device IDs, 2 devices for TP=2 (default: 6,7)
+#   --device-ids <a,b>                      NPU device IDs, 2 devices for TP=2 (必选，同一张
+#                                           Duo 卡的两个 die)
 #   --filter <name>                         pytest -m marker filter (e.g. rank2)
 #   --corpus <PATH>                         prefix_cache_ratio_test 语料 jsonl（integration 可选；
 #                                           未提供则跳过 prefix_cache_ratio_test）
 #   --result-dir <DIR>                      prefix_cache_ratio_test 结果目录（integration 可选；
 #                                           各 mode 写入 <DIR>/<mode>/）
+#   --test-filter <a,b>                     integration 下指定测试文件（逗号分隔，仅 integration 生效）：
+#                                           vllm_simple_test, prefix_cache_ratio_test
+#                                           未指定则跑全部
 #   --log                                   enable file logging to retest_logs/
 #   --skip-clean                            skip env cleanup before tests
 #   --split                                 run each integration test separately with NPU cleanup
@@ -41,6 +45,11 @@
 #
 #   # 仅跑 vllm_simple_test（不提供 corpus/result-dir 自动跳过 prefix_cache_ratio_test）
 #   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --device-ids 6,7 --log
+#
+#   # 仅跑 prefix_cache_ratio_test（跳过 vllm_simple_test，指定设备）
+#   bash run_test.sh --memcache-dir /path/to/memcache --type integration \
+#       --test-filter prefix_cache_ratio_test --device-ids 6,7 \
+#       --corpus /path/to/prefix75.jsonl --result-dir /path/to/results --log
 #
 #   # 单独跑 puredram 规格
 #   bash run_test.sh --memcache-dir /path/to/memcache --type puredram --device-ids 6,7 --log
@@ -62,6 +71,7 @@ RESULT_DIR_BASE=""
 ENABLE_LOG=0
 SKIP_CLEAN=0
 SPLIT_TESTS=0
+TEST_FILE_FILTER=""
 # integration 两规格统一 GPU 显存利用率默认值：puredram 配 10GB DRAM，
 # 需留足 headroom；35B 大模型共享设备时也按此默认。0.75 为两规格共用安全值。
 GPU_MEM_UTIL=""
@@ -79,6 +89,7 @@ while [[ $# -gt 0 ]]; do
         --log)                ENABLE_LOG=1; shift ;;
         --skip-clean)         SKIP_CLEAN=1; shift ;;
         --split)              SPLIT_TESTS=1; shift ;;
+        --test-filter)        TEST_FILE_FILTER="$2"; shift 2 ;;
         --help|-h)            sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "[ERROR] 未知参数: $1"; exit 1 ;;
     esac
@@ -105,16 +116,31 @@ if [[ -n "$RANK" && "$RANK" != "2" ]]; then
     exit 1
 fi
 
-# Device ID count must match rank count (TP=2 → 2 devices)
-DEV_COUNT=$(echo "$DEVICE_IDS" | tr ',' '\n' | wc -l)
-if [[ -n "$DEVICE_IDS" && "$DEV_COUNT" -ne "$RANK" ]]; then
-    echo "[ERROR] --device-ids 设备数 ($DEV_COUNT) 与 --rank ($RANK) 不匹配"
-    exit 1
+# --test-filter 仅对 integration 生效；校验文件名合法性。
+readonly VALID_TEST_FILES="vllm_simple_test prefix_cache_ratio_test"
+if [[ -n "$TEST_FILE_FILTER" && "$TEST_TYPE" != "integration" ]]; then
+    echo "[WARN] --test-filter 仅对 --type integration 生效，当前 --type=$TEST_TYPE，忽略"
+    TEST_FILE_FILTER=""
+fi
+if [[ -n "$TEST_FILE_FILTER" ]]; then
+    IFS=',' read -ra _filters <<< "$TEST_FILE_FILTER"
+    for _f in "${_filters[@]}"; do
+        if [[ " $VALID_TEST_FILES " != *" $_f "* ]]; then
+            echo "[ERROR] --test-filter 非法文件名: $_f; 只支持: $VALID_TEST_FILES"
+            exit 1
+        fi
+    done
 fi
 
-# Type-dependent defaults
+# Device ID count must match rank count (TP=2 → 2 devices)
+DEV_COUNT=$(echo "$DEVICE_IDS" | tr ',' '\n' | wc -l)
 if [[ -z "$DEVICE_IDS" ]]; then
-    DEVICE_IDS="6,7"
+    echo "[ERROR] --device-ids <a,b> 是必选参数（TP=2 需同一张 Duo 卡的两个 die）"
+    exit 1
+fi
+if [[ "$DEV_COUNT" -ne "$RANK" ]]; then
+    echo "[ERROR] --device-ids 设备数 ($DEV_COUNT) 与 --rank ($RANK) 不匹配"
+    exit 1
 fi
 
 # ============================================================================
@@ -206,6 +232,7 @@ log "[INFO]   TEST_TYPE        = $TEST_TYPE"
 log "[INFO]   RANK             = ${RANK:-<n/a>}"
 log "[INFO]   DEVICE_IDS       = $DEVICE_IDS"
 log "[INFO]   FILTER           = ${TEST_FILTER:-<none>}"
+log "[INFO]   TEST_FILE_FILTER = ${TEST_FILE_FILTER:-<all>}"
 log "[INFO]   TP               = ${MMC_TEST_TENSOR_PARALLEL_SIZE:-<auto>}"
 log "[INFO]   GPU_MEM_UTIL     = ${GPU_MEM_UTIL:-<per-spec default>}"
 log "[INFO]   ASCEND_HOME_PATH = ${ASCEND_HOME_PATH:-<unset>}"
@@ -473,26 +500,50 @@ run_integration() {
         log "[SKIP] vLLM not available, skipping integration tests"
         exit 0
     fi
-    # 1) vllm_simple_test: 2 规格 TP=2 命中率可调 TTFT 功能验证
-    local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
-    if [[ -n "$TEST_FILTER" ]]; then
-        run_pytest "$test_file" -v -s -m "$TEST_FILTER"
-    elif [[ "$SPLIT_TESTS" -eq 1 ]]; then
-        # 每个规格单独跑，中间做 NPU 清理（310P3 vLLM 退出会遗留 NPU context）。
-        run_pytest_split "$test_file" \
-            "test_integration_hit_ttft" \
-            "test_puredram_hit_ttft"
-    else
-        # 2 个规格（integration/puredram）TP=2 命中率可调 TTFT 功能验证。
-        # 命中率由 MMC_TEST_HIT_RATIO 控制（默认 0.5 = 50%）。
-        run_pytest "$test_file" -v -s -m rank2
+
+    # --test-filter 指定时只跑指定文件；未指定则跑全部（向后兼容）。
+    local run_simple=1 run_prefix=1
+    if [[ -n "$TEST_FILE_FILTER" ]]; then
+        run_simple=0
+        run_prefix=0
+        IFS=',' read -ra _filters <<< "$TEST_FILE_FILTER"
+        for _f in "${_filters[@]}"; do
+            case "$_f" in
+                vllm_simple_test)        run_simple=1 ;;
+                prefix_cache_ratio_test) run_prefix=1 ;;
+            esac
+        done
     fi
-    local pytest_rc=$?
+
+    # 1) vllm_simple_test: 2 规格 TP=2 命中率可调 TTFT 功能验证
+    local pytest_rc=0
+    if [[ "$run_simple" -eq 1 ]]; then
+        local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
+        if [[ -n "$TEST_FILTER" ]]; then
+            run_pytest "$test_file" -v -s -m "$TEST_FILTER"
+        elif [[ "$SPLIT_TESTS" -eq 1 ]]; then
+            # 每个规格单独跑，中间做 NPU 清理（310P3 vLLM 退出会遗留 NPU context）。
+            run_pytest_split "$test_file" \
+                "test_integration_hit_ttft" \
+                "test_puredram_hit_ttft"
+        else
+            # 2 个规格（integration/puredram）TP=2 命中率可调 TTFT 功能验证。
+            # 命中率由 MMC_TEST_HIT_RATIO 控制（默认 0.5 = 50%）。
+            run_pytest "$test_file" -v -s -m rank2
+        fi
+        pytest_rc=$?
+    else
+        log "[INFO] --test-filter 跳过 vllm_simple_test"
+    fi
 
     # 2) prefix_cache_ratio_test: disabled/native/memcache_dram 三 mode 共享前缀 TTFT
     #    未提供 --corpus/--result-dir 时自动跳过。
     local prefix_rc=0
-    run_prefix_cache_ratio || prefix_rc=$?
+    if [[ "$run_prefix" -eq 1 ]]; then
+        run_prefix_cache_ratio || prefix_rc=$?
+    else
+        log "[INFO] --test-filter 跳过 prefix_cache_ratio_test"
+    fi
 
     # 任一阶段失败则整体失败。
     [[ $pytest_rc -ne 0 ]] && return $pytest_rc
