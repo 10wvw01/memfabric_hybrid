@@ -498,15 +498,14 @@ private:
     std::string kernelJsonDir_;
 };
 
-TEST_F(AicpuSdmaEngineTest, AicpuFlagRoutesG2GCopyToAicpuEngine)
+TEST_F(AicpuSdmaEngineTest, AicpuDefaultRoutesG2GCopyToAicpuEngine)
 {
     HostDataOpSDMA dataOp;
     auto engine = std::make_unique<AicpuSdmaEngine>();
     ASSERT_EQ(engine->Initialize(), BM_OK);
     dataOp.aicpuEngine_ = std::move(engine);
 
-    EXPECT_EQ(dataOp.CopyG2G(reinterpret_cast<void *>(0x4000U), reinterpret_cast<void *>(0x3000U), 4096U,
-                             COPY_AICPU_SDMA_FLAG, nullptr),
+    EXPECT_EQ(dataOp.CopyG2G(reinterpret_cast<void *>(0x4000U), reinterpret_cast<void *>(0x3000U), 4096U, 0, nullptr),
               BM_OK);
     EXPECT_EQ(g_fake.launchCount, 1U);
 
@@ -515,35 +514,10 @@ TEST_F(AicpuSdmaEngineTest, AicpuFlagRoutesG2GCopyToAicpuEngine)
     std::vector<uint64_t> sizes{4096U};
     auto params = MakeParams(sources, destinations, sizes);
     ExtOptions options{};
-    options.flags = COPY_AICPU_SDMA_FLAG;
     EXPECT_EQ(dataOp.BatchCopyG2G(params, options), BM_OK);
     EXPECT_EQ(g_fake.launchCount, 2U);
 
     dataOp.aicpuEngine_->UnInitialize();
-}
-
-TEST_F(AicpuSdmaEngineTest, AicpuFlagRejectedWhenEngineUnavailable)
-{
-    HostDataOpSDMA dataOp;
-    EXPECT_EQ(dataOp.CopyG2G(reinterpret_cast<void *>(0x4000U), reinterpret_cast<void *>(0x3000U), 4096U,
-                             COPY_AICPU_SDMA_FLAG, nullptr),
-              BM_NOT_SUPPORTED);
-
-    auto engine = std::make_unique<AicpuSdmaEngine>();
-    ASSERT_EQ(engine->Initialize(), BM_OK);
-    engine->UnInitialize();
-    dataOp.aicpuEngine_ = std::move(engine);
-    EXPECT_EQ(dataOp.CopyG2G(reinterpret_cast<void *>(0x4000U), reinterpret_cast<void *>(0x3000U), 4096U,
-                             COPY_AICPU_SDMA_FLAG, nullptr),
-              BM_NOT_SUPPORTED);
-
-    std::vector<void *> sources{reinterpret_cast<void *>(0x3000U)};
-    std::vector<void *> destinations{reinterpret_cast<void *>(0x4000U)};
-    std::vector<uint64_t> sizes{4096U};
-    auto params = MakeParams(sources, destinations, sizes);
-    ExtOptions options{};
-    options.flags = COPY_AICPU_SDMA_FLAG;
-    EXPECT_EQ(dataOp.BatchCopyG2G(params, options), BM_NOT_SUPPORTED);
 }
 
 TEST_F(AicpuSdmaEngineTest, InitializeFailsWhenChannelInfoInvalid)

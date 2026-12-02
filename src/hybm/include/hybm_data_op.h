@@ -25,8 +25,6 @@ extern "C" {
 #define COPY_EXTEND_FLAG (1UL << (1))
 /** A3: AIV submits SDMA SQEs; mutually exclusive with COPY_EXTEND_FLAG. */
 #define COPY_AIV_DIRECT_SDMA_FLAG (1UL << (3))
-/** A3: AICPU submits SDMA SQEs for synchronous G2G; async or external stream calls ignore it. */
-#define COPY_AICPU_SDMA_FLAG (1UL << (4))
 /**
  * @brief copies <i>count</i> bytes from memory area <i>src</i> to memory area <i>dest</i>.
  * @param e                [in] entity created by hybm_create_entity

@@ -58,9 +58,6 @@ class _Case:
     def local(self):
         return self.rank.buffer(self.phase.local_mem)[: self.length]
 
-    def _flags(self):
-        return self.phase.sdma_flags(self.rank.params.sdma_aicpu)
-
     def prepare_initiator(self):
         self.remote = self.rank.slot(self.peer, self.phase.peer_mem)
         writer = self.phase.op == "write"
@@ -73,7 +70,6 @@ class _Case:
             "sizes": [self.size] * self.batch,
             "count": self.batch,
             "type": _COPY_TYPE[(self.phase.op, self.phase.local_mem)],
-            "flags": self._flags(),
         }
         if writer:
             self._fill_local(self.expected)
@@ -86,7 +82,7 @@ class _Case:
         staging.copy_(self.expected)
         torch.npu.synchronize()
         own = self.rank.slot(self.rank.rank_id, self.phase.peer_mem)
-        ret = self.rank.handle.copy_data(staging.data_ptr(), own, self.length, bm.BmCopyType.L2G, self._flags())
+        ret = self.rank.handle.copy_data(staging.data_ptr(), own, self.length, bm.BmCopyType.L2G)
         require_ok(ret, f"seed own slot rank={self.rank.rank_id} length={self.length}")
 
     def copy_batches(self, count):
@@ -106,7 +102,7 @@ class _Case:
         if self.phase.op == "write":
             self._fill_local(_POISON)
             copy_type = _COPY_TYPE[("write", self.phase.local_mem)]
-            ret = self.rank.handle.copy_data(self.local.data_ptr(), self.remote, self.length, copy_type, self._flags())
+            ret = self.rank.handle.copy_data(self.local.data_ptr(), self.remote, self.length, copy_type)
             require_ok(ret, "poison target slot")
             self._fill_local(self.expected)
         else:
@@ -116,7 +112,7 @@ class _Case:
         if self.phase.op == "write":
             self._fill_local(_POISON)
             read_back = _COPY_TYPE[("read", self.phase.local_mem)]
-            ret = self.rank.handle.copy_data(self.remote, self.local.data_ptr(), self.length, read_back, self._flags())
+            ret = self.rank.handle.copy_data(self.remote, self.local.data_ptr(), self.length, read_back)
             require_ok(ret, "verify read back")
         wrong = wrong_bytes(self.expected, self.local.cpu())
         if wrong:
