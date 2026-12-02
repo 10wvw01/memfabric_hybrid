@@ -1019,8 +1019,16 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
     std::unordered_map<uint32_t, CopyDescriptor> localed{};
     std::unordered_map<uint32_t, CopyDescriptor> registered{};
     std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    uint64_t totalBytes = 0;
+    for (uint32_t i = 0; i < params.batchSize; ++i) {
+        totalBytes += params.dataSizes[i];
+    }
+    // 记录本批字节数；×1000 与 memcache 侧 TP_MMC_LOCAL_BATCH_GET_SIZE 口径一致，dump 的 us 列即 KB。
+    TP_TRACE_RECORD(TP_HYBM_RDMA_BATCH_BYTES, totalBytes * 1000ULL, 0);
+    TP_TRACE_BEGIN(TP_HYBM_RDMA_CLASSIFY);
     ClassifyDataAddr(params.destinations, params.sources, params.dataSizes, params.batchSize, registered, localed,
                      notRegistered, options.destRankId);
+    TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
     // 先写异步
     std::set<uint32_t> asyncSubmittedRanks{};
@@ -1076,8 +1084,16 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
     std::unordered_map<uint32_t, CopyDescriptor> localed{};
     std::unordered_map<uint32_t, CopyDescriptor> registered{};
     std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    uint64_t totalBytes = 0;
+    for (uint32_t i = 0; i < params.batchSize; ++i) {
+        totalBytes += params.dataSizes[i];
+    }
+    // 记录本批字节数；×1000 与 memcache 侧 TP_MMC_LOCAL_BATCH_GET_SIZE 口径一致，dump 的 us 列即 KB。
+    TP_TRACE_RECORD(TP_HYBM_RDMA_BATCH_BYTES, totalBytes * 1000ULL, 0);
+    TP_TRACE_BEGIN(TP_HYBM_RDMA_CLASSIFY);
     ClassifyDataAddr(params.sources, params.destinations, params.dataSizes, params.batchSize, registered, localed,
                      notRegistered, options.srcRankId);
+    TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
     // 先写异步
     std::set<uint32_t> asyncSubmittedRanks{};

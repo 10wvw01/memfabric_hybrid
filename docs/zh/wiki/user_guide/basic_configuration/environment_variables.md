@@ -51,7 +51,7 @@
 | `MF_HCOM_RQ_SIZE` | 无                                                  | HCOM接收队列大小，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `MF_HCOM_PREPOST_SIZE` | 无                                                  | HCOM预投递大小，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `MF_HCOM_MAX_SEND_RECV_DATA_CNT` | 无                                                  | HCOM最大发送接收数据计数，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `MF_HYBM_RDMA_USE_AICPU` | 1                                                  | 设置为1时，device_rdma协议使用AICPU算子下发方式进行传输，设置为0时走非AICPU传输通道。注意：当同时设置MF_HYBM_RDMA_USE_HCOMM时，优先走HCOMM传输                                                                                                                                                                                                         |
+| `MF_HYBM_RDMA_USE_AICPU` | 1                                                  | 设置为1时，device_rdma协议使用AICPU算子下发方式进行传输，设置为0时走非AICPU传输通道；proxy 角色（独立部署，dram=0）的 RDMA 提交同样受该开关控制。注意：当同时设置MF_HYBM_RDMA_USE_HCOMM时，优先走HCOMM传输                                                                                                                                                                                                         |
 | `MF_HYBM_SDMA_AICPU_CHANNEL_COUNT` | 48 | AICPU SDMA 单批次并行使用的 STARS channel 数量上限，有效范围1-48，A3 同步 G2G 默认走 AICPU SDMA 时生效。实际数量按本批 SQE 数与通道环深自动选择：每通道不超过环深减 2 个 SQE，避免 kernel 内刷环等待；每通道至少分摊 8 个描述符，摊薄 doorbell 开销；且不超过本批描述符数。 |
 
 ## 构建时环境变量
@@ -143,7 +143,19 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 
 - 仅在 `HYBM_TYPE_HOST_INITIATE`（非 `HYBM_TYPE_AI_CORE_INITIATE`）路径生效；`AI_CORE_INITIATE` 本身已使用 `FixedRanksQpManager`（同样走 AI QP）。
 - 仅作用于 native RDMA；当 `MF_HYBM_RDMA_USE_HCOMM=1` 且 CANN ≥ 9.1 时，`DEVICE_RDMA` 已改走 HCOMM，本开关不生效。
-- 初版状态：AI QP 创建与设备侧队列信息下发已实现；数据面（AICPU kernel 下发与完成检测）仍在推进中。
+- AICPU kernel 需先安装：`mfcli kernel install`，安装后 `mfcli kernel info` 应显示 `state: installed`；未安装时加载 kernel 失败，自动回退 host 提交。
+
+#### proxy 角色（独立部署）的提交路径
+
+proxy 角色（dram=0、hbm=0，`RdmaProxyTransportManager`）同样受 `MF_HYBM_RDMA_USE_AICPU` 控制：
+
+| `MF_HYBM_RDMA_USE_AICPU` | 提交方式 | 说明 |
+|-------------------------|---------|------|
+| 0 | host 逐笔提交 | 每笔 WR 在 `transferMutex` 内提交，并在 per-rank link 锁内完成 fence/notify 等待 |
+| 1（默认）| AICPU 直发 | AI QP + kernel 内构造 WQE；提交后在 per-rank link 锁内等待本批完成再返回，与融合模式（`RdmaAicpuTransportManager`）一致 |
+
+- proxy 侧初始化失败（例如 kernel 加载失败或无法查询 notify MR）时，自动回退 host 逐笔提交。AI QP 在建链阶段创建，创建失败会导致该 provider 链路建立失败。
+- 多读线程共享同一 provider rank 时仍在该 provider 的 link 锁上串行（两档一致）：AICPU 直发只是把 WQE 构造与门铃下沉到 kernel，不允许同一 QP 上的多批并发。
 
 ### A5（Ascend 950）URMA通道
 

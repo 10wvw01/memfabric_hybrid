@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -21,6 +22,11 @@
 
 #include "hybm_transport_manager.h"
 #include "rdma_provider_device.h"
+#include "hybm_acl_notify.h"
+#include "hybm_rdma_aicpu.h"
+#include "hybm_kernel_hepler.h"
+#include "device_chip_info.h"
+#include "vendor/ascend/acl_rt_def.h"
 
 namespace ock {
 namespace mf {
@@ -77,6 +83,28 @@ private:
         uint64_t notifySourceAddr{0};
         uint32_t notifySourceRkey{0};
         bool pendingWait{false};
+        // AICPU 直发（AI QP）场景：device 侧 QP 地址、SQ doorbell 寄存器地址与深度
+        uint64_t aiQpAddr{0};
+        uint64_t doorbellAddr{0};
+        uint32_t dbIndex{0};
+        uint32_t sqDepth{0};
+    };
+    struct AicpuPending {
+        bool pending{false};
+        uint32_t rankId{0};
+        uint64_t outAddr{0};
+        uint32_t expectedPosted{0};
+        uint32_t sqId{0};
+        uint32_t sqStreamId{0};
+        uint32_t devId{0};
+    };
+    struct DoorbellStream {
+        ~DoorbellStream();
+        void Reset();
+
+        void *stream{nullptr};
+        uint32_t sqId{0};
+        uint32_t streamId{0};
     };
     Result ConnectProvider(uint32_t rankId, const TransportRankPrepareInfo &info);
     bool FindRegister(uint64_t addr, RegisterEntry &entry);
@@ -85,6 +113,14 @@ private:
     Result RemoteBatchIO(uint32_t rankId, const CopyDescriptor &descriptor, bool write);
     std::shared_ptr<std::mutex> LinkMutexFor(uint32_t rankId);
     void InvalidateLinkLocked(uint32_t rankId);
+    // AICPU 直发：AI QP + AICPU kernel 提交，host 只敲一次的路径
+    bool InitAicpu();
+    void CloseAicpu();
+    int SubmitAicpuBatch(uint32_t rankId, const DirectLink &link, const std::vector<uint64_t> &localDvas,
+                         const std::vector<uint32_t> &lkeys, const std::vector<uint64_t> &remoteAddrs,
+                         const std::vector<uint64_t> &sizes, bool write);
+    int EnsureAicpuNotify();
+    int ReadAndCheckAicpuOut(uint32_t rankId);
 
 private:
     bool closeFailed_{false};
@@ -100,6 +136,24 @@ private:
     std::vector<RegisterEntry> registers_;
     std::unordered_map<uint32_t, DirectLink> links_;
     std::unordered_map<uint32_t, TransportRankPrepareInfo> preparedProviders_;
+
+    bool useAicpu_{false};
+    aclrtBinHandle aicpuBin_{nullptr};
+    DeviceFuncHandles aicpuPostSend_{};
+    std::shared_ptr<DeviceChipInfo> deviceChipInfo_;
+    uint64_t notifyBlockAddr_{0};
+    uint32_t notifyLkey_{0};
+    uint32_t aicpuMaxSendNum_{1024U};
+    std::atomic<uint64_t> wrIdx_{0};
+    // AICPU 资源代际：Init/Close 时递增，用于判定 thread_local 缓存是否属于当前这次初始化。
+    // Close 只能清理调用线程的 thread_local，其它线程的缓存靠代际比对失效。
+    static std::atomic<uint64_t> aicpuGeneration_;
+    static thread_local HybmAclNotifyPtr aicpuNotify_;
+    static thread_local RdmaProxyTransportManager *aicpuNotifyOwner_;
+    static thread_local uint64_t aicpuNotifyGeneration_;
+    static thread_local uint64_t aicpuBufferGeneration_;
+    static thread_local AicpuPending aicpuPending_;
+    static thread_local DoorbellStream aicpuDoorbell_;
 };
 
 } // namespace device

@@ -18,6 +18,7 @@
 #include "vendor/ascend/dl_hccp_api.h"
 #include "hybm_define.h"
 #include "hybm_logger.h"
+#include "hybm_ptracer.h"
 
 namespace ock {
 namespace mf {
@@ -272,12 +273,16 @@ bool RdmaProviderCompletion::WaitFenceNotify()
 bool RdmaProviderCompletion::WaitRuntimeNotify()
 {
     // Runtime v9.1.0 forwards this value unchanged to the seconds-based notify-wait SQE.
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_NOTIFY_SYNC);
     auto ret = VendorApi::Api()->WaitAndResetNotify(notify_, stream_, PROVIDER_NOTIFY_WAIT_TIMEOUT_SECONDS);
+    TP_TRACE_END(TP_HYBM_PROVIDER_NOTIFY_SYNC, ret == BM_OK ? 0 : 1);
     if (ret != BM_OK) {
         BM_LOG_ERROR("provider completion notify wait failed, deviceId=" << userId_ << " ret=" << ret);
         return false;
     }
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_STREAM_SYNC);
     ret = VendorApi::Api()->SynchronizeStream(stream_);
+    TP_TRACE_END(TP_HYBM_PROVIDER_STREAM_SYNC, ret == BM_OK ? 0 : 1);
     if (ret != BM_OK) {
         BM_LOG_ERROR("provider completion stream wait failed, deviceId=" << userId_ << " ret=" << ret);
         return false;
@@ -322,12 +327,16 @@ bool RdmaProviderCompletion::WaitNativeNotify()
     sqe.header.rt_stream_id = static_cast<uint16_t>(nativeStream_->GetId());
     sqe.notify_id = notifyId_;
     sqe.timeout = PROVIDER_NOTIFY_WAIT_TIMEOUT_SECONDS;
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_NOTIFY_SQE);
     auto ret = nativeStream_->SubmitTasks(task);
+    TP_TRACE_END(TP_HYBM_PROVIDER_NOTIFY_SQE, ret == BM_OK ? 0 : 1);
     if (ret != BM_OK) {
         BM_LOG_ERROR("provider native notify submission failed, ret=" << ret);
         return false;
     }
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_NOTIFY_SYNC);
     ret = nativeStream_->Synchronize();
+    TP_TRACE_END(TP_HYBM_PROVIDER_NOTIFY_SYNC, ret == BM_OK ? 0 : 1);
     if (ret != BM_OK) {
         BM_LOG_ERROR("provider native notify wait failed, ret=" << ret);
         return false;

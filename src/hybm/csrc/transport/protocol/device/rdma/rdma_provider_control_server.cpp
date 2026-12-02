@@ -29,6 +29,7 @@
 
 #include "hybm_logger.h"
 #include "hybm_networks_common.h"
+#include "hybm_ptracer.h"
 #include "mf_scope_guard.h"
 #include "provider_control_io.h"
 #include "rdma_provider_control_server.h"
@@ -276,7 +277,9 @@ void RdmaProviderControlServer::AcceptLoop()
         }
         int fd = accept(listenFd_, nullptr, nullptr);
         if (fd >= 0) {
+            TP_TRACE_BEGIN(TP_HYBM_PROVIDER_HANDSHAKE);
             HandleClient(fd, removalGeneration);
+            TP_TRACE_END(TP_HYBM_PROVIDER_HANDSHAKE, 0);
         }
     }
 }

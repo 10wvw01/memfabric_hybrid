@@ -12,6 +12,7 @@
 
 #include "hybm_data_op_host_shm.h"
 
+#include "hybm_ptracer.h"
 #include "vendor/vendor_api.h"
 
 namespace ock {
@@ -196,13 +197,22 @@ Result HostDataOpHostShm::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
         BM_LOG_ERROR("batch data copy invalid direction for host shm: " << direction);
         return BM_INVALID_PARAM;
     }
+    TP_TRACE_BEGIN(TP_HYBM_HOST_SHM_BATCH);
+    TP_TRACE_BEGIN(TP_HYBM_HOST_SHM_TRANSFORM);
+    Result transformRet = BM_OK;
     for (uint32_t i = 0; i < params.batchSize; i++) {
-        auto transformRet = TryTransformVa(params.sources[i], params.destinations[i], direction);
+        transformRet = TryTransformVa(params.sources[i], params.destinations[i], direction);
         if (transformRet != BM_OK) {
-            return transformRet;
+            break;
         }
     }
+    TP_TRACE_END(TP_HYBM_HOST_SHM_TRANSFORM, transformRet == BM_OK ? 0 : 1);
+    if (transformRet != BM_OK) {
+        TP_TRACE_END(TP_HYBM_HOST_SHM_BATCH, 1);
+        return transformRet;
+    }
     Result ret;
+    TP_TRACE_BEGIN(TP_HYBM_HOST_SHM_COPY);
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:
         case HYBM_GLOBAL_HOST_TO_LOCAL_HOST:
@@ -219,6 +229,8 @@ Result HostDataOpHostShm::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
             BM_LOG_ERROR("batch data copy invalid direction for host shm: " << direction);
             ret = BM_INVALID_PARAM;
     }
+    TP_TRACE_END(TP_HYBM_HOST_SHM_COPY, ret == BM_OK ? 0 : 1);
+    TP_TRACE_END(TP_HYBM_HOST_SHM_BATCH, ret == BM_OK ? 0 : 1);
     return ret;
 }
 

@@ -55,6 +55,14 @@ namespace {
 
 constexpr uint32_t PROVIDER_MR_ACCESS = 7;
 constexpr uint32_t QP_MODE = 4;
+// AI QP（AICPU 直发）参数，与 AicpuJoinableRanksQpManager 保持一致
+constexpr uint32_t AI_QP_VERSION = 1;
+constexpr uint32_t AI_SEND_CQ_DEPTH = 8192;
+constexpr uint32_t AI_RECV_CQ_DEPTH = 128;
+constexpr uint32_t AI_MAX_SEND_WR = 8192;
+constexpr uint32_t AI_MAX_RECV_WR = 128;
+constexpr uint32_t AI_MAX_SEND_SGE = 1;
+constexpr uint32_t AI_MAX_RECV_SGE = 1;
 constexpr int HDC_TYPE_RDMA = 6;
 constexpr int HDC_TYPE_RDMA_V2 = 18;
 
@@ -355,22 +363,27 @@ bool RdmaProviderDeviceContext::Open(uint32_t userDeviceId, uint32_t rankCount)
 
 bool RdmaProviderDevice::RegisterMr(void *addr, uint64_t size, bool isHbm, HccpMrInfo &info, void *&mrHandle)
 {
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_REGISTER_MR);
     if (addr == nullptr || size == 0) {
         BM_LOG_ERROR("provider invalid memory registration, addr=" << addr << " size=" << size);
+        TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 1);
         return false;
     }
     if (context == nullptr || rdmaHandle == nullptr) {
         BM_LOG_ERROR("provider MR registration requires an open device, deviceId=" << userId);
+        TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 1);
         return false;
     }
     if (VendorApi::Api()->SetDevice(static_cast<int32_t>(userId)) != BM_OK) {
         BM_LOG_ERROR("provider set device for MR failed, deviceId=" << userId);
+        TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 1);
         return false;
     }
     void *deviceAddr = addr;
     if (!isHbm) {
         if (DlHalApi::HalHostRegister(addr, size, HOST_MEM_MAP_DEV, logicId, &deviceAddr) != BM_OK) {
             BM_LOG_ERROR("provider HalHostRegister failed, addr=" << addr << " size=" << size);
+            TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 1);
             return false;
         }
     }
@@ -390,10 +403,12 @@ bool RdmaProviderDevice::RegisterMr(void *addr, uint64_t size, bool isHbm, HccpM
                 cleanupBlocked_ = true;
             }
         }
+        TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 1);
         return false;
     }
     BM_LOG_INFO("MR registered, phy=" << phyId << " hbm=" << isHbm << " addr=" << deviceAddr << " size=" << size
                                       << " lkey=" << info.lkey << " rkey=" << info.rkey);
+    TP_TRACE_END(TP_HYBM_PROVIDER_REGISTER_MR, 0);
     return true;
 }
 
@@ -488,6 +503,63 @@ bool RdmaProviderDevice::CreateQp(void *&qpHandle, TypicalQp &localQp)
     return true;
 }
 
+bool RdmaProviderDevice::CreateAiQp(void *&qpHandle, TypicalQp &localQp, HccpAiQpInfo &aiInfo)
+{
+    std::lock_guard<std::mutex> guard(qpMutex);
+    qpHandle = nullptr;
+    aiInfo = HccpAiQpInfo{};
+    if (cleanupBlocked_) {
+        BM_LOG_ERROR("provider AI QP creation blocked by pending cleanup, deviceId=" << userId);
+        return false;
+    }
+    std::unique_lock<std::mutex> contextLock;
+    if (context != nullptr) {
+        contextLock = std::unique_lock<std::mutex>(context->transferMutex);
+        if (context->completionCleanupBlocked.load()) {
+            BM_LOG_ERROR("provider AI QP creation blocked by shared completion cleanup, deviceId=" << userId);
+            return false;
+        }
+    }
+    const auto ret = VendorApi::Api()->SetDevice(static_cast<int32_t>(userId));
+    if (rdmaHandle == nullptr || ret != BM_OK) {
+        BM_LOG_ERROR("provider AI QP creation requires a bound device, deviceId=" << userId << " ret=" << ret);
+        return false;
+    }
+    HccpQpExtAttrs attrs{};
+    attrs.qpMode = QP_MODE;
+    attrs.version = AI_QP_VERSION;
+    attrs.cqAttr.sendCqDepth = AI_SEND_CQ_DEPTH;
+    attrs.cqAttr.recvCqDepth = AI_RECV_CQ_DEPTH;
+    attrs.qp_attr.cap.max_send_wr = AI_MAX_SEND_WR;
+    attrs.qp_attr.cap.max_recv_wr = AI_MAX_RECV_WR;
+    attrs.qp_attr.cap.max_send_sge = AI_MAX_SEND_SGE;
+    attrs.qp_attr.cap.max_recv_sge = AI_MAX_RECV_SGE;
+    attrs.qp_attr.qp_type = IBV_QPT_RC;
+    const auto qos = GetDeviceRdmaQos();
+    const auto createRet = DlHccpApi::RaQpAiCreate(rdmaHandle, attrs, aiInfo, qpHandle);
+    if (createRet != BM_OK || qpHandle == nullptr) {
+        BM_LOG_ERROR("provider RaQpAiCreate failed, deviceId=" << userId << " phyId=" << phyId << " ret=" << createRet);
+        return false;
+    }
+    QpAttr attr{};
+    auto attrRet = DlHccpApi::RaGetQpAttr(qpHandle, attr);
+    if (attrRet != BM_OK) {
+        BM_LOG_ERROR("provider AI QP RaGetQpAttr failed, phyId=" << phyId << " ret=" << attrRet);
+        if (contextLock.owns_lock()) {
+            contextLock.unlock();
+        }
+        DestroyQp(qpHandle);
+        qpHandle = nullptr;
+        return false;
+    }
+    FillTypicalQp(attr, localQp, qos);
+    BM_LOG_INFO("AI QP created, phy=" << phyId << " aiQpAddr=0x" << std::hex << aiInfo.aiQpAddr << std::dec
+                                      << " sqIndex=" << aiInfo.sqIndex << " dbIndex=" << aiInfo.dbIndex
+                                      << " sqDepth=" << aiInfo.data_plane_info.sq.depth << " dbReg=0x" << std::hex
+                                      << aiInfo.data_plane_info.sq.db_reg << std::dec);
+    return true;
+}
+
 bool RdmaProviderDevice::ModifyQp(void *qpHandle, TypicalQp &localQp, TypicalQp &remoteQp)
 {
     if (qpHandle == nullptr) {
@@ -525,6 +597,7 @@ bool RdmaProviderDevice::GetNotifySource(uint64_t &addr, uint32_t &rkey)
     return true;
 }
 
+// 仅 proxy 侧调用（host 提交路径，AICPU 关闭或回退时才会走到）；provider 进程只注册内存和建链，不提交数据。
 bool RdmaProviderDevice::SubmitTransfer(void *qpHandle, uint64_t localDva, uint32_t lkey, uint64_t remoteAddr,
                                         uint32_t rkey, uint64_t size, bool write)
 {
@@ -532,7 +605,9 @@ bool RdmaProviderDevice::SubmitTransfer(void *qpHandle, uint64_t localDva, uint3
         BM_LOG_ERROR("provider invalid transfer, phyId=" << phyId << " size=" << size);
         return false;
     }
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_SUBMIT_LOCK);
     std::lock_guard<std::mutex> lock(context->transferMutex);
+    TP_TRACE_END(TP_HYBM_PROVIDER_SUBMIT_LOCK, 0);
     if (VendorApi::Api()->SetDevice(static_cast<int32_t>(userId)) != BM_OK) {
         BM_LOG_ERROR("provider set device for transfer failed, deviceId=" << userId);
         return false;
@@ -563,15 +638,21 @@ bool RdmaProviderDevice::SubmitTransfer(void *qpHandle, uint64_t localDva, uint3
     wr.op = write ? 0U : 4U;
     wr.send_flag = RA_SEND_SIGNALED;
     send_wr_rsp rsp{};
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_SEND_WR);
     auto sendRet = DlHccpApi::RaTypicalSendWr(qpHandle, wr, rsp);
+    TP_TRACE_END(TP_HYBM_PROVIDER_SEND_WR, sendRet == BM_OK ? 0 : 1);
     if (sendRet != BM_OK) {
         BM_LOG_ERROR("provider RaTypicalSendWr failed, phyId=" << phyId << " write=" << write << " ret=" << sendRet);
         return false;
     }
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_DOORBELL);
     if (completion->UsesNativeStream()) {
-        return completion->SubmitNativeDoorbell(rsp);
+        const bool nativeOk = completion->SubmitNativeDoorbell(rsp);
+        TP_TRACE_END(TP_HYBM_PROVIDER_DOORBELL, nativeOk ? 0 : 1);
+        return nativeOk;
     }
     auto ret = VendorApi::Api()->RDMADBSend(rsp.db.db_index, rsp.db.db_info, context->stream);
+    TP_TRACE_END(TP_HYBM_PROVIDER_DOORBELL, ret == 0 ? 0 : 1);
     if (ret != 0) {
         BM_LOG_ERROR("provider rtRDMADBSend failed, ret=" << ret);
         return false;
@@ -591,7 +672,9 @@ bool RdmaProviderDevice::WaitTransfer(void *qpHandle, uint64_t notifySourceAddr,
     }
     RdmaProviderCompletion *completion = nullptr;
     {
+        TP_TRACE_BEGIN(TP_HYBM_PROVIDER_WAIT_LOCK);
         std::lock_guard<std::mutex> lock(context->transferMutex);
+        TP_TRACE_END(TP_HYBM_PROVIDER_WAIT_LOCK, 0);
         if (VendorApi::Api()->SetDevice(static_cast<int32_t>(userId)) != BM_OK) {
             BM_LOG_ERROR("provider set device for completion failed, deviceId=" << userId);
             return false;
@@ -604,18 +687,26 @@ bool RdmaProviderDevice::WaitTransfer(void *qpHandle, uint64_t notifySourceAddr,
         completion = found->second.get();
         if (!completion->UsesNativeStream()) {
             // 数据 WR 的 doorbell 走运行时 stream，先把它落盘再发 fence 读。
+            TP_TRACE_BEGIN(TP_HYBM_PROVIDER_STREAM_SYNC);
             auto ret = VendorApi::Api()->SynchronizeStream(context->stream);
+            TP_TRACE_END(TP_HYBM_PROVIDER_STREAM_SYNC, ret == 0 ? 0 : 1);
             if (ret != 0) {
                 BM_LOG_ERROR("provider rtStreamSynchronize failed, phyId=" << phyId << " ret=" << ret);
                 return false;
             }
         }
-        if (!completion->SubmitFenceRead(qpHandle, notifySourceAddr, notifySourceRkey)) {
+        TP_TRACE_BEGIN(TP_HYBM_PROVIDER_FENCE_POST);
+        const bool fenceOk = completion->SubmitFenceRead(qpHandle, notifySourceAddr, notifySourceRkey);
+        TP_TRACE_END(TP_HYBM_PROVIDER_FENCE_POST, fenceOk ? 0 : 1);
+        if (!fenceOk) {
             return false;
         }
     }
     // notify 等待在锁外进行：不同 QP 的等待互不阻塞。
-    return completion->WaitFenceNotify();
+    TP_TRACE_BEGIN(TP_HYBM_PROVIDER_FENCE_WAIT);
+    const bool waitOk = completion->WaitFenceNotify();
+    TP_TRACE_END(TP_HYBM_PROVIDER_FENCE_WAIT, waitOk ? 0 : 1);
+    return waitOk;
 }
 
 bool RdmaProviderDevice::TryDestroyQp(void *&qpHandle)
