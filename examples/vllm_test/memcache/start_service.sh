@@ -8,13 +8,13 @@
 #
 # Options:
 #   --device-ids <a,b>          NPU visible devices (default: 6,7)
-#   --tp <N>                    tensor parallel size (default: 2)
+#   --tp 2                      tensor parallel size (fixed at 2)
 #   --port <PORT>               vLLM server port (default: 4077)
 #   --gpu-mem-util <float>      GPU memory utilization (default: 0.80)
 #   --model <PATH>              model path (required, or set MMC_TEST_VLLM_MODEL_PATH)
 #   --served-model-name <NAME>  served model name (default: Qwen3.6-35B-A3B)
 #   --memcache-dir <DIR>        memcache repo dir (default: /workspace/memcache-v121-test)
-#   --config <PATH>             MMC_LOCAL_CONFIG_PATH (default: selected by --tp)
+#   --config <PATH>             MMC_LOCAL_CONFIG_PATH (default: mmc-local-integration-2rank.conf)
 #   --detach                    run services detached with setsid (survives shell exit)
 #   --meta-only                 start only MetaService (skip vLLM)
 #   --help                      show help
@@ -25,9 +25,6 @@
 #
 #   # Detached: services survive shell exit
 #   bash start_service.sh --device-ids 6,7 --detach
-#
-#   # 4-rank TP=4
-#   bash start_service.sh --device-ids 0,1,2,3 --tp 4
 
 set -euo pipefail
 
@@ -73,12 +70,11 @@ if [[ -z "$MODEL_PATH" ]]; then
 fi
 
 if [[ -z "$LOCAL_CONFIG" ]]; then
-    case "$TP_SIZE" in
-        1) LOCAL_CONFIG="$PKG_DIR/cases/config/mmc-local-integration-1rank.conf" ;;
-        2) LOCAL_CONFIG="$PKG_DIR/cases/config/mmc-local-integration.conf" ;;
-        4) LOCAL_CONFIG="$PKG_DIR/cases/config/mmc-local-integration-4rank.conf" ;;
-        *) echo "[ERROR] TP=$TP_SIZE 需要通过 --config 指定配置"; exit 1 ;;
-    esac
+    LOCAL_CONFIG="$PKG_DIR/cases/config/mmc-local-integration-2rank.conf"
+fi
+if [[ "$TP_SIZE" != "2" ]]; then
+    echo "[ERROR] 当前仅支持 --tp 2 (TP=2-only); 得到: $TP_SIZE" >&2
+    exit 1
 fi
 CONFIG_WORLD_SIZE=$(awk -F= '
     /^[[:space:]]*ock[.]mmc[.]local_service[.]world_size[[:space:]]*=/ {
