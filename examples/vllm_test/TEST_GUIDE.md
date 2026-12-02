@@ -35,7 +35,7 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 
 ## MemCache 与原生 prefix cache 的 vLLM 集成测试
 
-当前主测试文件是 [`vllm_integration_test.py`](memcache/cases/python/memcache/integration/vllm_integration_test.py)。
+当前主测试文件是 [`vllm_simple_test.py`](memcache/cases/python/memcache/integration/vllm_simple_test.py)。
 每种模型和 TP 配置包含五项：原有四项 MemCache 验证，以及不使用外部 connector 的原生 prefix cache 对照。
 各模型和 TP 的实测完成情况见结果报告。
 TTFT 采样使用 4096 输入 token、生成 1 token、1 次预热和 10 次正式测量；完整启动参数以迁移报告为准。
