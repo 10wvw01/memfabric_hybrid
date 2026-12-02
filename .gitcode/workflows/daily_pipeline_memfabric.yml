@@ -2,7 +2,7 @@ name: daily_pipeline_memfabric
 
 on:
   schedule:
-    - cron: "00 23 * * *"
+    - cron: "00 22 * * *"
 
 env:
   AK_ASCEND: ${{ secrets.AK_ASCEND }}
