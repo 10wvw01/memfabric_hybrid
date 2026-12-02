@@ -298,12 +298,12 @@ P50为本轮样本中位数。下表记录共享服务器上的首token延迟实
 examples/vllm_test/memcache/README.md
 examples/vllm_test/memcache/cases/config/mmc-local-integration-1rank.conf
 examples/vllm_test/memcache/cases/config/mmc-local-integration-4rank.conf
-examples/vllm_test/memcache/cases/config/mmc-local-integration.conf
-examples/vllm_test/memcache/cases/python/memcache/integration/vllm_integration_test.py
+examples/vllm_test/memcache/cases/config/mmc-local-integration-2rank.conf
+examples/vllm_test/memcache/cases/python/memcache/integration/vllm_simple_test.py
 examples/vllm_test/memcache/docs/error_analysis_report.md
 examples/vllm_test/memcache/docs/vllm_024_migration_results.md
 examples/vllm_test/memcache/docs/vllm_ttft_test_issues.md
-examples/vllm_test/memcache/docs/vllm_ttft_test_report.md
+examples/vllm_test/memcache/docs/vllm_simple_test_report.md
 examples/vllm_test/memcache/run_test.sh
 examples/vllm_test/memcache/setup.sh
 examples/vllm_test/memcache/start_service.sh
