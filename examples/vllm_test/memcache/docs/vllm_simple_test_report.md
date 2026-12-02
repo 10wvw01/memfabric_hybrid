@@ -1,6 +1,6 @@
 # MemCache vLLM TTFT 性能测试报告
 
-本文记录 MemCache 1.2.1 在 Ascend 310P3 NPU 上对接 vLLM 0.24 的 TTFT 功能验证结果。vllm_simple_test 使用 Qwen3.6-35B-A3B-w8a8 模型在 TP=2 下三种存储规格（integration / largecap / puredram）的不同命中率（0% / 50% / 100%）端到端 TTFT。测试用例与运行方式见 [README](../README.md)。
+本文记录 MemCache 1.2.1 在 Ascend 310P3 NPU 上对接 vLLM 0.24 的 TTFT 功能验证结果。vllm_simple_test 使用 Qwen3.6-35B-A3B-w8a8 模型在 TP=2 下两种存储规格（integration / puredram）的不同命中率（0% / 50% / 100%）端到端 TTFT。测试用例与运行方式见 [README](../README.md)。
 
 ## 1. 概述
 
@@ -24,7 +24,7 @@
 | NPU 型号 | Ascend 310P3（Atlas 300I Duo） |
 | 使用设备 | dev2, dev3（同卡 die-pair, Bus 0000:41:00.0） |
 | HBM 容量 | 42 GB / device |
-| /dev/shm | 100 GB（largecap/puredram 各需 10 GB×2） |
+| /dev/shm | 100 GB（puredram 需 10 GB×2） |
 
 ### 2.2 软件
 
@@ -47,7 +47,7 @@
 
 ## 3. vllm_simple_test（全链路端到端 TTFT）
 
-启动真实 vLLM serve 进程（TP=2），通过 HTTP streaming API 度量请求发送到首 token 的时间。三种存储规格（integration / largecap / puredram）各自独立管理 MetaService 与 vLLM 生命周期，命中率由 `MMC_TEST_HIT_RATIO` 控制。
+启动真实 vLLM serve 进程（TP=2），通过 HTTP streaming API 度量请求发送到首 token 的时间。两种存储规格（integration / puredram）各自独立管理 MetaService 与 vLLM 生命周期，命中率由 `MMC_TEST_HIT_RATIO` 控制。
 
 测量方法（预填 + 打乱测量）：
 
@@ -62,7 +62,6 @@
 | 规格 | 协议 | HBM / DRAM（每 rank） | 配置文件 | gpu_memory_utilization |
 |------|------|----------------------|----------|----------------------|
 | integration | device_sdma | 2 GB + 2 GB | `cases/config/mmc-local-integration-2rank.conf` | 0.75 |
-| largecap | device_sdma | 3 GB + 10 GB | `cases/config/mmc-local-largecap-2rank.conf` | 0.75 |
 | puredram | host_shm | 0 + 10 GB | `cases/config/mmc-local-puredram-2rank.conf` | 0.75 |
 
 **测试参数**：
@@ -84,14 +83,13 @@
 | 规格 | 协议 | 命中率 0%（全 miss） | 命中率 50%（混合） | 命中率 100%（全命中） |
 |------|------|---:|---:|---:|
 | integration | device_sdma, 2GB HBM + 2GB DRAM | 2625.26 | 1446.89 | 270.50 |
-| largecap | device_sdma, 3GB HBM + 10GB DRAM | 2717.77 | 1456.60 | 1275.76 |
 | puredram | host_shm, 0 HBM + 10GB DRAM | 2673.20 | 1704.37 | 286.63 |
 
-三档命中率三规格全部 PASSED（actual 与 target 一致）。
+三档命中率两规格全部 PASSED（actual 与 target 一致）。
 
-- 命中率 0%：全部 miss，三规格平均 TTFT 2625~2718ms，差异约 3.5%（prefill 计算占主导）。
-- 命中率 50%：integration/largecap hit P50 约为 miss P50 的 1/9.6，平均 TTFT 降至 1447~1457ms；puredram 因纯 DRAM 路径 hit 延迟略高，平均 1704ms。
-- 命中率 100%：integration/puredram 平均 TTFT 降至 270~287ms（约为 0% 的 1/10），largecap 因 3GB HBM + 10GB DRAM 大容量路径 hit 延迟偏高（平均 1276ms）。
+- 命中率 0%：全部 miss，两规格平均 TTFT 2625~2673ms，差异约 1.8%（prefill 计算占主导）。
+- 命中率 50%：integration hit P50 约为 miss P50 的 1/9.6，平均 TTFT 降至 1447ms；puredram 因纯 DRAM 路径 hit 延迟略高，平均 1704ms。
+- 命中率 100%：integration/puredram 平均 TTFT 降至 270~287ms（约为 0% 的 1/10）。
 
 ---
 
@@ -110,7 +108,7 @@ export MMC_TEST_VLLM_MODEL_PATH=/home/models/Qwen3.6-35B-A3B-w8a8
 export MMC_TEST_VLLM_MODEL=Qwen3.6-35B-A3B
 cd /home/l30023043/memfabric_hybrid/examples/vllm_test/memcache
 
-# === 逐命中率跑三规格（0% / 50% / 100%）===
+# === 逐命中率跑两规格（0% / 50% / 100%）===
 for RATIO in 0.0 0.5 1.0; do
     MMC_TEST_HIT_RATIO=$RATIO bash run_test.sh \
         --memcache-dir /tmp/memcache \
@@ -125,9 +123,8 @@ done
 
 | 文件 | 说明 |
 |------|------|
-| `cases/python/memcache/integration/vllm_simple_test.py` | 三规格 TP=2 命中率可调 TTFT 功能验证（integration/largecap/puredram 各一项）；命中率由 `MMC_TEST_HIT_RATIO` 控制 |
+| `cases/python/memcache/integration/vllm_simple_test.py` | 两规格 TP=2 命中率可调 TTFT 功能验证（integration/puredram 各一项）；命中率由 `MMC_TEST_HIT_RATIO` 控制 |
 | `cases/config/mmc-local-integration-2rank.conf` | integration 配置（device_sdma, HBM=2GB, DRAM=2GB, world_size=2） |
-| `cases/config/mmc-local-largecap-2rank.conf` | largecap 配置（device_sdma, HBM=3GB, DRAM=10GB, world_size=2） |
 | `cases/config/mmc-local-puredram-2rank.conf` | puredram 配置（host_shm, HBM=0, DRAM=10GB, world_size=2） |
 | `pytest.ini` | pytest 配置：注册 `rank1`、`rank2`、`rank4`、`workload` marker |
 | `run_test.sh` | 测试运行脚本：预检 + manifest 校验 + 启动 MetaService + 执行 pytest；`--gpu-mem-util` 控制 GPU 显存利用率（默认 0.50） |

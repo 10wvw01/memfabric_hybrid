@@ -11,7 +11,7 @@ memcache/
 ├── README.md
 ├── setup.sh                 # 部署脚本：获取指定上游分支并构建安装
 ├── verify.sh                # 验证部署结果
-├── run_test.sh              # 统一测试运行脚本（workload / integration / largecap / puredram）
+├── run_test.sh              # 统一测试运行脚本（workload / integration / puredram）
 ├── check_env.sh             # 启动前驱动健康预检（256MB D2D 拷贝测延迟）
 ├── start_service.sh         # 启动 MetaService + vLLM（支持 --detach 后台模式）
 ├── pytest.ini               # pytest 配置（注册 marker：rank1 / rank2 / rank4 / workload）
@@ -21,14 +21,13 @@ memcache/
 │   ├── config/
 │   │   ├── mmc-local-workload.conf             # MemCache 工作负载测试配置
 │   │   ├── mmc-local-integration-2rank.conf          # vLLM 集成测试 2-rank 配置 (integration 规格)
-│   │   ├── mmc-local-largecap-2rank.conf       # 大容量配置 (3GB HBM + 10GB DRAM, TP=2)
 │   │   └── mmc-local-puredram-2rank.conf       # 纯 DRAM 配置 (0 HBM + 10GB DRAM, TP=2)
 │   └── python/memcache/
 │       ├── workload/                          # MemCache 工作负载测试（5 个核心场景）
 │       │   ├── prefill_ttft_test.py
 │       │   └── llm_workload_simulator.py
 │       └── integration/
-│           ├── vllm_simple_test.py       # 3 规格 TP=2 命中率可调 TTFT 功能验证（integration/largecap/puredram）
+│           ├── vllm_simple_test.py       # 2 规格 TP=2 命中率可调 TTFT 功能验证（integration/puredram）
 │           └── prefix_cache_ratio_test.py     # 共享前缀命中率 TTFT 脚本（复用 VLLMBenchmark）
 ├── aux_scripts/             # 辅助脚本（环境清理、故障复现）
 │   ├── clean_stale_env.sh
@@ -99,7 +98,6 @@ MemFabric 从 `GDD_ESCC/memfabric_hybrid.git` 获取 `trunk_for_escc_v1.2.0`，�
 |------|---------|-----------|---------|--------|--------|
 | MemCache 工作负载测试 | T_kv_cache 存储延迟 | 否 | `workload/` | workload | `workload` |
 | vLLM 集成测试 | 全链路 TTFT | 是 | `integration/` | integration | `rank1` / `rank2` / `rank4` |
-| 大容量 vLLM 集成 | 大容量全链路 TTFT | 是 | `integration/` | largecap | `rank4` |
 | 纯 DRAM vLLM 集成 | 纯 DRAM 全链路 TTFT | 是 | `integration/` | puredram | `rank4` |
 
 ### 全链路 TTFT 分解
@@ -139,15 +137,13 @@ vLLM 集成测试度量: 全链路 TTFT（含网络 + prefill + KV Cache + outpu
 | 测试 | 目的 | 方法 | marker |
 |---|---------|------|--------|
 | integration hit TTFT | 验证默认 device_sdma 数据通路（2GB HBM + 2GB DRAM） | 预填 + 打乱测量 hit/miss，记录 TTFT，并比较生成 token；命中率由 `MMC_TEST_HIT_RATIO` 控制 | `rank2` |
-| largecap hit TTFT | 验证大容量 device_sdma 数据通路（3GB HBM + 10GB DRAM） | 同上 | `rank2` |
 | puredram hit TTFT | 验证纯 DRAM（host_shm）数据通路（0 HBM + 10GB DRAM） | 同上 | `rank2` |
 
-### 三种规格命中率可调 TTFT 功能验证
+### 两种规格命中率可调 TTFT 功能验证
 
-integration / largecap / puredram 三种规格已整合进 `vllm_simple_test.py`，TP=2 下命中率通过 `MMC_TEST_HIT_RATIO` 灵活指定（默认 0.5 = 50%，范围 [0.0, 1.0]）。每个规格一个用例，共 3 个；每个用例独立管理 MetaService（切换协议/容量需重启）与 vLLM 生命周期：
+integration / puredram 两种规格已整合进 `vllm_simple_test.py`，TP=2 下命中率通过 `MMC_TEST_HIT_RATIO` 灵活指定（默认 0.5 = 50%，范围 [0.0, 1.0]）。每个规格一个用例，共 2 个；每个用例独立管理 MetaService（切换协议/容量需重启）与 vLLM 生命周期：
 
 - integration（`test_integration_hit_ttft`）：`mmc-local-integration-2rank.conf`，device_sdma + 2GB HBM + 2GB DRAM
-- largecap（`test_largecap_hit_ttft`）：`mmc-local-largecap-2rank.conf`，device_sdma + 3GB HBM + 10GB DRAM
 - puredram（`test_puredram_hit_ttft`）：`mmc-local-puredram-2rank.conf`，host_shm + 0 HBM + 10GB DRAM
 
 测量方法（预填 + 打乱测量）：预填 `round(r·N)` 个唯一 prompt（cache miss，兼作 miss 基线样本），再发 N 个请求（`round(r·N)` 个重发 hit + 剩余新 prompt miss，打乱顺序），逐个核对命中来源并记录 TTFT；最后校验命中后生成 token 与 miss 一致，验证数据通路功能正确性。
@@ -160,7 +156,7 @@ MemCache 的 100% 命中 TTFT 用例在每个完成请求之后调用 `POST /res
 
 | 测试 | 缓存处理 |
 |------|---------|
-| 100% 命中（integration / largecap / puredram，`MMC_TEST_HIT_RATIO=1.0`） | 先写后读相同输入，等待外部保存；每请求后重置本地缓存，确保命中来自外部 MemCache |
+| 100% 命中（integration / puredram，`MMC_TEST_HIT_RATIO=1.0`） | 先写后读相同输入，等待外部保存；每请求后重置本地缓存，确保命中来自外部 MemCache |
 
 100% 命中用例从 `/metrics` 读取 `vllm:prefix_cache_hits_total` 和 `vllm:external_prefix_cache_hits_total`，等待指标刷新并检查增量：命中请求的外部命中增量 >0、本地命中增量为 0，确认命中来自外部 MemCache 而非本地缓存。
 

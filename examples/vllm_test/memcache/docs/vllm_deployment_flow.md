@@ -65,27 +65,26 @@ bash verify.sh --memcache-dir /workspace/memcache \
 
 ## 5. 执行集成测试
 
+集成测试固定 TP=2，使用同卡两个 die。`--type integration` 依次跑 integration 和 puredram 两种规格（device_sdma / host_shm），命中率由 `MMC_TEST_HIT_RATIO` 控制（默认 0.5 = 50%）；`--type puredram` 只跑 puredram 规格。
+
 ```bash
-export MMC_TEST_PROMPT_TOKENS=4096 MMC_TEST_DECODE_MAX_TOKENS=1
+export MMC_TEST_PROMPT_TOKENS=4096
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export MMC_TEST_VLLM_MODEL_PATH=/workspace/models/Qwen3.5-4B-W8A8-310P
 export MMC_TEST_VLLM_MODEL=Qwen3.5-4B
 bash run_test.sh --memcache-dir /workspace/memcache \
-  --type integration --rank 1 --protocol device_sdma --device-ids 4 --gpu-mem-util 0.50 --log
-bash run_test.sh --memcache-dir /workspace/memcache \
-  --type integration --rank 2 --protocol device_sdma --device-ids 4,5 --gpu-mem-util 0.50 --log
+  --type integration --rank 2 --device-ids 4,5 --gpu-mem-util 0.50 --log
 
 export MMC_TEST_VLLM_MODEL_PATH=/workspace/models/Qwen3.6-35B-A3B-w8a8
 export MMC_TEST_VLLM_MODEL=Qwen3.6-35B-A3B
 bash run_test.sh --memcache-dir /workspace/memcache \
-  --type integration --rank 1 --protocol device_sdma --device-ids 4 --gpu-mem-util 0.90 --log
-bash run_test.sh --memcache-dir /workspace/memcache \
-  --type integration --rank 2 --protocol device_sdma --device-ids 4,5 --gpu-mem-util 0.75 --log
+  --type integration --rank 2 --device-ids 4,5 --gpu-mem-util 0.75 --log
 ```
 
 选择可用设备；TP=2 示例使用同卡两个 die。模型、测量次数、输入与输出长度按测试配置设置。
-测试结果同时记录源码提交、设备组合、模型、协议、命中情况和 TTFT 数据。
-完整条件及 16 项通过的性能数据见[迁移结果](vllm_024_migration_results.md)。
+`--gpu-mem-util` 指定后统一覆盖两规格内置默认（integration 0.80 / puredram 0.60）；不指定时各规格按内置默认。
+测试结果同时记录源码提交、设备组合、模型、命中情况和 TTFT 数据。
+完整条件及性能数据见[迁移结果](vllm_024_migration_results.md)。
 
 ## 6. 测试运行规范
 
@@ -125,7 +124,6 @@ for line in out.splitlines():
 |------|------------------|------|
 | 专用设备（无其他进程） | 0.80 | 默认值，充分利用显存 |
 | 共享设备（有其他进程） | 0.40 ~ 0.50 | 留出模型权重和运行时空间 |
-| 4-rank largecap | 0.60 ~ 0.70 | 按 README 默认 |
 
 同时设置 `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` 关闭 PyTorch 可扩展内存段。
 310P3 上 `expandable_segments:True`（vLLM 默认）会触发 `aclrtMallocPhysical` 返回 507899，
@@ -136,7 +134,7 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:False
 export MMC_TEST_MAX_USED_MEMORY_RATIO=0.50  # 允许设备已用 50% 内存时启动（默认 0.25 在共享环境下过严）
 ```
 
-集成测试、大容量和 benchmark 默认每 rank 2 GiB KV cache（vLLM `--kv-cache-memory-bytes` 固定），需更大缓存容量时设 `MMC_TEST_KV_CACHE_MEMORY_BYTES` 调整；显式设置后 `--gpu-mem-util` 不再控制 KV 缓存容量。
+集成测试和 benchmark 默认每 rank 2 GiB KV cache（vLLM `--kv-cache-memory-bytes` 固定），需更大缓存容量时设 `MMC_TEST_KV_CACHE_MEMORY_BYTES` 调整；显式设置后 `--gpu-mem-util` 不再控制 KV 缓存容量。
 
 ### 6.3 分步执行与快速失败
 
@@ -158,7 +156,7 @@ if [[ $? -ne 0 ]]; then echo "[ABORT] workload failed"; exit 1; fi
 # 第二步：integration（完整集成测试，~17 分钟）
 timeout --preserve-status 1800 bash run_test.sh \
     --memcache-dir /path/to/memcache \
-    --type integration --rank 2 --protocol host_shm \
+    --type integration --rank 2 \
     --device-ids 0,1 --gpu-mem-util 0.40 --log
 ```
 
@@ -213,7 +211,7 @@ rm -f /dev/shm/mf_dram_*; sleep 5
 # 4. integration
 timeout --preserve-status 1800 bash run_test.sh \
     --memcache-dir "$MEMCACHE_DIR" --type integration --rank 2 \
-    --protocol host_shm --device-ids 0,1 --gpu-mem-util 0.40 --log
+    --device-ids 0,1 --gpu-mem-util 0.40 --log
 ```
 
 ### 6.7 vLLM-Ascend 集成补丁
@@ -253,7 +251,7 @@ echo "$RUN_TEST_PID" > /tmp/opencode/itest.pid
 | W8A8 模型崩溃 | - | CANN 版本低 | `echo $ASCEND_HOME_PATH`（应 9.2.1） |
 | `KV transfer not supported for 310P` | - | vllm-ascend 缺补丁 | `git merge-base --is-ancestor ca2909204 HEAD` |
 | `npu-smi info` 不返回 | 124 | 设备驱动异常 | `dmesg \| grep 'is not working'`，用 ACL API |
-| `maxHbmSize must be 0` | - | host_shm 配置带 HBM | 用 `mmc-local-workload-hostshm-dramonly.conf` |
+| `maxHbmSize must be 0` | - | host_shm 配置带 HBM | 用 `mmc-local-puredram-2rank.conf`（0 HBM + 10GB DRAM） |
 | `set_device ret=507033` | - | ACL 句柄残留 | 换卡或等几十秒 |
 | `port 16666 have already been bound` | 1 | HCCL socket 未释放 | `ps \| grep vllm serve`，清理后等 10s 重跑 |
 
@@ -268,42 +266,39 @@ echo "$RUN_TEST_PID" > /tmp/opencode/itest.pid
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `--memcache-dir <DIR>` | memcache 仓库目录（必选） | — |
-| `--type <TYPE>` | 测试类型：workload / integration / largecap / puredram | workload |
-| `--rank <N>` | rank 数：1、2 或 4（integration 必选） | — |
-| `--suite <SUITE>` | 大容量测试选择：integration / all | all |
-| `--protocol <PROTO>` | 协议：host_shm 或 device_sdma（integration） | 配置默认 |
-| `--device-ids <a,b,...>` | NPU 设备 ID（逗号分隔） | 2-rank: 6,7 / 4-rank: 0,1,2,3 / largecap,puredram: 4,5,6,7 |
-| `--filter <name>` | pytest `-m` marker 过滤 | 按 type/rank 自动 |
-| `--gpu-mem-util <float>` | GPU 显存利用率 | 0.80（largecap: 0.70, puredram: 0.60） |
+| `--type <TYPE>` | 测试类型：workload / integration / puredram | workload |
+| `--rank <N>` | rank 数，当前仅支持 2（TP=2） | 2 |
+| `--device-ids <a,b>` | NPU 设备 ID（逗号分隔，TP=2 需 2 个） | 6,7 |
+| `--filter <name>` | pytest `-m` marker 过滤 | 按 type 自动 |
+| `--gpu-mem-util <float>` | GPU 显存利用率，指定后统一覆盖两规格内置默认 | 按规格内置（integration 0.80 / puredram 0.60） |
+| `--corpus <PATH>` | prefix_cache_ratio_test 语料 jsonl（integration 可选，未提供则跳过该脚本） | — |
+| `--result-dir <DIR>` | prefix_cache_ratio_test 结果目录（integration 可选） | — |
 | `--log` | 输出 tee 到 `retest_logs/` 目录 | 关 |
 | `--skip-clean` | 跳过测试前环境清理 | 关 |
-| `--split` | 4-rank integration/puredram: 逐个测试分次运行，中间清理 NPU | 关 |
+| `--split` | 逐个用例分次运行，中间清理 NPU（310P3 推荐） | 关 |
 
 ### 测试过滤（`--filter`）
 
-`--filter` 透传给 `pytest -m`。组合表达式需加引号，例如 `--filter "rank1 and rank2"`。不传 `--filter` 时按 `--type` 和 `--rank` 自动选择默认 marker。
+`--filter` 透传给 `pytest -m`。组合表达式需加引号，例如 `--filter "rank2"`。不传 `--filter` 时按 `--type` 自动选择默认过滤。
 
-| `--type` | `--rank` | 默认 marker | 说明 |
-|----------|----------|-------------|------|
-| workload | — | `workload` | MemCache 工作负载的全部 5 个场景 |
-| integration | 1 | `rank1` | TP=1 的五项集成测试 |
-| integration | 2 | `rank2` | TP=2 的五项集成测试 |
-| integration | 4 | `rank4` | TP=4 的五项集成测试 |
-| largecap | — | `rank4` | 大容量 vLLM 集成测试（device_sdma, 3GB HBM + 10GB DRAM） |
-| puredram | — | `rank4` | 纯 DRAM（host_shm, 0 HBM, 10GB DRAM）4-rank |
+| `--type` | 默认过滤 | 说明 |
+|----------|-------------|------|
+| workload | `-m workload` | MemCache 工作负载的全部 5 个用例 |
+| integration | `-m rank2` | TP=2 两种规格（integration + puredram）命中率可调 TTFT |
+| puredram | `-k test_puredram_hit_ttft` | 仅 puredram 规格（host_shm, 0 HBM, 10GB DRAM）TP=2 |
 
-主集成测试使用 `rank1`、`rank2`、`rank4`；存储工作负载使用 `workload`。`--filter` 值为单个单词无空格；其他文件的 marker 按对应测试文件选择。
+集成测试固定 TP=2，使用 `rank2` marker；存储工作负载使用 `workload`。`--filter` 值为单个单词无空格；puredram 不经 `--filter`，固定按用例名 `-k` 选择。
 
-按用例名单项回归用 `PYTEST_ADDOPTS="-k <用例名>"`（`--filter` 透传的是 `-m` marker，不覆盖 `-k` 表达式）。例如只跑大容量全 miss：
+按用例名单项回归用 `PYTEST_ADDOPTS="-k <用例名>"`（`--filter` 透传的是 `-m` marker，不覆盖 `-k` 表达式）。例如只跑 integration 规格并设为全命中：
 
 ```bash
-PYTEST_ADDOPTS="-k test_large_cap_full_miss_baseline_4rank" \
-  bash run_test.sh --memcache-dir /path/to/memcache --type largecap --suite integration \
-  --device-ids 0,1,2,3 --skip-clean --log
+MMC_TEST_HIT_RATIO=1.0 PYTEST_ADDOPTS="-k test_integration_hit_ttft" \
+  bash run_test.sh --memcache-dir /path/to/memcache --type integration \
+  --rank 2 --device-ids 6,7 --skip-clean --log
 ```
 
 ### 运行注意
 
 - **环境清理**: integration 测试管理自己启动的进程，不执行全局清理；其他测试类型仍需检查其清理脚本对共享环境的影响
-- **4-rank 分次运行**: `--split` 分别运行用例。性能会受其他设备任务影响，应在空闲设备上测试
+- **分次运行**: `--split` 逐个用例分别运行，中间清理 NPU。性能会受其他设备任务影响，应在空闲设备上测试
 - **文件日志**: 加 `--log` 参数将输出 tee 到 `retest_logs/` 目录
