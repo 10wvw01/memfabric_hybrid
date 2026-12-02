@@ -454,15 +454,15 @@ Result HybmHostShmSegment::MapLocalShm() noexcept
         return BM_ERROR;
     }
     BM_LOG_INFO("Local shm file opened and locked: " << shmPath << " fd=" << localShmFd_);
-    if (ftruncate(localShmFd_, static_cast<off_t>(options_.size)) != 0) {
-        BM_LOG_ERROR("Failed to truncate local shm file " << shmPath << " size:" << options_.size << " error:" << errno
+    if (fallocate(localShmFd_, 0, 0, static_cast<off_t>(options_.size)) != 0) {
+        BM_LOG_ERROR("Failed to allocate local shm file " << shmPath << " size:" << options_.size << " error:" << errno
                                                           << " " << SafeStrError(errno));
         close(localShmFd_);
         localShmFd_ = -1;
         (void)unlink(shmPath.c_str());
         return BM_ERROR;
     }
-    BM_LOG_INFO("Local shm file truncated: " << shmPath << " size=" << options_.size);
+    BM_LOG_INFO("Local shm file allocated: " << shmPath << " size=" << options_.size);
     void *mapped = mmap(localVirtualBase_, options_.size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED | MAP_POPULATE,
                         localShmFd_, 0);
     if (mapped == MAP_FAILED || mapped != localVirtualBase_) {
