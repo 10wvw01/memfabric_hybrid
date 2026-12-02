@@ -15,8 +15,10 @@
 #include <cstdlib>
 #include <cstdint>
 #include <regex>
+#include <algorithm>
 #include "band_width_calculator.h"
 
+static const uint64_t DEFAULT_TOTAL_BYTES = 128ULL * 1024ULL * 1024ULL;
 static const uint64_t DEFAULT_HBM_POOL_SIZE = 2ULL << 30;  // 2GB
 static const uint64_t DEFAULT_DRAM_POOL_SIZE = 2ULL << 30; // 2GB
 static const uint64_t POOL_ALIGN_SIZE = 2ULL * 1024ULL * 1024ULL; // HAL VMM 段要求 2M 对齐
@@ -26,13 +28,14 @@ void PrintHelp()
     std::cout << "usage: bm_perf_benchmark_310p [-h | --help]\n"
                  "               <command> [<option>] [<args>]\n\n"
                  "310P(Ascend310P3) dual-pool BM bandwidth test (HBM HAL VMM + DRAM HOST_SHM).\n"
+                 "TP2: two dies on one card; TP4: two cards with two dies each.\n"
                  "-h, --help                  Displays help information.\n"
                  "-bw, bandwidth              Performs a bandwidth test.\n"
                  "    -t,  --type             Indicates the data copy type.\n"
                  "(h2d,d2h,h2rd,h2rh,d2rd,d2rh,rh2d,rh2h,rd2d,rd2h,all).\n"
                  "    -s,  --size             Specifies block size (default 1024).\n"
                  "    -cc, --copy-count       Specifies copy count (default 1000).\n"
-                 "    -bs, --batch-size       Specifies block count (default 1).\n"
+                 "    -bs, --batch-size       Specifies block count (default 0: auto, 128MiB / size, minimum 1).\n"
                  "    -d,  --device           Specifies starting device ID (default 0).\n"
                  "    -ws, --world-size       Specifies the total number of NPUs (default 2).\n"
                  "    -lrs, --local-rank-size Specifies the number of local NPUs (default 2).\n"
@@ -40,7 +43,6 @@ void PrintHelp()
                  "    -ip, --ip               Specifies the IP address and port (e.g., tcp://<ip>:<port>).\n"
                  "    -hbm-size, --hbm-size   Specifies HBM pool size in bytes (default 2GB).\n"
                  "    -dram-size, --dram-size Specifies DRAM pool size in bytes (default 2GB).\n"
-                 "    -hm, --host-mem         Local host buffer type: pinned|pageable (default pinned).\n"
               << std::endl;
 }
 
@@ -129,17 +131,9 @@ void CheckPoolSize(const std::string &field, uint64_t size)
 
 void CheckCmdBw(BwTestParam &opts)
 {
-    if (opts.worldRankSize == 0 || opts.localRankSize == 0) {
-        ExitWithError("world-size and local-rank-size must be greater than 0");
-    }
-    if (opts.worldRankSize < opts.localRankSize) {
-        ExitWithError("world-size must be greater than or equal to local-rank-size");
-    }
-    if (opts.worldRankSize != (opts.worldRankSize & (~(opts.worldRankSize - 1)))) {
-        ExitWithError("world-size must be the power of 2");
-    }
-    if (opts.worldRankSize > RANK_SIZE_MAX) {
-        ExitWithError("world-size must be less than or equal to " + std::to_string(RANK_SIZE_MAX));
+    if ((opts.worldRankSize != 2 && opts.worldRankSize != 4) || opts.localRankSize != opts.worldRankSize ||
+        opts.localRankStart != 0) {
+        ExitWithError("310P requires a single node with 2 or 4 ranks and rank-start 0");
     }
     if (opts.copyCount == 0) {
         ExitWithError("copy-count must be greater than 0");
@@ -148,29 +142,14 @@ void CheckCmdBw(BwTestParam &opts)
         ExitWithError("size must be greater than 0");
     }
     if (opts.batchSize == 0) {
-        ExitWithError("batch-size must be greater than 0");
+        opts.batchSize = std::max<uint64_t>(1, DEFAULT_TOTAL_BYTES / opts.copySize);
     }
     CheckPoolSize("hbm-size", opts.hbmPoolSize);
     CheckPoolSize("dram-size", opts.dramPoolSize);
-    uint64_t len = opts.batchSize * opts.copySize;
-    if (len > opts.hbmPoolSize || len > opts.dramPoolSize) {
-        ExitWithError("batch-size * size (" + std::to_string(len) +
-                      ") exceeds pool size, hbmPoolSize: " + std::to_string(opts.hbmPoolSize) +
-                      " dramPoolSize: " + std::to_string(opts.dramPoolSize));
+    const uint64_t capacity = std::min(opts.hbmPoolSize, opts.dramPoolSize) / 2;
+    if (opts.copySize > UINT32_MAX / opts.batchSize || opts.copySize > capacity / opts.batchSize) {
+        ExitWithError("pool sizes must cover separate source and destination regions of batch-size * size bytes");
     }
-}
-
-void ParseHostMem(const std::string &arg, BwTestParam &opts)
-{
-    if (arg == "pinned") {
-        opts.hostMemPinned = true;
-        return;
-    }
-    if (arg == "pageable") {
-        opts.hostMemPinned = false;
-        return;
-    }
-    ExitWithError("invalid host-mem type: " + arg + " (must be pinned or pageable)");
 }
 
 void ParseCmdBw(int argc, char *argv[], BwTestParam &opts)
@@ -237,11 +216,6 @@ void ParseCmdBw(int argc, char *argv[], BwTestParam &opts)
                 ExitWithError("missing value for " + arg);
             }
             opts.dramPoolSize = ParseUint64(argv[++i], "dram-size");
-        } else if (arg == "-hm" || arg == "--host-mem") {
-            if (i + 1 >= argc) {
-                ExitWithError("missing value for " + arg);
-            }
-            ParseHostMem(argv[++i], opts);
         } else {
             ExitWithError("unknown option: " + arg);
         }

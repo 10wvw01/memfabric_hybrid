@@ -454,7 +454,9 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PUsesDriverP2pDdr)
         .will(invoke(CreatePhysicalFor310P));
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     drv_mem_handle_t *handle = nullptr;
-    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), BM_OK);
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_OK);
+    EXPECT_EQ(sameCardOnly, false);
     EXPECT_EQ(createCallCount, 1U);
     EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
     EXPECT_EQ(handle, reinterpret_cast<drv_mem_handle_t *>(0x1234));
@@ -469,7 +471,9 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PFallsBackOnDriverOutOfMemory)
     firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     drv_mem_handle_t *handle = nullptr;
-    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), BM_OK);
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_OK);
+    EXPECT_EQ(sameCardOnly, true);
     EXPECT_EQ(createCallCount, 2U);
     EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
     EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
@@ -499,7 +503,9 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PPropagatesFallbackFailure)
     secondCreateResult = BM_ERROR;
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     drv_mem_handle_t *handle = nullptr;
-    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), BM_ERROR);
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_ERROR);
+    EXPECT_EQ(sameCardOnly, false);
     EXPECT_EQ(createCallCount, 2U);
     EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
     EXPECT_EQ(handle, nullptr);

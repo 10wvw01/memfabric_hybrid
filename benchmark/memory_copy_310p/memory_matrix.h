@@ -15,7 +15,7 @@ enum class Kind { HostPinned, HostPageable, HostPool, DeviceBuffer, DevicePool, 
 enum class Scope { Local, PeerWrite, PeerRead };
 
 struct Options {
-    std::array<uint32_t, 2> devices{0, 1};
+    std::vector<uint32_t> devices{0, 1};
     uint64_t bandwidthBytes = 2ULL << 20;
     uint64_t latencyBytes = 4096;
     uint32_t bandwidthIterations = 100;
@@ -28,7 +28,7 @@ struct Options {
 
 struct Shared {
     pthread_barrier_t barrier;
-    int errors[2]{};
+    int errors[4]{};
 };
 
 struct ApiError : std::runtime_error {
@@ -88,6 +88,8 @@ public:
     bool Run();
 
 private:
+    void ValidateTopology();
+    int SharedError() const;
     void CreatePools();
     void CreateBuffers();
     void InitializeSources();

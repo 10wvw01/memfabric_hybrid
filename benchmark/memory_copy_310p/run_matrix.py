@@ -1,4 +1,4 @@
-"""Run the 310P two-rank matrix and validate complete, successful CSV output."""
+"""Run the 310P TP2/TP4 matrix and validate complete, successful CSV output."""
 
 import argparse
 import csv
@@ -30,11 +30,11 @@ def expected_cases(scope):
 
 def validate_row(row, rank, devices, args):
     scope, source, destination = row["scope"], row["source"], row["destination"]
-    expected_source = 1 - rank if scope == "peer-read" else rank
-    expected_destination = 1 - rank if scope == "peer-write" else rank
+    expected_source = (rank + 1) % len(devices) if scope == "peer-read" else rank
+    expected_destination = (rank + 1) % len(devices) if scope == "peer-write" else rank
     expected_api = "BM" if source in POOLS or destination in POOLS else "ACL_CONTROL"
     expected = {
-        "rank": rank, "device": devices[rank], "peer_device": devices[1 - rank],
+        "rank": rank, "device": devices[rank], "peer_device": devices[(rank + 1) % len(devices)],
         "source_rank": expected_source, "destination_rank": expected_destination,
         "source_pool": int(source in POOLS), "destination_pool": int(destination in POOLS),
         "bandwidth_bytes": args.bandwidth_bytes, "latency_bytes": args.latency_bytes,
@@ -54,7 +54,7 @@ def validate_row(row, rank, devices, args):
 
 def read_results(directory, devices, args):
     rows = []
-    for rank in range(2):
+    for rank in range(len(devices)):
         with (directory / f"rank-{rank}.csv").open(newline="") as stream:
             current = list(csv.DictReader(stream))
         actual = [(row["scope"], row["source"], row["destination"]) for row in current]
@@ -121,8 +121,8 @@ def parse():
 def main():
     args = parse()
     devices = [int(device) for device in args.devices.split(",")]
-    if len(devices) != 2 or devices[0] == devices[1]:
-        raise ValueError("--devices requires two distinct device IDs")
+    if len(devices) not in (2, 4) or len(set(devices)) != len(devices) or any(d < 0 for d in devices):
+        raise ValueError("--devices requires 2 or 4 distinct non-negative device IDs")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
     runs = []

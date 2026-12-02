@@ -16,6 +16,10 @@
  */
 #include <gtest/gtest.h>
 #include <dlfcn.h>
+#include <mockcpp/mockcpp.hpp>
+#include <cstring>
+#include <vector>
+#include "hybm_va_manager.h"
 
 #define private   public
 #define protected public
@@ -40,6 +44,7 @@ class HybmDataOpAclMemcpyTest : public testing::Test {
 protected:
     void SetUp() override
     {
+        GlobalMockObject::reset();
         Result ret = hybm_init(0, 0);
         ASSERT_EQ(ret, BM_OK) << "hybm_init failed, ret=" << ret;
         auto *fail = StubSym("g_stubSyncStreamFail");
@@ -54,6 +59,8 @@ protected:
                 *flag = 0;
             }
         }
+        GlobalMockObject::verify();
+        GlobalMockObject::reset();
         hybm_uninit();
     }
 
@@ -213,6 +220,166 @@ TEST_F(HybmDataOpAclMemcpyTest, BatchD2DUsesSingleSync)
     ASSERT_EQ(op.BatchDataCopy(bp, HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
     ASSERT_EQ(*syncs - syncBefore, 1);
     op.UnInitialize();
+}
+} // namespace mf
+} // namespace ock
+
+namespace ock {
+namespace mf {
+namespace {
+Result CopyForStaging(void *dest, size_t, const void *src, size_t size, uint32_t, void *)
+{
+    std::memcpy(dest, src, size);
+    return BM_OK;
+}
+
+struct DirectCopyCall {
+    void *destination;
+    const void *source;
+    uint32_t kind;
+    void *stream;
+};
+std::vector<DirectCopyCall> directCopyCalls;
+
+Result RecordDirectCopy(void *destination, size_t, const void *source, size_t, uint32_t kind, void *stream)
+{
+    directCopyCalls.push_back({destination, source, kind, stream});
+    return BM_OK;
+}
+} // namespace
+
+TEST_F(HybmDataOpAclMemcpyTest, HostStagingPreservesDataForBothDirections)
+{
+    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(invoke(CopyForStaging));
+    HostDataOpAclMemcpy op(0);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    uint64_t source[] = {1, 2, 3, 4};
+    uint64_t device[4]{};
+    uint64_t dest[4]{};
+    EXPECT_EQ(op.CopyWithHostStaging(device, source, sizeof(source), ACL_MEMCPY_HOST_TO_DEVICE), BM_OK);
+    EXPECT_EQ(std::memcmp(device, source, sizeof(source)), 0);
+    EXPECT_EQ(op.CopyWithHostStaging(dest, device, sizeof(device), ACL_MEMCPY_DEVICE_TO_HOST), BM_OK);
+    EXPECT_EQ(std::memcmp(dest, source, sizeof(source)), 0);
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, HostStagingChecksCrossCardDeviceAndSvmHostRange)
+{
+    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    auto &manager = HybmVaManager::GetInstance();
+    const uint64_t remote = 0x50000000;
+    AllocatedGvaInfo crossCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1);
+    crossCard.crossCard = true;
+    ASSERT_EQ(manager.AddVaInfo(crossCard), BM_OK);
+    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote + 4096, remote + 4096, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 2),
+              BM_OK);
+    HostDataOpAclMemcpy op(0);
+    auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
+    EXPECT_TRUE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(remote)));
+    EXPECT_FALSE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(remote + 4096)));
+    EXPECT_FALSE(op.NeedsHostStaging(reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(remote)));
+    EXPECT_FALSE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(0x2000)));
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostSingleCopiesUseOriginalEndpoints)
+{
+    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    auto &manager = HybmVaManager::GetInstance();
+    const uint64_t remote = 0x50000000;
+    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
+    auto device = reinterpret_cast<void *>(remote);
+    directCopyCalls.clear();
+    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(exactly(2)).will(invoke(RecordDirectCopy));
+    HostDataOpAclMemcpy op(0);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    EXPECT_EQ(op.CopyH2D(device, pinned, 64), BM_OK);
+    EXPECT_EQ(op.CopyD2H(pinned, device, 64), BM_OK);
+    ASSERT_EQ(directCopyCalls.size(), 2U);
+    EXPECT_EQ(directCopyCalls[0].source, pinned);
+    EXPECT_EQ(directCopyCalls[0].destination, device);
+    EXPECT_EQ(directCopyCalls[0].kind, ACL_MEMCPY_HOST_TO_DEVICE);
+    EXPECT_EQ(directCopyCalls[1].source, device);
+    EXPECT_EQ(directCopyCalls[1].destination, pinned);
+    EXPECT_EQ(directCopyCalls[1].kind, ACL_MEMCPY_DEVICE_TO_HOST);
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostBatchUsesSingleSync)
+{
+    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    auto &manager = HybmVaManager::GetInstance();
+    const uint64_t remote = 0x50000000;
+    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
+    auto device = reinterpret_cast<void *>(remote);
+    directCopyCalls.clear();
+    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(exactly(4)).will(invoke(RecordDirectCopy));
+    void *sources[] = {pinned, pinned, pinned, pinned};
+    void *destinations[] = {device, device, device, device};
+    uint64_t sizes[] = {64, 64, 64, 64};
+    hybm_batch_copy_params params{sources, destinations, sizes, 4};
+    HostDataOpAclMemcpy op(0);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    auto *syncs = StubSym("g_stubSyncStreamCalls");
+    ASSERT_NE(syncs, nullptr);
+    const auto before = *syncs;
+    EXPECT_EQ(op.BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE, {}), BM_OK);
+    EXPECT_EQ(*syncs - before, 1);
+    ASSERT_EQ(directCopyCalls.size(), 4U);
+    for (const auto &call : directCopyCalls) {
+        EXPECT_EQ(call.source, pinned);
+        EXPECT_EQ(call.destination, device);
+        EXPECT_EQ(call.kind, ACL_MEMCPY_HOST_TO_DEVICE);
+    }
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostAsyncUsesUserStream)
+{
+    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    auto &manager = HybmVaManager::GetInstance();
+    const uint64_t remote = 0x50000000;
+    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
+    auto device = reinterpret_cast<void *>(remote);
+    auto stream = reinterpret_cast<void *>(0x1234);
+    directCopyCalls.clear();
+    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(once()).will(invoke(RecordDirectCopy));
+    MOCKER(&DlAclApi::AclrtSynchronizeStream).expects(never());
+    HostDataOpAclMemcpy op(0);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    ExtOptions options{};
+    options.stream = stream;
+    auto params = MakeParams(device, pinned, 64);
+    EXPECT_EQ(op.DataCopyAsync(params, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE, options), BM_OK);
+    ASSERT_EQ(directCopyCalls.size(), 1U);
+    EXPECT_EQ(directCopyCalls[0].source, pinned);
+    EXPECT_EQ(directCopyCalls[0].destination, device);
+    EXPECT_EQ(directCopyCalls[0].stream, stream);
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, HostStagingFailurePreservesDestination)
+{
+    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(returnValue(BM_ERROR));
+    HostDataOpAclMemcpy op(0);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    uint64_t source = 1;
+    uint64_t dest = 2;
+    EXPECT_EQ(op.CopyWithHostStaging(&dest, &source, sizeof(source), ACL_MEMCPY_DEVICE_TO_HOST), BM_ERROR);
+    EXPECT_EQ(dest, 2U);
+}
+
+TEST_F(HybmDataOpAclMemcpyTest, HostStagingUsesAndWaitsForExternalStream)
+{
+    auto external = reinterpret_cast<void *>(0x1234);
+    MOCKER(&DlAclApi::AclrtMemcpyAsync)
+        .expects(once())
+        .with(any(), any(), any(), any(), eq(static_cast<uint32_t>(ACL_MEMCPY_HOST_TO_DEVICE)), eq(external))
+        .will(invoke(CopyForStaging));
+    MOCKER(&DlAclApi::AclrtSynchronizeStream).expects(once()).with(eq(external)).will(returnValue(BM_OK));
+    HostDataOpAclMemcpy op(0);
+    uint64_t source = 7;
+    uint64_t dest = 0;
+    EXPECT_EQ(op.CopyWithHostStaging(&dest, &source, sizeof(source), ACL_MEMCPY_HOST_TO_DEVICE, external), BM_OK);
+    EXPECT_EQ(dest, source);
 }
 } // namespace mf
 } // namespace ock

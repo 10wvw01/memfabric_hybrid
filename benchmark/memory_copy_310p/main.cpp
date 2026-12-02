@@ -24,12 +24,16 @@ static uint64_t Number(const std::string &text, uint64_t maximum)
 static void SetOption(Options &options, const std::string &key, const std::string &value)
 {
     if (key == "--devices") {
-        auto comma = value.find(',');
-        if (comma == std::string::npos) {
-            throw std::invalid_argument("--devices requires two distinct device IDs separated by a comma");
-        }
-        options.devices = {static_cast<uint32_t>(Number(value.substr(0, comma), UINT32_MAX)),
-                           static_cast<uint32_t>(Number(value.substr(comma + 1), UINT32_MAX))};
+        options.devices.clear();
+        size_t begin = 0;
+        do {
+            auto comma = value.find(',', begin);
+            options.devices.push_back(static_cast<uint32_t>(Number(value.substr(begin, comma - begin), UINT32_MAX)));
+            if (comma == std::string::npos) {
+                break;
+            }
+            begin = comma + 1;
+        } while (true);
     } else if (key == "--bandwidth-bytes") {
         options.bandwidthBytes = Number(value, 1ULL << 30);
     } else if (key == "--latency-bytes") {
@@ -60,9 +64,12 @@ static Options Parse(int argc, char **argv)
         }
         SetOption(options, argv[i], argv[i + 1]);
     }
-    if (options.devices[0] == options.devices[1] || options.output.empty() || options.bandwidthBytes == 0 ||
+    if ((options.devices.size() != 2 && options.devices.size() != 4) ||
+        std::set<uint32_t>(options.devices.begin(), options.devices.end()).size() != options.devices.size() ||
+        options.output.empty() || options.bandwidthBytes == 0 ||
         options.latencyBytes == 0 || options.bandwidthIterations == 0 || options.latencyIterations == 0) {
-        throw std::invalid_argument("distinct devices, output, positive sizes and iteration counts are required");
+        throw std::invalid_argument(
+            "2 or 4 distinct devices, output, positive sizes and iteration counts are required");
     }
     if (options.scope != "local" && options.scope != "peer" && options.scope != "both") {
         throw std::invalid_argument("--scope must be local, peer or both");
@@ -76,7 +83,7 @@ static Options Parse(int argc, char **argv)
     return options;
 }
 
-static Shared *CreateShared()
+static Shared *CreateShared(uint32_t ranks)
 {
     void *memory = mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (memory == MAP_FAILED) {
@@ -86,7 +93,7 @@ static Shared *CreateShared()
     pthread_barrierattr_t attributes;
     Require(pthread_barrierattr_init(&attributes), "pthread_barrierattr_init");
     Require(pthread_barrierattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED), "pthread_barrierattr_setpshared");
-    Require(pthread_barrier_init(&shared->barrier, &attributes, 2), "pthread_barrier_init");
+    Require(pthread_barrier_init(&shared->barrier, &attributes, ranks), "pthread_barrier_init");
     pthread_barrierattr_destroy(&attributes);
     return shared;
 }
@@ -116,9 +123,9 @@ static void StopChildren(const std::set<pid_t> &children)
 static int Execute(const Options &options)
 {
     std::filesystem::create_directories(options.output);
-    auto shared = CreateShared();
+    auto shared = CreateShared(options.devices.size());
     std::set<pid_t> children;
-    for (uint32_t rank = 0; rank < 2; ++rank) {
+    for (uint32_t rank = 0; rank < options.devices.size(); ++rank) {
         pid_t child = fork();
         if (child == 0) {
             _exit(Child(options, rank, shared));
@@ -152,7 +159,8 @@ static int Execute(const Options &options)
 int main(int argc, char **argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--help") {
-        std::cout << "memory_copy_benchmark_310p --devices D0,D1 --output DIR\n"
+        std::cout << "memory_copy_benchmark_310p --devices D0,D1[,D2,D3] --output DIR\n"
+                     "  TP2: both dies of one card; TP4: both dies of two cards\n"
                      "  --bandwidth-bytes N        default 2097152\n"
                      "  --latency-bytes N          default 4096\n"
                      "  --bandwidth-iterations N   default 100\n"

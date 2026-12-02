@@ -20,6 +20,14 @@
 
 namespace ock {
 namespace mf {
+// HAL共享句柄占前8字节，后续字节描述该内存的跨卡共享能力。
+struct Share310PInfo {
+    uint64_t handle{0};
+    uint32_t magic{0x4d463350U};
+    uint32_t sameCardOnly{1};
+};
+static_assert(sizeof(Share310PInfo) <= sizeof(MemShareHandle));
+
 struct HostSdmaExportInfo {
     uint64_t magic{DRAM_SLICE_EXPORT_INFO_MAGIC};
     uint32_t segmentType{SEGMENT_TYPE_VMM};
@@ -35,7 +43,7 @@ struct HostSdmaExportInfo {
     uint64_t size{0};
     uint32_t physicalChipId{0};
     uint32_t deviceUserId{0};
-    MemShareHandle shareHandle;
+    MemShareHandle shareHandle{};
 }; // 200B
 
 static_assert(sizeof(HostSdmaExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
@@ -75,7 +83,12 @@ private:
     Result ExportInner(const MemSlicePtr &slice, MemShareHandle &sHandle) noexcept;
     Result MallocEmptySlice(MemSlicePtr &slice) noexcept;
     Result MallocFromHost(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept;
-    Result MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept;
+    Result MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle,
+                            bool *sameCardOnly = nullptr) noexcept;
+    Result Validate310PSharing(const std::vector<std::string> &allExInfo) const noexcept;
+    Result Collect310PRankDevice(const HostSdmaExportInfo &info,
+                                 std::map<uint32_t, uint32_t> &rankDevices) const noexcept;
+    Result Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept;
     Result HalMemCreateAdapterFromHost(size_t size, drv_mem_handle_t **handle, drv_mem_prop prop);
     uint64_t ReserveLva(const HostSdmaExportInfo &im);
     Result MmapImport310P(const HostSdmaExportInfo &im, uint64_t lva, void *&mapHandle) noexcept;

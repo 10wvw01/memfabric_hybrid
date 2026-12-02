@@ -5,7 +5,9 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <numeric>
+#include <set>
 
 void Require(int result, const std::string &operation)
 {
@@ -124,12 +126,47 @@ void Session::Barrier()
     Require(result == PTHREAD_BARRIER_SERIAL_THREAD ? 0 : result, "pthread_barrier_wait");
 }
 
+void Session::ValidateTopology()
+{
+    uint32_t deviceCount = 0;
+    Require(aclrtGetDeviceCount(&deviceCount), "aclrtGetDeviceCount");
+    std::set<int32_t> physicalDevices;
+    std::map<uint32_t, uint32_t> cards;
+    for (auto device : options_.devices) {
+        if (device >= deviceCount) {
+            throw ApiError(-1, "logical device ID exceeds visible device count");
+        }
+        int32_t physical = -1;
+        Require(aclrtGetPhyDevIdByLogicDevId(device, &physical), "aclrtGetPhyDevIdByLogicDevId");
+        if (physical < 0 || !physicalDevices.insert(physical).second) {
+            throw ApiError(-1, "ranks require distinct physical dies");
+        }
+        ++cards[static_cast<uint32_t>(physical) / 2U];
+        std::cout << "TOPOLOGY rank=" << rank_ << " logical=" << device << " physical=" << physical << std::endl;
+    }
+    if (cards.size() != options_.devices.size() / 2 ||
+        std::any_of(cards.begin(), cards.end(), [](const auto &card) { return card.second != 2; })) {
+        throw ApiError(-1, "TP2 requires both dies of one card; TP4 requires both dies of two cards");
+    }
+}
+
+int Session::SharedError() const
+{
+    for (size_t rank = 0; rank < options_.devices.size(); ++rank) {
+        if (shared_->errors[rank] != 0) {
+            return shared_->errors[rank];
+        }
+    }
+    return 0;
+}
+
 void Session::Initialize()
 {
     Require(aclInit(nullptr), "aclInit");
     aclReady_ = true;
     Require(aclrtSetDevice(options_.devices[rank_]), "aclrtSetDevice");
     deviceReady_ = true;
+    ValidateTopology();
     Require(smem_init(0), "smem_init");
     smemReady_ = true;
     smem_set_log_level(2);
@@ -138,7 +175,8 @@ void Session::Initialize()
     config.autoRanking = false;
     config.rankId = rank_;
     config.startConfigStoreServer = rank_ == 0;
-    Require(smem_bm_init(options_.endpoint.c_str(), 2, options_.devices[rank_], &config), "smem_bm_init");
+    Require(smem_bm_init(options_.endpoint.c_str(), options_.devices.size(), options_.devices[rank_], &config),
+            "smem_bm_init");
     bmReady_ = true;
     CreatePools();
     CreateBuffers();
@@ -206,8 +244,8 @@ void Session::InitializeSources()
 
 Transfer Session::Prepare(const CaseSpec &spec)
 {
-    uint32_t sourceRank = spec.scope == Scope::PeerRead ? 1 - rank_ : rank_;
-    uint32_t destinationRank = spec.scope == Scope::PeerWrite ? 1 - rank_ : rank_;
+    uint32_t sourceRank = spec.scope == Scope::PeerRead ? (rank_ + 1) % options_.devices.size() : rank_;
+    uint32_t destinationRank = spec.scope == Scope::PeerWrite ? (rank_ + 1) % options_.devices.size() : rank_;
     Transfer transfer{};
     transfer.source = Resolve(spec.source, sourceRank, false);
     transfer.destination = Resolve(spec.destination, destinationRank, true);
@@ -306,7 +344,7 @@ bool Session::Phase(const Transfer &transfer, bool latency, Result &result)
         std::cerr << "ERROR rank=" << rank_ << " setup " << error.what() << std::endl;
     }
     Barrier();
-    if (shared_->errors[0] == 0 && shared_->errors[1] == 0) {
+    if (SharedError() == 0) {
         try {
             result.phase = latency ? "latency" : "bandwidth";
             Measure(transfer, bytes, count, latency, result);
@@ -320,14 +358,15 @@ bool Session::Phase(const Transfer &transfer, bool latency, Result &result)
         }
     }
     Barrier();
-    result.error = shared_->errors[rank_] != 0 ? shared_->errors[rank_] : shared_->errors[1 - rank_];
+    result.error = SharedError();
     Barrier();
     return result.error == 0;
 }
 
 void Session::WriteRow(std::ofstream &output, const CaseSpec &spec, const Transfer &transfer, const Result &result)
 {
-    output << rank_ << ',' << options_.devices[rank_] << ',' << options_.devices[1 - rank_] << ',' << Name(spec.scope)
+    output << rank_ << ',' << options_.devices[rank_] << ',' << options_.devices[(rank_ + 1) % options_.devices.size()]
+           << ',' << Name(spec.scope)
            << ',' << Name(spec.source) << ',' << transfer.source.rank << ',' << IsPool(spec.source) << ','
            << Name(spec.destination) << ',' << transfer.destination.rank << ',' << IsPool(spec.destination) << ','
            << transfer.api << ',' << transfer.operation << ',' << options_.bandwidthBytes << ','

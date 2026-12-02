@@ -1,109 +1,122 @@
-# bm_perf_benchmark_310p — 310P 单卡双 die 2-rank BM 双池带宽测试
+# 310P 单节点 BM SDMA 带宽测试
 
-基于 `benchmark/bm`（通用版）复制改造，**仅适用于 Atlas 300I Duo（Ascend310P3）单卡双 die 2-rank 场景**：
+按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
+设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
+程序支持单节点的两种设备拓扑：
 
-- **双实体双池**（对齐 `examples/memory_pool/01_basic/07_310p_die_pair_pool`，310P 上单实体双池不可建）：
-  - HBM 池：`SMEMB_DATA_OP_SDMA` op 位 → `HybmVmmBasedSegment`（HAL分配、64位NONE共享句柄及本端导入）+ `HostDataOpAclMemcpy` 算子
-  - DRAM 池：`SMEMB_DATA_OP_HOST_SHM` → `HybmHostShmSegment`（同节点 POSIX 共享内存）
-- 10 个方向按 **目的池类型** 路由实体：HBM 池方向（H2D/H2RD/D2RD/RD2D/RD2H）走 HBM 实体，
-  DRAM 池方向（D2H/H2RH/D2RH/RH2D/RH2H）走 DRAM 实体
-- HBM 物理分配支持 **MEM_P2P_DDR_TYPE → MEM_DDR_TYPE 自动回退**（310P P2P 分区上限 ~4088MB，见
-  `310p-2rank-bm-bw-测试计划.md` F1/F2）
+- TP2：一张 Duo 卡上的两个不同 die。
+- TP4：两张 Duo 卡，每张卡的两个 die 均参与，共四个不同设备。
 
-## 前置条件
+## 构建
 
-- 已安装 CANN（`source /usr/local/Ascend/cann-xxx/set_env.sh`）
-- 已安装 memfabric_hybrid（`source /usr/local/memfabric_hybrid/set_env.sh`），或按下方"单独编译"用源码 output 产物
-- 空闲 die 对（`npu-smi info` 确认，如 dev4/dev5）
-- `/dev/shm` 可用空间 ≥ `dram-size × world-size`（DRAM 池为 host 共享内存）
-
-## 编译
-
-单独编译（需设置 `MEMFABRIC_HYBRID_HOME_PATH` 指向含 `include/` 与 `aarch64-linux/lib64/` 的安装根）：
+在仓库根目录加载 CANN 环境后执行：
 
 ```bash
-cd benchmark/bm_310p
-mkdir build && cmake . -B build && make -C build
+bash script/build_and_pack_run.sh --build_python OFF --build_test ON
+export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$PWD/output/acc_links/lib64:$LD_LIBRARY_PATH"
 ```
-
-或执行 `bash build_bm_perf_benchmark_310p.sh`；或随 run 包编译
-（`bash script/build_and_pack_run.sh --build_test ON ...`）。
 
 ## 运行
 
-```bash
-./bm_perf_benchmark_310p -bw -t [TYPE] -s [BLOCK_SIZE] -cc [COPY_COUNT] -bs [BATCH_SIZE]
-       -d [DEVICE_START] -ws [WORLD_SIZE] -lrs [LOCAL_RANK_SIZE] -ip tcp://<ip>:<port>
-       -hbm-size [BYTES] -dram-size [BYTES] -hm [pinned|pageable]
-```
-
-- TYPE：`h2d/d2h/h2rd/h2rh/d2rd/d2rh/rh2d/rh2h/rd2d/rd2h/all`（`all` 依次测全部 10 方向）
-- 池大小默认各 2GB（2M 对齐必填校验）；`-d` 指定起始 die（rank i 用 dev `-d+i`）
-
-示例（dev4/dev5 die 对，2MB 块 × 100 次）：
+rank i 使用 `-d+i` 对应的逻辑设备；`-ws` 与 `-lrs` 必须同为 2 或 4，`-rs` 必须为 0。
+启动后查询各逻辑设备的物理编号，按 Duo 卡的物理 die 关系检查完整卡拓扑。
+设置设备可见性或调整逻辑顺序后，同样按实际物理设备检查；每个 rank 必须对应不同的 die。
+`-bs` 默认值为 0，按上游规则自动取 `max(1, 128MiB / copy_size)`，整数除法向下取整。
+例如 2MiB 对应 batch=64，16MiB 对应 batch=8，每次批量调用均传输 128MiB。
+两类池的每 rank 大小均要求 2MiB 对齐，且覆盖两倍的 `copy_size × batch_size`。
+HOST_SHM 池需要大于 `rank 数 × dram-size` 的可用共享内存容量，并保留运行余量。
 
 ```bash
-./bm_perf_benchmark_310p -bw -t all -s 2097152 -cc 100 -d 4 -ws 2 -lrs 2 -ip tcp://127.0.0.1:28570
+output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 1000 \
+  -d 0 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 268435456 \
+  -ip tcp://127.0.0.1:28620
 ```
 
-正确性冒烟（1MB × 10 次，WrongBytes(B) 列应全为 0）：
+`-t` 支持 `h2d/d2h/h2rd/h2rh/d2rd/d2rh/rh2d/rh2h/rd2d/rd2h/all`。
+与上游一致，`all` 跳过本机 H2D、D2H；这两个方向用 `-t h2d`、`-t d2h` 单独测量。
+
+## Host 缓冲区、Host 池与 Device 内存的来源
+
+| 对象 | 当前 SDMA 用例的分配或取址方式 | 用途 |
+|---|---|---|
+| Host 缓冲区（pinned） | `aclrtMallocHost` 独立分配 | 本地 Host 端点；另有独立的 pinned 校验读回缓冲区 |
+| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；TP4 跨卡 pinned Host 拷贝使用普通 Host 中转 |
+| Host 内存池 | `smem_bm_create` 创建 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
+| Device 缓冲区 | 设备池 GVA 经 `smem_bm_gva_to_va` 转换的本地映射 | 本地 Device 端点，与设备池属于同一分配对象 |
+| Device 内存池 | `smem_bm_create` 创建，310P HAL 分配设备 DDR | 提供本机和对端设备池地址 |
+
+本地 Host 端固定使用 pinned 内存，与上游 SDMA 分支一致。
+本地 Device 端从设备池取址，取址实现见 [`PrepareLocalMem`](band_width_calculator.cpp)。
+TP2 的设备池共享限于同一卡的两个 die，允许普通设备 DDR 回退和旧共享描述符。
+TP4 要求两张完整的 Duo 卡，各 rank 使用 P2P_DDR，并通过共享描述符检查。
+
+## SDMA 拷贝方向与地址布局
+
+令 `len = copy_size × batch_size`，本地 Device 端使用设备池首个 batch 的映射地址。
+池内 `[len, 2×len)` 为被访问的区间；本地 pinned Host 缓冲区大小为 len。
+
+- Put：本地端点 `[0,len)` → 目标池 `[len,2×len)`，计时前恢复本地待发送数据
+- Get：对端池 `[len,2×len)` → 本地端点 `[0,len)`
+- Put 校验使用发送前保存的数据；Get 校验对比本地读回数据与对端对应区间
+
+以下 i 表示当前 rank，j 表示 `(i+1) % rank 数`：
+
+| 方向 | 执行路径 |
+|---|---|
+| H2D | rank i pinned Host 缓冲区 → rank i【设备内存池 len 区间】 |
+| D2H | rank i【设备内存池首区间映射】→ rank i【Host 内存池 len 区间】 |
+| H2RD | rank i pinned Host 缓冲区 → rank j【设备内存池 len 区间】，跨卡经普通 Host 中转 |
+| H2RH | rank i pinned Host 缓冲区 → rank j【Host 内存池 len 区间】 |
+| D2RD | rank i【设备内存池首区间映射】→ rank j【设备内存池 len 区间】 |
+| D2RH | rank i【设备内存池首区间映射】→ rank j【Host 内存池 len 区间】 |
+| RH2D | rank j【Host 内存池 len 区间】→ rank i【设备内存池首区间映射】 |
+| RH2H | rank j【Host 内存池 len 区间】→ rank i pinned Host 缓冲区 |
+| RD2D | rank j【设备内存池 len 区间】→ rank i【设备内存池首区间映射】 |
+| RD2H | rank j【设备内存池 len 区间】→ rank i pinned Host 缓冲区，跨卡经普通 Host 中转 |
+
+表中的“首区间”为 `[0,len)`，“len 区间”为 `[len,2×len)`。
+R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对端可能位于同卡或另一张卡。
+例如 rank 0/1 位于卡 A、rank 2/3 位于卡 B 时，0→1 与 2→3 为同卡传输，
+1→2 与 3→0 为跨卡传输。
+输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
+TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 ACL。
+TP4 跨卡的 pinned Host 拷贝复用普通 Host 中转，并等待完成；
+H2RD、RD2H 的跨卡中转耗时计入测量，实现见
+[`HostDataOpAclMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_acl_memcpy.cpp)。
+
+## 计时与重复采集
+
+与上游一致，前 10 次拷贝预热，随后逐次计量 `-cc` 次批量拷贝并累加微秒耗时。
+每批等待完成，各 rank 并发执行并各自计时，数据恢复、预热、校验和屏障位于计时范围外。
+带宽按 `copy_size × batch_size × copy_count / total_time_us / 1000` 计算，单位 GB/s。
+校验读回失败时 WrongBytes 记为 -1 并保留带宽；发生数据不一致、拷贝失败或结果缺失时返回非零。
+
+`run_perf.py` 覆盖 2MiB、16MiB，分别运行 all、h2d、d2h，各重复三轮。
+默认每个方向测量 1000 次，与上游默认值一致；每 rank 设备池为 256MiB，Host 池覆盖两倍的批量数据量。
+自动 batch 下，TP2 的 Host 池合计需要 512MiB，TP4 需要 1GiB，并须保留共享内存余量。
+共享内存容量受限时可显式指定 `--batch-size 1`；采集结果时应记录批量大小，以便比较相同配置。
+每次启动的超时默认 600 秒，可通过 `--timeout-seconds` 调整。
+脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码，首次失败后停止；TP2 与 TP4 分别运行：
 
 ```bash
-./bm_perf_benchmark_310p -bw -t all -s 1048576 -cc 10 -d 4 -ws 2 -lrs 2 -ip tcp://127.0.0.1:28571
+python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
+  --device-start 6 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp2
+python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
+  --device-start 4 --ranks 4 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp4
 ```
 
-## 输出
+## 310P 专用测试与上游 SDMA 用例的对应关系
 
-结果表含 `Pool` 列标注该方向执行的实体（HBM/DRAM）：
+| 项目 | 上游 SDMA 用例 | 310P 版 |
+|---|---|---|
+| 本地 Host 端 | 独立 pinned 内存 | 相同 |
+| 本地 Device 端 | 设备池的本地映射 | 相同 |
+| Put/Get 偏移 | 本地首区间与池内 len 区间 | 相同 |
+| 默认 batch | `max(1, 128MiB / copy_size)` | 相同，显式 `-bs` 可覆盖 |
+| 计时 | 预热 10 次，逐次计时后累加 | 相同 |
+| all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
+| 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
+| 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
+| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡直接 ACL 拷贝；TP4 跨卡经普通 Host 中转 |
 
-```text
-Type      Pool  NPU        Rank      ...
-H2D       HBM   4          0         ...  BW(GB/s) ...  WrongBytes(B) 0
-D2H       DRAM  4          0         ...
-```
-
-## host 缓冲两种口径（`-hm pinned|pageable`，默认 pinned）
-
-本地 host 缓冲（H2D/D2H 系方向的源/目的）支持两种分配方式，对齐 01 探针的口径矩阵：
-
-| 口径 | 分配方式 | 数据通路 | copyType |
-|------|---------|---------|----------|
-| `pinned`（默认） | `aclrtMallocHost` | DMA 直达（pinned→HBM 池实际走 `AclrtMemcpyAsync(D2D)`+Sync） | device 侧：Put `L2G` / Get `G2L` |
-| `pageable` | `posix_memalign` | 驱动内部 staging 中转（host→staging memcpy + staging→dev DMA 两次拷贝） | host 侧：Put `H2G` / Get `G2H` |
-
-- **pinned VA 落在 SVM 统一地址窗口内（~0x12c0_xxxx_xxxx），hybm 地址分类器按范围判为
-  LOCAL_DEVICE**（hybm_va_manager.cpp:256），故 pinned 模式 host 侧方向须使用 device 侧
-  copyType；池类型（dst/src 的 HOST/DEVICE）由地址分类自动落位
-- pageable 模式保持原 host 侧 copyType 语义（SVM 窗口外的普通 malloc 地址判为 LOCAL_HOST）
-- 实测对比（128MB 块，x16 卡 dev6/dev7，2-rank）：pinned H2D 11.8~12.7 vs pageable 8.8 GB/s；
-  x8 卡两种口径均触顶 ~7（链路上限，见下表）
-
-## pinned host 缓冲与 copyType 语义（310P SVM 特性）
-
-- 本地 host 缓冲使用 `aclrtMallocHost`（pinned，对齐 01 探针口径）。pageable（普通 malloc）
-  走驱动内部 staging 两次拷贝，x16 卡实测仅 5.6~8.5 GB/s
-- **pinned VA 落在 SVM 统一地址窗口内（~0x12c0_xxxx_xxxx），hybm 地址分类器按范围判为
-  LOCAL_DEVICE**（hybm_va_manager.cpp:256），故 host 侧方向须使用 device 侧 copyType：
-  Put 用 `L2G`（H2D/H2RD/H2RH），Get 用 `G2L`（RD2H/RH2H）；dst/src 池类型由地址分类自动落位
-- pinned → HBM 池实际走 `AclrtMemcpyAsync(D2D)` + SyncStream（单流 x16 实测 23.8 GB/s）
-- pageable 模式（H2G/G2H/GH2H host 侧类型）已被 pinned 模式取代，语义差异见测试计划附录
-
-## 带宽参考值（128MB 块 × 30 次，2-rank 双 die 同时压测）
-
-| 卡型 | PCIe | H2D/H2D系(每rank) | D2RD/RD2D(die间) | host memcpy(H2RH/RH2H) |
-|------|------|------------------|------------------|------------------------|
-| x16（dev6/dev7） | Gen4 x16 | 10.6 ~ 12.7 GB/s | 16.5 / 17.6 GB/s | 10.8 ~ 13.8 GB/s |
-| x8（dev4/dev5） | Gen4 x8 | 6.4 ~ 7.1 GB/s | 16.4 / 17.6 GB/s | 9.5 ~ 11.5 GB/s |
-
-> H2D 系上限 = 单卡 PCIe 链路 ÷ 2（双 die 共享一个端点）：x16 单流 pinned sync 实测 27.1 GB/s，
-> 双 rank 各得 ~12；x8 单流 13.8，双 rank 各得 ~7。die 间 D2D 与 host memcpy 不走 PCIe，不受此限。
-> 单 die 裸 API 参考值（01 探针口径 128MB pinned sync）：x16 卡 26.96 GB/s。
-
-## 与通用版 bm_perf_benchmark 的差异
-
-| 项 | 通用版 | 310P 版 |
-|----|--------|---------|
-| 实体 | 单实体双池（HBM+DRAM） | 双实体（HBM/DRAM 各一） |
-| op 类型 | `-ot` 必填（sdma/rdma/urma/...） | 固定：HBM=SDMA 位，DRAM=HOST_SHM |
-| 池大小 | 固定 4GB/4GB | `-hbm-size/-dram-size` 可配（默认 2GB，2M 对齐） |
-| 适用 | 910B 等多卡多机 | 仅 310P 单卡双 die 2-rank |
+直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。
