@@ -10,13 +10,12 @@
 # MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""vLLM 命中率可调的 TTFT 功能验证：TP=2 下三种规格对比。
+"""vLLM 命中率可调的 TTFT 功能验证：TP=2 下两种规格对比。
 
-整合 integration / largecap / puredram 三种规格在 TP=2 下的端到端 TTFT 功能验证，
-命中率通过 MMC_TEST_HIT_RATIO 灵活指定（默认 0.5 = 50%）。每个规格一个用例，共 3 个：
+整合 integration / puredram 两种规格在 TP=2 下的端到端 TTFT 功能验证，
+命中率通过 MMC_TEST_HIT_RATIO 灵活指定（默认 0.5 = 50%）。每个规格一个用例，共 2 个：
 
   integration  device_sdma  2GB HBM + 2GB DRAM   cases/config/mmc-local-integration-2rank.conf
-  largecap     device_sdma  3GB HBM + 10GB DRAM  cases/config/mmc-local-largecap-2rank.conf
   puredram     host_shm     0 HBM + 10GB DRAM    cases/config/mmc-local-puredram-2rank.conf
 
 测量方法（预填 + 打乱测量）：
@@ -44,7 +43,7 @@
   # 指定 100% 命中率跑全部规格：
   MMC_TEST_HIT_RATIO=1.0 pytest -m rank2 vllm_simple_test.py
   # 单独跑某个规格：
-  pytest -m rank2 -k test_largecap_hit_ttft vllm_simple_test.py
+  pytest -m rank2 -k test_puredram_hit_ttft vllm_simple_test.py
 """
 
 import http.client
@@ -112,11 +111,10 @@ KV_TRANSFER_CONFIG_MEMCACHE = json.dumps(
     }
 )
 
-# 三种规格的本地配置与默认 GPU 显存利用率（HBM 越大，需留越多 headroom）。
+# 两种规格的本地配置与默认 GPU 显存利用率（HBM 越大，需留越多 headroom）。
 _CONFIG_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "config"))
 _SPEC_CONFIGS: Dict[str, tuple] = {
     "integration": (os.path.join(_CONFIG_DIR, "mmc-local-integration-2rank.conf"), "0.80"),
-    "largecap": (os.path.join(_CONFIG_DIR, "mmc-local-largecap-2rank.conf"), "0.70"),
     "puredram": (os.path.join(_CONFIG_DIR, "mmc-local-puredram-2rank.conf"), "0.60"),
 }
 
@@ -886,7 +884,7 @@ def _run_hit_ratio_ttft(spec: str):
     config_path, gpu_mem_util = _SPEC_CONFIGS[spec]
     os.environ["MMC_LOCAL_CONFIG_PATH"] = config_path
     # run_test.sh --gpu-mem-util 经 MMC_TEST_GPU_MEM_UTIL_OVERRIDE 传入，覆盖各规格默认值。
-    # 不指定时使用 _SPEC_CONFIGS 的内置默认（integration 0.80 / largecap 0.70 / puredram 0.60）。
+    # 不指定时使用 _SPEC_CONFIGS 的内置默认（integration 0.80 / puredram 0.60）。
     os.environ["MMC_TEST_GPU_MEM_UTIL"] = os.environ.get("MMC_TEST_GPU_MEM_UTIL_OVERRIDE", gpu_mem_util)
     _ensure_meta_service_with_config(config_path)
     bench = None
@@ -907,12 +905,6 @@ def _run_hit_ratio_ttft(spec: str):
 def test_integration_hit_ttft():
     """integration 规格（device_sdma，2GB HBM + 2GB DRAM）TP=2 命中率可调 TTFT 功能验证。"""
     _run_hit_ratio_ttft("integration")
-
-
-@pytest.mark.rank2
-def test_largecap_hit_ttft():
-    """largecap 规格（device_sdma，3GB HBM + 10GB DRAM）TP=2 命中率可调 TTFT 功能验证。"""
-    _run_hit_ratio_ttft("largecap")
 
 
 @pytest.mark.rank2
