@@ -11,10 +11,9 @@
 
 1. [确认已有镜像](#步骤一确认已有镜像)
 2. [创建并进入容器](#步骤二创建并进入容器)
-3. [确认当前版本](#步骤三确认当前版本)
-4. [升级 MemFabric](#步骤四升级-memfabric及-memcache)：按制作镜像的机器能否联网，选择[有网环境](#有网环境在线安装)或[无网环境](#无网环境离线安装)
-5. [验证升级结果](#步骤五验证升级结果)
-6. [保存并分发新镜像](#步骤六保存并分发新镜像)
+3. [升级 MemFabric](#步骤三升级-memfabric及-memcache)：按制作镜像的机器能否联网，选择[有网环境](#有网环境在线安装)或[无网环境](#无网环境离线安装)
+4. [验证升级结果](#步骤四验证升级结果)
+5. [保存并分发新镜像](#步骤五保存并分发新镜像)
 
 ## 约束与注意事项
 
@@ -42,19 +41,11 @@ docker exec -it mem-upgrade bash
 
 挂载 `/mnt/` 用于传递离线安装包；有网环境也建议保留该挂载，便于存放临时文件。
 
-## 步骤三：确认当前版本
-
-```bash
-pip list | grep -E "memcache-hybrid|memfabric-hybrid"
-```
-
-记录当前版本，便于升级失败时回退对比。
-
-## 步骤四：升级 MemFabric及 MemCache
+## 步骤三：升级 MemFabric及 MemCache
 
 ### 有网环境（在线安装）
 
-在容器内直接升级两个包到同一目标版本：
+在容器内直接升级两个包到同一目标版本，默认源下载较慢时，可追加 `-i https://pypi.tuna.tsinghua.edu.cn/simple` 指定镜像源：
 
 ```bash
 pip install -U \
@@ -69,7 +60,11 @@ pip index versions memfabric-hybrid
 pip index versions memcache-hybrid
 ```
 
-默认源下载较慢时，可追加 `-i https://pypi.tuna.tsinghua.edu.cn/simple` 指定镜像源。
+升级 wheel 包后需重新执行算子安装，使算子包与当前版本匹配，详细使用方式请参考[mfcli 使用指南](../basic_configuration/mfcli.md)：
+
+```bash
+mfcli kernel install
+```
 
 ### 无网环境（离线安装）
 
@@ -86,23 +81,20 @@ cd /mnt
 
 pip install --no-index memfabric_hybrid-*.whl --force-reinstall
 pip install --no-index memcache_hybrid-*.whl --force-reinstall
+
+# 升级 wheel 包后执行算子安装，使算子包与当前版本匹配
+mfcli kernel install
 ```
 
-## 步骤五：验证升级结果
+## 步骤四：验证升级结果
+
+确认两个包版本均为目标版本且导入正常。
 
 ```bash
 pip list | grep -E "memcache-hybrid|memfabric-hybrid"
 ```
 
-确认两个包版本均为目标版本且导入正常。
-
-升级 wheel 包后需重新执行算子安装，使算子包与当前版本匹配，详细使用方式请参考[mfcli 使用指南](../basic_configuration/mfcli.md)：
-
-```bash
-mfcli kernel install
-```
-
-## 步骤六：保存并分发新镜像
+## 步骤五：保存并分发新镜像
 
 退出容器后，将升级完成的容器提交为新镜像并导出：
 
