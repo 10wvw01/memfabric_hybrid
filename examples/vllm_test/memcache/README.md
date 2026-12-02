@@ -20,20 +20,16 @@ memcache/
 ├── cases/
 │   ├── config/
 │   │   ├── mmc-local-workload.conf             # MemCache 工作负载测试配置
-│   │   ├── mmc-local-workload-hostshm-dramonly.conf  # workload 的 host_shm + DRAM-only 变体
-│   │   ├── mmc-local-integration.conf          # vLLM 集成测试 2-rank 配置
-│   │   ├── mmc-local-integration-1rank.conf    # vLLM 集成测试 1-rank 配置 (world_size=1)
-│   │   ├── mmc-local-integration-4rank.conf    # vLLM 集成测试 4-rank 配置 (world_size=4)
-│   │   ├── mmc-local-largecap-4rank.conf       # 大容量配置 (3GB HBM + 10GB DRAM, TP=4)
-│   │   └── mmc-local-puredram-4rank.conf       # 纯 DRAM 配置 (0 HBM + 10GB DRAM, TP=4)
+│   │   ├── mmc-local-integration-2rank.conf          # vLLM 集成测试 2-rank 配置 (integration 规格)
+│   │   ├── mmc-local-largecap-2rank.conf       # 大容量配置 (3GB HBM + 10GB DRAM, TP=2)
+│   │   └── mmc-local-puredram-2rank.conf       # 纯 DRAM 配置 (0 HBM + 10GB DRAM, TP=2)
 │   └── python/memcache/
 │       ├── workload/                          # MemCache 工作负载测试（5 个核心场景）
 │       │   ├── prefill_ttft_test.py
 │       │   └── llm_workload_simulator.py
 │       └── integration/
-│           ├── vllm_integration_test.py       # TP=1/2/4 延迟用例及缓存来源正确性
-│           ├── large_capacity_vllm_test.py    # 大容量 4-rank 用例（复用主集成测试）
-│           └── pure_dram_vllm_test.py         # 纯 DRAM 4-rank 用例（复用主集成测试）
+│           ├── vllm_simple_test.py       # 3 规格 TP=2 命中率可调 TTFT 功能验证（integration/largecap/puredram）
+│           └── prefix_cache_ratio_test.py     # 共享前缀命中率 TTFT 脚本（复用 VLLMBenchmark）
 ├── aux_scripts/             # 辅助脚本（环境清理、故障复现）
 │   ├── clean_stale_env.sh
 │   ├── repro_207001.c / repro_207001_run.sh
@@ -41,7 +37,7 @@ memcache/
 │   └── repro_sdid_207000.py / run_sdid_207000.sh
 ├── retest_logs/             # 复测日志和 manifest 记录
 └── docs/
-    ├── vllm_ttft_test_report.md           # 历史测试报告
+    ├── vllm_simple_test_report.md       # 历史测试报告
     ├── vllm_deployment_flow.md            # 部署流程
     ├── vllm_024_migration_results.md      # 310P 迁移结果
     └── troubleshooting.md                 # 异常排查指南（含历史问题记录）
@@ -132,7 +128,7 @@ vLLM 集成测试度量: 全链路 TTFT（含网络 + prefill + KV Cache + outpu
 
 ### vLLM 集成测试：端到端 TTFT
 
-启动真实 vLLM serve 进程（TP=1、TP=2 或 TP=4），通过 HTTP streaming API 度量请求发送到首 token 的时间。三种运行模式对比：
+启动真实 vLLM serve 进程（TP=2），通过 HTTP streaming API 度量请求发送到首 token 的时间。三种运行模式对比：
 
 | 模式 | `--enable-prefix-caching` | `--kv-transfer-config` | 说明 |
 |------|--------------------------|------------------------|------|
@@ -142,42 +138,36 @@ vLLM 集成测试度量: 全链路 TTFT（含网络 + prefill + KV Cache + outpu
 
 | 测试 | 目的 | 方法 | marker |
 |---|---------|------|--------|
-| 全 miss 基准 | 比较不接入 MemCache 与接入后未命中的 TTFT | 全新输入；分别记录两组 P50 | `rank1` / `rank2` / `rank4` |
-| 50% 命中 | 观察混合流量 | 预写 5 个输入，再混合 5 个重复输入和 5 个新输入，逐次核对命中计数 | `rank1` / `rank2` / `rank4` |
-| 100% 命中 | 比较同一输入写入前后的耗时 | 10 组先写后读，分别统计 miss 和 hit，并比较生成 token | `rank1` / `rank2` / `rank4` |
-| 原生 prefix cache 对照 | 与无外部 connector 的内置缓存比较 | 保留本地缓存，记录全 miss、50% 重复负载的实际命中、配对 miss/hit 和生成一致性 | `rank1` / `rank2` / `rank4` |
-| 缓存来源正确性 | 检查本地、外部及混合读取 | 核对计数增量，逐 token 对照独立基线 | `rank1` / `rank2` / `rank4` |
+| integration hit TTFT | 验证默认 device_sdma 数据通路（2GB HBM + 2GB DRAM） | 预填 + 打乱测量 hit/miss，记录 TTFT，并比较生成 token；命中率由 `MMC_TEST_HIT_RATIO` 控制 | `rank2` |
+| largecap hit TTFT | 验证大容量 device_sdma 数据通路（3GB HBM + 10GB DRAM） | 同上 | `rank2` |
+| puredram hit TTFT | 验证纯 DRAM（host_shm）数据通路（0 HBM + 10GB DRAM） | 同上 | `rank2` |
 
-### 大容量与纯 DRAM 测试
+### 三种规格命中率可调 TTFT 功能验证
 
-大容量与纯 DRAM 测试沿用 vLLM 0.24 的本地前缀缓存和外部缓存隔离方式，均复用 vllm_integration_test.py 的全 miss / 50% 命中 / 100% 命中三个 4-rank 用例，仅切换配置文件：
+integration / largecap / puredram 三种规格已整合进 `vllm_simple_test.py`，TP=2 下命中率通过 `MMC_TEST_HIT_RATIO` 灵活指定（默认 0.5 = 50%，范围 [0.0, 1.0]）。每个规格一个用例，共 3 个；每个用例独立管理 MetaService（切换协议/容量需重启）与 vLLM 生命周期：
 
-- 大容量测试（`--type largecap`）：`mmc-local-largecap-4rank.conf`，device_sdma + 3GB HBM + 10GB DRAM
-- 纯 DRAM 测试（`--type puredram`）：`mmc-local-puredram-4rank.conf`，host_shm + 0 HBM + 10GB DRAM
+- integration（`test_integration_hit_ttft`）：`mmc-local-integration-2rank.conf`，device_sdma + 2GB HBM + 2GB DRAM
+- largecap（`test_largecap_hit_ttft`）：`mmc-local-largecap-2rank.conf`，device_sdma + 3GB HBM + 10GB DRAM
+- puredram（`test_puredram_hit_ttft`）：`mmc-local-puredram-2rank.conf`，host_shm + 0 HBM + 10GB DRAM
 
-验证大容量数据通路在不同命中率下的 TTFT。
+测量方法（预填 + 打乱测量）：预填 `round(r·N)` 个唯一 prompt（cache miss，兼作 miss 基线样本），再发 N 个请求（`round(r·N)` 个重发 hit + 剩余新 prompt miss，打乱顺序），逐个核对命中来源并记录 TTFT；最后校验命中后生成 token 与 miss 一致，验证数据通路功能正确性。
 
 ### 缓存隔离与正确性
 
 最终方案保留原版 vLLM 0.24 的本地 prefix cache，使用 Mamba `align` 配置；vLLM 核心不打补丁。vLLM-Ascend 的混合前缀匹配包含对应 Mamba 状态，避免只恢复注意力 KV 时生成错误结果。
 
-MemCache 的全 miss 基准、50% 命中和 100% 命中三项 TTFT 用例在每个完成请求之后调用 `POST /reset_prefix_cache?reset_external=false`，只清理本地缓存；检查 HTTP 成功及引擎新增的成功重置日志。重置发生在计时之外。相同隔离方法用于无 MemCache 的基线。
+MemCache 的 100% 命中 TTFT 用例在每个完成请求之后调用 `POST /reset_prefix_cache?reset_external=false`，只清理本地缓存；检查 HTTP 成功及引擎新增的成功重置日志。重置发生在计时之外。
 
 | 测试 | 缓存处理 |
 |------|---------|
-| 全 miss 基准 | 不同输入，基线和 MemCache 请求后均重置本地缓存 |
-| 50% 命中 | 先写入部分输入，等待外部保存，再混合命中和 miss；每请求后重置本地缓存 |
-| 100% 命中 | 先写后读相同输入，等待外部保存；每请求后重置本地缓存 |
-| 缓存来源正确性 | 独立基线生成 A/B 参考 token；MemCache 预填 A/B，再分别构造外部、本地和混合命中，与参考 token 比较 |
+| 100% 命中（integration / largecap / puredram，`MMC_TEST_HIT_RATIO=1.0`） | 先写后读相同输入，等待外部保存；每请求后重置本地缓存，确保命中来自外部 MemCache |
 
-缓存来源测试从 `/metrics` 读取 `vllm:prefix_cache_hits_total` 和 `vllm:external_prefix_cache_hits_total`，等待指标刷新并检查增量：
-
-| 场景 | 本地命中增量 | 外部命中增量 |
-|------|-------------|-------------|
-| 纯外部命中 | 0 | >0 |
-| 纯本地命中 | >0 | 0 |
-| 混合命中 | >0 | >0 |
+100% 命中用例从 `/metrics` 读取 `vllm:prefix_cache_hits_total` 和 `vllm:external_prefix_cache_hits_total`，等待指标刷新并检查增量：命中请求的外部命中增量 >0、本地命中增量为 0，确认命中来自外部 MemCache 而非本地缓存。
 
 TTFT 以首个实际 token 的 SSE 响应计时，支持仅有 token ID 的特殊 token；HTTP 错误、SSE error 和空流均失败。当前完整测试结果及限制见 [迁移报告](docs/vllm_024_migration_results.md)。
 
-共享前缀比例测试（Qwen 35B、4K 输入、TP=1/2）的数据构造、运行方式和缓存来源检查见 [测试说明](docs/prefix_cache_ratio_35b.md)。
+共享前缀比例测试（Qwen 35B、4K 输入、TP=1/2）的数据构造、运行方式和缓存来源检查见 [测试说明](docs/prefix_cache_ratio_35b.md)。该脚本（`prefix_cache_ratio_test.py`）已纳入 `--type integration`，随 `vllm_simple_test.py` 一起运行：
+
+- 通过 `run_test.sh --type integration --corpus <jsonl> --result-dir <DIR>` 触发；未提供 `--corpus`/`--result-dir` 时自动跳过，仅跑 `vllm_simple_test.py`。
+- 三种 mode（`disabled`/`native`/`memcache_dram`）依次运行，各自写入 `<result-dir>/<mode>/`；`memcache_dram` 复用 integration 的 `mmc-local-integration-2rank.conf`（device_sdma, 2GB+2GB）。
+- `--model`/`--devices`/`--tp` 复用 integration 参数（`MMC_TEST_VLLM_MODEL_PATH` / `--device-ids` / `--rank`=2）；samples/output-tokens 默认 3/2048，可经 `MMC_TEST_PREFIX_SAMPLES`/`MMC_TEST_PREFIX_OUTPUT_TOKENS` 覆盖。
