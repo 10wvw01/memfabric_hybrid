@@ -9,11 +9,8 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 
 | 测试类型 | 实际执行的操作 | 结果回答的问题 |
 |---|---|---|
-| 存储 API 基准 | 直接调用读写接口，搬运指定大小的缓冲区 | 接口延迟、成功率和有效传输吞吐是多少？ |
-| MemCache 工作负载测试 | 模拟 prefill/decode 的 KV 写入和读取，不运行模型 | 不同数据量、并发和存储容量下，缓存读写是否正常？ |
+| MemCache 工作负载测试 | 直连存储 API，模拟 prefill/decode 的 KV 写入和读取，不运行模型 | 接口延迟、成功率和读写差异是多少？ |
 | vLLM 集成测试 | 启动模型服务，通过 HTTP 发送推理请求 | 接入缓存后的首 token 延迟、命中来源和生成结果是否符合预期？ |
-| 吞吐测试 | 按给定速率或并发数发送多条请求 | 一段时间内完成多少请求、生成多少 token？ |
-| 工具与单元测试 | 检查源码准备、版本核对、HTTP 处理及底层函数 | 部署工具和函数的分支行为是否正确？ |
 
 存储操作的耗时与模型请求的 TTFT 是不同的测量对象。工作负载测试即使在函数名中使用 `ttft`，
 也只测模拟 KV 读写；模型集成测试还包含调度、计算和响应传输。
@@ -33,86 +30,53 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 
 <a id="memcache-tests"></a>
 
-## MemCache 与原生 prefix cache 的 vLLM 集成测试
+## MemCache 的 vLLM 集成测试
 
 当前主测试文件是 [`vllm_simple_test.py`](memcache/cases/python/memcache/integration/vllm_simple_test.py)。
-每种模型和 TP 配置包含五项：原有四项 MemCache 验证，以及不使用外部 connector 的原生 prefix cache 对照。
-各模型和 TP 的实测完成情况见结果报告。
+集成测试固定 TP=2，共 2 个用例，按存储规格区分；命中率通过环境变量 `MMC_TEST_HIT_RATIO` 统一调节。
+各模型和 TP 的实测完成情况见[迁移报告](memcache/docs/vllm_024_migration_results.md)。
 TTFT 采样使用 4096 输入 token、生成 1 token、1 次预热和 10 次正式测量；完整启动参数以迁移报告为准。
 
-### 全 miss 基准：比较未命中时接入缓存的影响
+### 两种存储规格
 
-**miss（未命中）**表示本次没有可复用的缓存前缀。测试分别启动不使用 MemCache 和使用 MemCache 的服务，
-向两者发送同一组互不重复的输入，并使用一致的模型和推理参数。
-每次请求结束后重置本地前缀缓存，减少前一请求对下一请求的影响。
+| 用例 | marker | 配置文件 | 协议 | HBM | DRAM | 说明 |
+|---|---|---|---|---|---|---|
+| `test_integration_hit_ttft` | `rank2` | `mmc-local-integration-2rank.conf` | device_sdma | 2GB | 2GB | 设备搬运通道 |
+| `test_puredram_hit_ttft` | `rank2` | `mmc-local-puredram-2rank.conf` | host_shm | 0 | 10GB | 仅主机内存作为外部缓存 |
 
-这项测试回答：请求无法从缓存节省计算时，接入 MemCache 会使 TTFT 改变多少？
-未命中请求仍要处理完整输入，并会经过 connector 查询、缓存管理和保存调度；不同操作可能异步执行。
-结果记录两组 P50 及相对差值，不能用这组差值代替命中场景的收益。
+切换规格需要重启 MetaService（协议/容量变更必须重启），每个用例独立管理 MetaService 和 vLLM 生命周期。
 
-### 50% 命中：同一批请求中有命中，也有未命中
+### 命中率可调的测量方法
 
-先发送 5 个输入，让它们的缓存写入 MemCache，再将这 5 个重复输入与 5 个新输入混合、打乱顺序后发送。
-测试检查每个请求的本地和外部命中计数，将延迟分别归入命中组、未命中组，并统计整批请求。
+命中率由 `MMC_TEST_HIT_RATIO` 控制（默认 0.5 = 50%，范围 [0.0, 1.0]）：
 
-这里的 **50% 按请求数计算**：10 个测量请求中，5 个应发生外部命中。
-每个命中请求实际复用了多少 token，由外部命中计数记录。由于缓存块和 Mamba 状态需要对齐，
-重复 4096-token 输入时也可能只复用其可用前缀，仍需计算末尾一部分。
+- **0.0**：测量阶段的请求全部为新输入，对应纯 miss 基线
+- **0.5（默认）**：约一半请求命中、一半未命中
+- **1.0**：测量阶段的请求全部为预填输入的重发，对应 100% 命中
 
-这项测试用于观察混合流量下两类请求的耗时及整批请求的统计值。
-整批 P50 要把所有原始样本一起排序，不能将命中 P50 和未命中 P50 简单取平均。
+测量分两阶段：
 
-### 配对 miss/hit：比较同一个输入写入前后的耗时
+1. **预填阶段**：发 `round(r·N)` 个唯一 prompt（cache miss），既为后续 hit 预热外部缓存，也记录 miss TTFT 基线样本。
+2. **测量阶段**：发 N 个请求 = `round(r·N)` 个预填 prompt 的重发（hit）+ 剩余新 prompt（miss），打乱顺序后逐个发送。
 
-在使用 MemCache 的同一个服务中，为每个新输入执行一组操作：先发送一次，检查没有外部命中；
-等待保存后再次发送相同输入，检查发生外部命中。共测量 10 组，分别统计第一次和第二次请求。
+N 为 `MMC_TEST_MEASURED_REQUESTS`（默认 10），r 为目标命中率。每个请求通过 `/metrics` 的本地和外部命中计数增量核对命中来源：命中请求外部增量 > 0、本地增量为 0；未命中请求两者增量为 0。测量结束后用文本输入比较写入前后的生成 token，验证读取缓存后生成结果一致。
 
-测试名称中的“100% 命中”指第二次请求这一组都应发生外部命中。每组第一次请求仍是 miss。
-这里的配对 miss 来自启用 MemCache 的服务，与全 miss 基准中不启用 MemCache 的基线属于不同样本组。
-该用例还用文本输入比较写入前后的输出 token，检查读取缓存后的生成结果。
+这里的"命中"指请求可从外部 MemCache 复用缓存前缀。**miss（未命中）**表示本次没有可复用的缓存前缀，仍要处理完整输入并经过 connector 查询、缓存管理和保存调度。每个命中请求实际复用了多少 token，由外部命中计数记录；由于缓存块和 Mamba 状态需要对齐，重复 4096-token 输入时也可能只复用其可用前缀，仍需计算末尾一部分。
 
-### 缓存来源与生成正确性：确认读取了哪份缓存
+"响应很快"本身不用于判断命中；来源由指标增量确认，正确性由输出 token 确认。
 
-先用不接入 MemCache 的服务生成短输入 A 和较长输入 B 的参考 token，并检查基线重复生成的一致性。
-然后在 MemCache 服务中保存 A、B，构造以下三种请求：
-
-| 场景 | 本地命中计数增量 | 外部命中计数增量 | 检查目的 |
-|---|---:|---:|---|
-| 清理本地缓存后重发 A | 0 | 大于 0 | 确认从 MemCache 恢复数据 |
-| 保留本地缓存再次发送 A | 大于 0 | 0 | 确认本地前缀复用 |
-| 保留 A 的本地缓存后发送共享前缀的 B | 大于 0 | 大于 0 | 确认本地缓存与外部缓存可以共同使用 |
-
-每一步都将生成 token 与独立参考结果比较，文本检查最多生成 8 token。
-“响应很快”本身不用于判断命中；来源由指标增量确认，正确性由输出 token 确认。
-
-### 为什么测量时还要保留本地 prefix cache
+### 本地 prefix cache 的处理
 
 当前 vLLM 0.24 的混合注意力测试使用 Mamba `align` 模式，因此启动时开启本地 prefix cache。
-三项延迟用例在请求完成后调用 `POST /reset_prefix_cache?reset_external=false`，只重置本地缓存，保留 MemCache 数据。
-重置和命中指标查询位于 TTFT 计时之外。测试同时检查 HTTP 响应及引擎新增的成功重置日志。
-缓存来源正确性用例则按上述步骤有意保留本地缓存。
+每个延迟请求结束后调用 `POST /reset_prefix_cache?reset_external=false`，只重置本地缓存、保留 MemCache 数据，
+确保命中来自外部缓存而非本地复用。重置和命中指标查询位于 TTFT 计时之外。
+测试同时检查 HTTP 响应及引擎新增的成功重置日志。TTFT 计时不包含缓存清理、请求结束后的等待及指标查询。
 
-### 原生 prefix cache：不使用外部 connector 的对照
+### 共享前缀比例测试
 
-`test_native_prefix_cache_benchmark` 使用 vLLM 自身的 prefix cache，不配置 `kv_transfer_config`，
-也不启动 MemCache MetaService。模型、TP、4096-token 输入、1-token 输出、随机种子、预热次数与测量次数
-与外部缓存用例一致。该用例保留本地缓存，测量全 miss、50% 重复请求负载和 10 组配对 miss/hit。
-混合负载根据查询与命中计数增量记录实际命中率；缓存容量不足时，重复请求也可能因淘汰而 miss。
-配对请求逐组检查本地命中计数增加、外部命中计数不增加，并比较重复请求的生成 token。
-
-| 对照方式 | 外部 connector | 请求之间的本地缓存 | 作用 |
-|---|---|---|---|
-| 原有全 miss 基线 | 无 | 每次清理 | 测量不发生前缀复用的新输入请求 |
-| 原生 prefix cache | 无 | 保留；各场景开始及配对前清理 | 测量内置缓存的 miss 和本地 hit |
-| MemCache | AscendStoreConnector | 每次清理，保留外部数据 | 测量接入后的 miss 和外部 hit |
-
-原有基线始终开启 KV cache 和 prefix caching，清理的是可复用的本地前缀。
-原生 miss 与全 miss 基线的差值用于观察保留本地前缀时的未命中耗时变化；
-MemCache miss 与原生 miss、MemCache hit 与原生 hit 分别比较。
-命中比较同时查看复用 token 数，因为缓存检查点不同可能导致剩余计算量不同。
-TTFT 计时不包含缓存清理、请求结束后的等待及指标查询。
-设置 `MMC_TEST_RESULT_DIR` 可保存 `native-prefix-tpN.json`，包含 P50/P99、逐请求耗时和命中 token 数。
-不同模型和 TP 使用独立目录；未设置时结果仍打印在测试日志中。
+[`prefix_cache_ratio_test.py`](memcache/cases/python/memcache/integration/prefix_cache_ratio_test.py) 测量不同共享前缀比例下的 TTFT，复用 `VLLMBenchmark` 基类。
+三种 mode（disabled/native/memcache_dram）依次运行；数据构造、运行方式和结果说明见[共享前缀测试说明](memcache/docs/prefix_cache_ratio_35b.md)。
+该脚本通过命令行显式运行，常规 pytest 收集不会触发这组长时间性能测试。
 
 <a id="metrics"></a>
 
@@ -131,56 +95,39 @@ TPOT（Time Per Output Token）通常用首 token 之后的生成时间除以其
 MemCache 主集成脚本使用线性插值计算百分位数。P90/P99 分别描述较慢的 10%/1% 样本附近的耗时；
 只有 10 个测量样本时，P99 接近最大值，需连同样本数一起阅读。
 
+当前集成测试的输出列如下：
+
 | 报告列 | 样本来自哪里 | 用途 |
 |---|---|---|
-| 基线 P50 | 不使用 MemCache、无可复用前缀的请求 | 作为接入缓存前的参考 |
-| MemCache miss P50 | 全 miss 基准中启用 MemCache 的请求 | 观察未命中时的耗时变化 |
-| 相对差值 | `(MemCache miss P50 − 基线 P50) / 基线 P50 × 100%` | 正值表示耗时增加，负值表示耗时减少 |
-| 50% 场景 hit P50 / miss P50 | 混合请求中分别确认命中和未命中的样本 | 分开观察两类请求 |
-| 配对 miss P50 | 配对测试中每个输入第一次发送的请求 | 启用 MemCache 后的未命中参考 |
-| 配对 hit P50 | 同一测试中每个输入第二次发送的请求 | 观察从外部缓存读取后的耗时 |
-| hit/miss 比值 | `配对 hit P50 / 配对 miss P50` | 越小表示命中请求相对更快；10% 表示耗时约为 miss 的十分之一 |
+| miss P50 / miss P99 | 预填阶段和测量阶段的新输入请求 | 未命中时的首 token 延迟 |
+| hit P50 / hit P99 | 测量阶段重发的预填请求 | 从外部缓存读取后的首 token 延迟 |
+| hit/miss 比值 | `hit P50 / miss P50` | 越小表示命中请求相对更快；10% 表示耗时约为 miss 的十分之一 |
+| actual hit rate | `命中请求数 / 测量请求数` | 实际命中率，受目标比率和外部写入完成情况影响 |
 
-若基线为 100 ms、MemCache miss 为 105 ms，相对差值为 +5%。
-若配对 miss 为 100 ms、配对 hit 为 10 ms，耗时减少 90%，加速倍数为 10 倍。
-这些数值描述不同比较对象，应与对应列一起引用。
+若 miss P50 为 100 ms、hit P50 为 10 ms，hit/miss 比值为 10%，耗时减少 90%，加速倍数为 10 倍。
+迁移报告中保留的基线 P50、MemCache miss P50、配对 miss/hit P50 等列来自早期分项测试方法，
+其定义在该报告内就地说明，不与当前统一测量方法的列混用。
 
 `avg` 表示算术平均值，`min/max` 表示最小/最大样本。`pp` 表示百分点：
 例如 6.14% 到 10.95% 相差 4.81 个百分点。MB/s 使用十进制字节单位，
 MiB/s 使用 `1 MiB = 1024 × 1024 bytes`，比较带宽前要统一单位。
 工作负载中的 R² 表示输入数据量与耗时的线性拟合程度，越接近 1，所测样本越符合拟合直线。
 
-**吞吐**按一段时间内完成的工作量计算：req/s 表示每秒请求数，output tok/s 表示每秒生成的输出 token 数。
-input tok/s 和 total tok/s 分别计入输入及输入加输出。读取吞吐结果时还要看请求速率、并发、长度和失败数。
-`simple_throughput_bench.py` 使用非流式响应，字段 `latency_ms` 和 `ttft_ms` 都从发请求计到完整响应读完；
-该脚本的这个 `ttft_ms` 字段按完整请求耗时理解，与主集成脚本的流式 TTFT 分开阅读。
-失败请求以零耗时、零 token 的条目加入结果，因此 `request_throughput` 计入失败条目，延迟统计也会受到影响；
-读取这些字段时应同时核对日志中的 `[ERROR] request` 和请求返回情况。该脚本不提供逐 token 间隔。
-
 <a id="other-tests"></a>
 
-## MemCache 的其他测试用例
+## MemCache 的工作负载测试
+
+工作负载测试直连 `DistributedObjectStore` API（`put_from_layers`/`get_into_layers`），不经 vLLM，使用 `time.perf_counter()` + `torch_npu.npu.current_stream().synchronize()` 精确度量 NPU 异步操作完成时间。共 5 个用例，位于 [`workload/prefill_ttft_test.py`](memcache/cases/python/memcache/workload/prefill_ttft_test.py)：
 
 | 用例 | 如何执行、检查什么 | 能说明什么 |
 |---|---|---|
-| 单请求 prefill 存储 | 固定 KV 数据量，重复写入，记录存储接口耗时 | 单次模拟 prefill 写入成本 |
-| 变长输入 | 按多种序列长度改变 KV 数据量 | 延迟随数据量如何变化 |
-| 并发 prefill 存储 | 设计目标是多个 rank 并行写入；当前函数直接标记跳过 | 当前脚本不提供这项并发性能结果 |
-| prefill/decode 生命周期 | 写入一份初始缓存，再模拟多步 decode 更新 | 连续更新时能否正确完成存储操作 |
-| 缓存读取与写入对照 | 对比模拟缓存写入与读取的接口耗时 | 存储读写差异；没有执行真实模型的 prefill |
-| DRAM→HBM 恢复（rewarm） | 先造成容量压力，再读取存放在 DRAM 的数据 | 从主机内存恢复缓存的行为和耗时 |
-| HBM 容量填充 | 连续写入多个 key，记录成功数、失败数和延迟 | 接近设备缓存池容量时的分配行为 |
-| HBM→DRAM 迁移（eviction） | 写入超过 HBM 容量的数据 | 是否能将数据迁到 DRAM 或按策略回收条目 |
-| 大规模缓存命中 | 先保存更多 key，再读取 | 更多缓存条目下的读取与命中行为 |
-| 持续写入 | 连续写入并统计完成数、失败数及有效吞吐 | 容量压力下是否还能持续完成写入 |
-| 初始化线程/后台线程迁移对照 | 在不同线程触发同类 HBM→DRAM 操作 | 定位设备上下文初始化差异，辅助排查 107002 |
-| 大容量 vLLM 测试 | 增大缓存池，测全 miss、大规模命中、迁移期间混合请求和吞吐 | 更大容量下的集成行为 |
-| 纯 DRAM vLLM 测试 | HBM 缓存池配置为 0，重复全 miss、50% 命中及配对命中流程 | 主机内存作为外部缓存的行为 |
-| 吞吐用例 | 控制请求数、输入输出长度和发出速率，统计耗时、完成数和 token 数 | 给定负载下的处理能力 |
+| 单请求 prefill 存储 | 100 次 L2G write（seq_len=4096），记录 P99 | 单次模拟 prefill 写入成本和路径稳定性 |
+| 变长输入 | seq_len 512~16384 各档重复写入，计算 R² | 延迟随数据量是否线性扩展 |
+| prefill/decode 生命周期 | 1 次 prefill + 256 步 decode 单块追加写入 | 连续更新时能否正确完成存储操作 |
+| 缓存读取与写入对照 | 20 轮 miss（写）vs hit（读）配对 | 存储读写延迟差异；没有执行真实模型的 prefill |
+| DRAM→HBM 恢复（rewarm） | 50 次 G2L 跨层级读取，先造成容量压力再读取 DRAM 数据 | 从主机内存恢复缓存的行为和耗时 |
 
-这些用例的代码分别位于 `memcache/cases/python/memcache/workload/`、`largecap/` 和 `integration/`。
-大容量及纯 DRAM 的历史测试使用不同配置，部分脚本仍含旧版 vLLM 参数；本轮 16 项结果覆盖上述四项主集成测试。
-各模式的具体历史容量、结果和运行步骤保留在原报告中。
+这些用例不包含真实模型前向计算，度量的是 KV Cache 存储接口本身的延迟。性能断言在共享设备环境下只告警不中断，主要价值是采集 P50/P90/P99 数据。
 
 <a id="mooncake-tests"></a>
 
