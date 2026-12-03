@@ -302,8 +302,6 @@ void Session::CheckDestination(const Transfer &transfer, uint64_t bytes)
 
 void Session::Measure(const Transfer &transfer, uint64_t bytes, uint32_t count, bool latency, Result &result)
 {
-    for (uint32_t i = 0; i < options_.warmup; ++i)
-        Require(transfer.Copy(bytes), "warmup " + transfer.operation);
     std::vector<double> samples;
     if (latency)
         samples.reserve(count);
@@ -328,36 +326,59 @@ void Session::Measure(const Transfer &transfer, uint64_t bytes, uint32_t count, 
     }
 }
 
+void Session::RunStage(const Transfer &transfer, bool latency, uint32_t stage, Result &result)
+{
+    const uint64_t bytes = latency ? options_.latencyBytes : options_.bandwidthBytes;
+    switch (stage) {
+        case 0: {
+            result.phase = latency ? "setup_latency" : "setup_bandwidth";
+            auto poison = Pattern(transfer.source.kind, transfer.source.rank, bytes);
+            for (auto &value : poison)
+                value = static_cast<uint8_t>(~value);
+            HostAccess(transfer.destination, poison.data(), bytes, true);
+            break;
+        }
+        case 1:
+            result.phase = latency ? "warmup_latency" : "warmup_bandwidth";
+            for (uint32_t i = 0; i < options_.warmup; ++i)
+                Require(transfer.Copy(bytes), "warmup " + transfer.operation);
+            break;
+        case 2:
+            result.phase = latency ? "latency" : "bandwidth";
+            Measure(transfer, bytes, latency ? options_.latencyIterations : options_.bandwidthIterations,
+                    latency, result);
+            break;
+        case 3:
+            CheckDestination(transfer, bytes);
+            break;
+        default:
+            throw ApiError(-1, "invalid measurement stage");
+    }
+}
+
 bool Session::Phase(const Transfer &transfer, bool latency, Result &result)
 {
-    uint64_t bytes = latency ? options_.latencyBytes : options_.bandwidthBytes;
-    uint32_t count = latency ? options_.latencyIterations : options_.bandwidthIterations;
     shared_->errors[rank_] = 0;
-    try {
-        result.phase = latency ? "setup_latency" : "setup_bandwidth";
-        auto poison = Pattern(transfer.source.kind, transfer.source.rank, bytes);
-        for (auto &value : poison)
-            value = static_cast<uint8_t>(~value);
-        HostAccess(transfer.destination, poison.data(), bytes, true);
-    } catch (const ApiError &error) {
-        shared_->errors[rank_] = error.code;
-        std::cerr << "ERROR rank=" << rank_ << " setup " << error.what() << std::endl;
-    }
     Barrier();
-    if (SharedError() == 0) {
-        try {
-            result.phase = latency ? "latency" : "bandwidth";
-            Measure(transfer, bytes, count, latency, result);
-            CheckDestination(transfer, bytes);
-        } catch (const ApiError &error) {
-            shared_->errors[rank_] = error.code;
-            std::cerr << "ERROR rank=" << rank_ << " " << transfer.api << ":" << transfer.operation
-                      << " source=" << Name(transfer.source.kind) << " source_rank=" << transfer.source.rank
-                      << " destination=" << Name(transfer.destination.kind)
-                      << " destination_rank=" << transfer.destination.rank << " " << error.what() << std::endl;
+    // 各阶段结束后统一同步，防止预热、计时和校验互相干扰。
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        const bool ready = SharedError() == 0;
+        // 所有rank先读取上一阶段错误，再允许本阶段写入错误状态。
+        Barrier();
+        if (ready) {
+            try {
+                RunStage(transfer, latency, stage, result);
+            } catch (const ApiError &error) {
+                shared_->errors[rank_] = error.code;
+                std::cerr << "ERROR rank=" << rank_ << " phase=" << result.phase
+                          << " " << transfer.api << ":" << transfer.operation
+                          << " source=" << Name(transfer.source.kind) << " source_rank=" << transfer.source.rank
+                          << " destination=" << Name(transfer.destination.kind)
+                          << " destination_rank=" << transfer.destination.rank << " " << error.what() << std::endl;
+            }
         }
+        Barrier();
     }
-    Barrier();
     result.error = SharedError();
     Barrier();
     return result.error == 0;

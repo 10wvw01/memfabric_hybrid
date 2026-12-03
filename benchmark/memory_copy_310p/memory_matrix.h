@@ -97,6 +97,7 @@ private:
     Endpoint Resolve(Kind kind, uint32_t owner, bool destination);
     Transfer Prepare(const CaseSpec &spec);
     void Measure(const Transfer &transfer, uint64_t bytes, uint32_t count, bool latency, Result &result);
+    void RunStage(const Transfer &transfer, bool latency, uint32_t stage, Result &result);
     bool Phase(const Transfer &transfer, bool latency, Result &result);
     void CheckDestination(const Transfer &transfer, uint64_t bytes);
     void WriteRow(std::ofstream &output, const CaseSpec &spec, const Transfer &transfer, const Result &result);
