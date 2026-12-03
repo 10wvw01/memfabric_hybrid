@@ -310,6 +310,19 @@ if [ "${BUILD_HCOM}" == "ON" ]; then
     fi
 fi
 
+# libboundscheck.so 未设置 SONAME，依赖方按名字匹配其 DT_NEEDED 时无法命中已加载实例；
+# 这里补一个与 DT_NEEDED 完全一致的 SONAME。
+if [ "${BUILD_HCOM}" == "ON" ] && [ -f "${LIBBOUNDSCHECK_INSTALL_PATH}/libboundscheck.so" ]; then
+    if command -v patchelf >/dev/null 2>&1; then
+        if ! readelf -d "${LIBBOUNDSCHECK_INSTALL_PATH}/libboundscheck.so" | grep -q SONAME; then
+            patchelf --set-soname libboundscheck.so "${LIBBOUNDSCHECK_INSTALL_PATH}/libboundscheck.so"
+            echo "========= set SONAME for libboundscheck.so done ============"
+        fi
+    else
+        echo "WARN: patchelf not found, skip setting SONAME for libboundscheck.so"
+    fi
+fi
+
 VERSION="$(tr -d '[:space:]' < "${PROJ_DIR}/VERSION")"
 
 if [ "${BUILD_PYTHON_WHL_TYPE}" == "daily" ]; then
