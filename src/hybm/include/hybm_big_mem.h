@@ -65,14 +65,16 @@ int32_t hybm_reserve_mem_space(hybm_entity_t e, uint32_t flags);
 int32_t hybm_query_mem_space(hybm_entity_t e, uint64_t *address, uint32_t flags);
 
 /**
- * @brief Reserve an offload DRAM pool at the specified virtual address at local side
+ * @brief Reserve an HBM pool, a DRAM pool, or both at a specified global virtual address
  *
- * The caller must supply an initialized host-only MTE offload entity with
- * 56-bit GVA disabled and no existing pool reservation. The pool size is
- * maxDRAMSize * rankCount. The address must be non-zero, 2 MiB-aligned, and
- * leave enough free space in the offload VA region, including device padding.
- * Performs local VA bookkeeping and the underlying VA reservation without
- * allocating physical pool memory. Fails rather than selecting another address.
+ * The caller must supply an initialized entity with 56-bit GVA disabled and no existing reservation.
+ * The first pool starts at address. When both pools exist, HBM comes first and
+ * DRAM starts at address + maxHBMSize * rankCount. On Ascend 950,
+ * DRAM starts 1 GiB later to account for the device VA padding following HBM.
+ * Each pool reserves its configured maximum size times rankCount.
+ * Each start address must be non-zero and 2 MiB-aligned. The ranges must fit
+ * the entity's VA region and satisfy the segment and device reservation rules,
+ * including applicable padding. The function fails if an exact GVA is unavailable.
  * For a SHARED pool, the caller must agree on one address across all ranks
  * before calling this function. Release it with hybm_unreserve_mem_space.
  *

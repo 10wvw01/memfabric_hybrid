@@ -82,8 +82,9 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
     BM_ASSERT_LOG_AND_RETURN(address != nullptr, "Invalid param, address is NULL.", BM_INVALID_PARAM);
     uint64_t totalSize = options_.rankCnt * options_.maxSize;
     uint64_t localSize = options_.enable56BitsGva ? options_.maxSize : totalSize;
+    const auto scene = requestedAddress_ == 0 ? HYBM_SCENE_DEFAULT : options_.scene;
     auto gvaInfo = HybmVaManager::GetInstance().AllocReserveGva(
-        {totalSize, localSize, HYBM_MEM_TYPE_HOST, options_.enable56BitsGva});
+        {totalSize, localSize, HYBM_MEM_TYPE_HOST, options_.enable56BitsGva, scene, requestedAddress_});
     BM_ASSERT_LOG_AND_RETURN(gvaInfo.va[HVM_GVA] > 0, "Invalid reserved gva.", BM_ERROR);
     void *startAddr = reinterpret_cast<void *>(gvaInfo.va[HVM_GVA]);
     if (!options_.enable56BitsGva) {
@@ -92,6 +93,10 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
         if (mapped == MAP_FAILED || (uint64_t)mapped != (uint64_t)startAddr) {
             BM_LOG_ERROR("Failed to mmap size:" << totalSize << " addr:" << startAddr << " ret:" << mapped
                                                 << " error: " << errno);
+            if (mapped != MAP_FAILED) {
+                (void)munmap(mapped, totalSize);
+            }
+            HybmVaManager::GetInstance().FreeReserveGva(gvaInfo.va[HVM_GVA]);
             return BM_ERROR;
         }
     }
@@ -103,7 +108,10 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
     sliceCount_ = 0;
     auto ret = MapLocalShm();
     if (ret != BM_OK) {
-        munmap(globalVirtualAddress_, totalVirtualSize_);
+        if (!options_.enable56BitsGva) {
+            (void)munmap(globalVirtualAddress_, totalVirtualSize_);
+        }
+        HybmVaManager::GetInstance().FreeReserveGva(gvaInfo.va[HVM_GVA]);
         globalVirtualAddress_ = nullptr;
         totalVirtualSize_ = 0;
         localVirtualBase_ = nullptr;

@@ -145,6 +145,26 @@ TEST_F(HybmConnBasedSegmentTest, ReserveAndUnreserveMemorySpace_ManageAddressWin
     EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
 }
 
+TEST_F(HybmConnBasedSegmentTest, FixedAddressCanBeRetriedAfterMmapConflict)
+{
+    ASSERT_EQ(HybmVaManager::GetInstance().Initialize(AscendSocType::ASCEND_910B), BM_OK);
+    auto options = MakeOptions();
+    const uint64_t requested = HYBM_GVM_START_ADDR + 14 * GB;
+    const size_t size = options.maxSize * options.rankCnt;
+    void *occupied = mmap(reinterpret_cast<void *>(requested), size, PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    ASSERT_EQ(occupied, reinterpret_cast<void *>(requested));
+    HybmConnBasedSegment segment(options, 0);
+    segment.SetReserveAddress(requested);
+    void *address = nullptr;
+    EXPECT_EQ(segment.ReserveMemorySpace(&address), BM_ERROR);
+    EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+    ASSERT_EQ(munmap(occupied, size), 0);
+    ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
+    EXPECT_EQ(address, reinterpret_cast<void *>(requested));
+    EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
+}
+
 TEST_F(HybmConnBasedSegmentTest, FailedProviderImportPreservesReservedWindow)
 {
     HybmConnBasedSegment segment(MakeOptions(1U, 0U), 0);

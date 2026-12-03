@@ -570,6 +570,27 @@ TEST_F(HybmHostShmSegmentTest, Mmap_ImportedShmErrorPaths)
     EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
 }
 
+TEST_F(HybmHostShmSegmentTest, FixedAddressCanBeRetriedAfterMmapConflict)
+{
+    HybmHostShmVaGuard vaGuard;
+    MOCKER_CPP(&TryHugetlbfsAvailable, bool (*)()).stubs().will(returnValue(false));
+    auto options = MakeOptions();
+    const uint64_t requested = HYBM_GVM_START_ADDR + 10 * GB;
+    const size_t size = options.maxSize * options.rankCnt;
+    void *occupied = mmap(reinterpret_cast<void *>(requested), size, PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    ASSERT_EQ(occupied, reinterpret_cast<void *>(requested));
+    HybmHostShmSegment segment(options, 0);
+    segment.SetReserveAddress(requested);
+    void *address = nullptr;
+    EXPECT_EQ(segment.ReserveMemorySpace(&address), BM_ERROR);
+    EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+    ASSERT_EQ(munmap(occupied, size), 0);
+    ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
+    EXPECT_EQ(address, reinterpret_cast<void *>(requested));
+    EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
+}
+
 TEST_F(HybmHostShmSegmentTest, MapLocalShm_StaleLockHeld_ReturnsError)
 {
     HybmHostShmVaGuard vaGuard;
@@ -584,6 +605,8 @@ TEST_F(HybmHostShmSegmentTest, MapLocalShm_StaleLockHeld_ReturnsError)
     ASSERT_EQ(flock(heldFd, LOCK_EX), 0);
 
     HybmHostShmSegment segment(options, 0);
+    const uint64_t requested = HYBM_GVM_START_ADDR + 12 * GB;
+    segment.SetReserveAddress(requested);
     void *addr = nullptr;
     // MapLocalShm 失败 → ReserveMemorySpace 回滚
     EXPECT_NE(segment.ReserveMemorySpace(&addr), BM_OK);
@@ -592,6 +615,9 @@ TEST_F(HybmHostShmSegmentTest, MapLocalShm_StaleLockHeld_ReturnsError)
 
     ASSERT_EQ(close(heldFd), 0);
     RemoveShmFileIfExists(shmPath);
+    ASSERT_EQ(segment.ReserveMemorySpace(&addr), BM_OK);
+    EXPECT_EQ(addr, reinterpret_cast<void *>(requested));
+    EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
 }
 
 TEST_F(HybmHostShmSegmentTest, AllocLocalMemory_AddVaInfoFails_RollsBack)

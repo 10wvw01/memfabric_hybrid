@@ -104,6 +104,7 @@ public:
 
 private:
     static int CheckOptions(const hybm_options *options) noexcept;
+    int32_t ReserveMemorySpace(uint64_t address) noexcept;
     int32_t LoadExtendLibrary() noexcept;
     int32_t UpdateHybmDeviceInfo(uint32_t extCtxSize) noexcept;
     void SetHybmDeviceInfo(HybmDeviceMeta &info);

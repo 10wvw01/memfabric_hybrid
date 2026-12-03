@@ -506,12 +506,17 @@ bool HybmVaManager::IsValidAddr(uint64_t va)
     return r.inAllocGva;
 }
 
+uint64_t HybmVaManager::GetDeviceVaReservePadding() const noexcept
+{
+    return soc_ == ASCEND_950 ? GB : 0; // A5 firmware reserves an extra 1 GiB of device VA.
+}
+
 uint64_t HybmVaManager::QueryReserveGva(uint64_t size) const
 {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto start = soc_ == ASCEND_950 ? HYBM_OFFLOAD_VA_START_ADDR_A5 : HYBM_OFFLOAD_VA_START_ADDR;
     const auto end = soc_ == ASCEND_950 ? HYBM_OFFLOAD_VA_END_ADDR_A5 : HYBM_OFFLOAD_VA_END_ADDR;
-    const uint64_t padding = soc_ == ASCEND_950 ? GB : 0;
+    const uint64_t padding = GetDeviceVaReservePadding();
     if (size == 0 || size > end - start - padding) {
         BM_LOG_ERROR("invalid reserve query size: " << size << ", soc: " << soc_);
         return 0;
@@ -542,12 +547,13 @@ ReservedGvaInfo HybmVaManager::AllocReserveGva(const GvaReserveOptions &options)
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
     uint64_t lva = 0;
-    // The A5 branch bumps localSize, so operate on the copy instead of on options.localSize.
     uint64_t localSize = options.localSize;
     if (localSize > 0) {
-        if (soc_ == ASCEND_950) {
-            localSize += GB; // A5被底软额外占用了1G
-        }
+        const uint64_t padding = GetDeviceVaReservePadding();
+        BM_VALIDATE_RETURN(localSize <= UINT64_MAX - padding,
+                           "device VA reservation size overflows: size=" << localSize << ", padding=" << padding,
+                           result);
+        localSize += padding;
         lva = AllocReserveLvaInner(localSize, t, options.scene, options.requestAddr);
         if (lva == 0) {
             return result;

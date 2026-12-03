@@ -26,6 +26,7 @@
 #include "hybm_data_op_device_urma.h"
 #include "hybm_va_manager.h"
 #include "hybm_vmm_based_segment.h"
+#include "provider_service.h"
 #include "vendor/vendor_api.h"
 #undef private
 #undef protected
@@ -130,8 +131,9 @@ public:
     {
         return BM_OK;
     }
-    ock::mf::Result ReserveMemorySpace(void **) noexcept override
+    ock::mf::Result ReserveMemorySpace(void **address) noexcept override
     {
+        *address = reinterpret_cast<void *>(requestedAddress_);
         return BM_OK;
     }
     ock::mf::Result UnReserveMemorySpace() noexcept override
@@ -192,6 +194,70 @@ public:
         return HYBM_MEM_TYPE_HOST;
     }
 };
+class FakeProvider : public ock::mf::transport::device::ProviderService {
+public:
+    bool cleanupComplete{true};
+    int stopCount{0};
+    bool Init(const ock::mf::transport::device::ProviderServiceOptions &) override
+    {
+        return true;
+    }
+    bool RegisterMemory(void *, uint64_t, uint64_t, uint32_t) override
+    {
+        return true;
+    }
+    bool Start() override
+    {
+        return false;
+    }
+    void Stop() override
+    {
+        ++stopCount;
+    }
+    bool CleanupComplete() override
+    {
+        return cleanupComplete;
+    }
+    const std::string &GetControlUrl() const override
+    {
+        return url_;
+    }
+    ock::mf::Result RemoveRanks(const std::vector<uint32_t> &) override
+    {
+        return BM_OK;
+    }
+    std::vector<uint32_t> GetConnectedProtocols(uint32_t) override
+    {
+        return {};
+    }
+    std::vector<uint32_t> GetPeerRanks() override
+    {
+        return {};
+    }
+
+private:
+    std::string url_;
+};
+
+class FakeProviderSegment : public ock::mf::HybmConnBasedSegment {
+public:
+    FakeProviderSegment() : HybmConnBasedSegment(ock::mf::MemSegmentOptions{}, 0)
+    {
+        clusterRole_ = HYBM_CLUSTER_ROLE_PROVIDER;
+    }
+    int unreserveCount{0};
+    ock::mf::Result ReserveMemorySpace(void **address) noexcept override
+    {
+        *address = reinterpret_cast<void *>(requestedAddress_);
+        return BM_OK;
+    }
+    ock::mf::Result UnReserveMemorySpace() noexcept override
+    {
+        ++unreserveCount;
+        return BM_OK;
+    }
+};
+
 constexpr uint32_t TEST_RANK_COUNT_3 = 3;
 
 // Test constants for addresses
@@ -525,6 +591,116 @@ TEST_F(HybmEntityDefaultTest, Reserve_UnReserve_MemorySpace)
 
     ret = entity.UnReserveMemorySpace();
     EXPECT_EQ(ret, BM_OK);
+}
+
+TEST_F(HybmEntityDefaultTest, ReserveMemorySpaceAtPlacesHbmBeforeDram)
+{
+    ASSERT_EQ(ock::mf::HybmVaManager::GetInstance().Initialize(ock::mf::AscendSocType::ASCEND_910B), BM_OK);
+    ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_RESERVE);
+    constexpr uint64_t base = 4 * TEST_PAGE_SIZE;
+
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(base), BM_NOT_INITIALIZED);
+    entity.initialized_ = true;
+    entity.hbmSegment_ = std::make_shared<FakeMemSegment>();
+    entity.options_.maxHBMSize = TEST_PAGE_SIZE;
+    entity.options_.rankCount = 1;
+
+    ASSERT_EQ(entity.ReserveMemorySpaceAt(base), BM_OK);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), reinterpret_cast<void *>(base));
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), nullptr);
+    ASSERT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+
+    entity.dramSegment_ = std::make_shared<FakeMemSegment>();
+    entity.options_.rankCount = 2;
+    ASSERT_EQ(entity.ReserveMemorySpaceAt(base), BM_OK);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), reinterpret_cast<void *>(base));
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), reinterpret_cast<void *>(base + 2 * TEST_PAGE_SIZE));
+    ASSERT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+    entity.options_.maxHBMSize = UINT64_MAX / 2 + 1;
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(base), BM_INVALID_PARAM);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), nullptr);
+    entity.options_.maxHBMSize = TEST_PAGE_SIZE;
+    entity.options_.rankCount = 1;
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(UINT64_MAX - TEST_PAGE_SIZE + 1), BM_INVALID_PARAM);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), nullptr);
+    ASSERT_EQ(entity.ReserveMemorySpaceAt(base), BM_OK);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), reinterpret_cast<void *>(base));
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), reinterpret_cast<void *>(base + TEST_PAGE_SIZE));
+}
+
+TEST_F(HybmEntityDefaultTest, ReserveMemorySpaceAtIncludesA5PaddingOnlyForSharedGvaAndDva)
+{
+    using namespace ock::mf;
+    auto &manager = HybmVaManager::GetInstance();
+    ASSERT_EQ(manager.Initialize(AscendSocType::ASCEND_950), BM_OK);
+    MemEntityDefault entity(TEST_DEVICE_ID_RESERVE);
+    constexpr uint64_t base = HYBM_GVM_START_ADDR_A5;
+    entity.initialized_ = true;
+    entity.hbmSegment_ = std::make_shared<FakeMemSegment>();
+    entity.dramSegment_ = std::make_shared<FakeMemSegment>();
+    entity.options_.maxHBMSize = GB;
+    entity.options_.rankCount = 1;
+
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(UINT64_MAX - GB), BM_INVALID_PARAM);
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(base), BM_OK);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), reinterpret_cast<void *>(base));
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), reinterpret_cast<void *>(base + 2 * GB));
+    EXPECT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+    entity.options_.rankCount = 2;
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(UINT64_MAX - 2 * GB), BM_INVALID_PARAM);
+    ASSERT_EQ(entity.ReserveMemorySpaceAt(base), BM_OK);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), reinterpret_cast<void *>(base));
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), reinterpret_cast<void *>(base + 3 * GB));
+    ASSERT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+
+    entity.options_.enable56BitsGva = true;
+    constexpr uint64_t gva = HYBM_56BITS_GVA_START_ADDR;
+    EXPECT_EQ(entity.ReserveMemorySpaceAt(gva), BM_NOT_SUPPORTED);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), nullptr);
+    EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), nullptr);
+    EXPECT_EQ(entity.ReserveMemorySpace(), BM_OK);
+    EXPECT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+    EXPECT_EQ(manager.Initialize(AscendSocType::ASCEND_910B), BM_OK);
+}
+
+TEST_F(HybmEntityDefaultTest, ReserveMemorySpaceAtRejects56BitForAllPoolLayouts)
+{
+    for (int layout = 1; layout <= 3; ++layout) {
+        ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_RESERVE);
+        entity.initialized_ = true;
+        entity.options_.enable56BitsGva = true;
+        if (layout & 1) {
+            entity.hbmSegment_ = std::make_shared<FakeMemSegment>();
+        }
+        if (layout & 2) {
+            entity.dramSegment_ = std::make_shared<FakeMemSegment>();
+        }
+        EXPECT_EQ(entity.ReserveMemorySpaceAt(4 * TEST_PAGE_SIZE), BM_NOT_SUPPORTED);
+        EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE), nullptr);
+        EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), nullptr);
+    }
+}
+
+TEST_F(HybmEntityDefaultTest, ProviderStartFailureReleasesOnlyAfterCleanupCompletes)
+{
+    for (bool cleanupComplete : {true, false}) {
+        ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_RESERVE);
+        entity.initialized_ = true;
+        auto segment = std::make_shared<FakeProviderSegment>();
+        auto provider = std::make_shared<FakeProvider>();
+        provider->cleanupComplete = cleanupComplete;
+        entity.dramSegment_ = segment;
+        entity.providerServer_ = provider;
+        constexpr uint64_t base = 4 * TEST_PAGE_SIZE;
+        EXPECT_EQ(entity.ReserveMemorySpaceAt(base), BM_ERROR);
+        EXPECT_EQ(provider->stopCount, 1);
+        EXPECT_EQ(segment->unreserveCount, cleanupComplete ? 1 : 0);
+        EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST),
+                  cleanupComplete ? nullptr : reinterpret_cast<void *>(base));
+        provider->cleanupComplete = true;
+        EXPECT_EQ(entity.UnReserveMemorySpace(), BM_OK);
+        EXPECT_EQ(entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST), nullptr);
+    }
 }
 
 // 测试 MemEntityDefault 获取预留内存指针

@@ -354,6 +354,7 @@ public:
     Result GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) const noexcept;
 
     // =============ReservedGvaInfo Management==============================
+    uint64_t GetDeviceVaReservePadding() const noexcept;
     ReservedGvaInfo AllocReserveGva(const GvaReserveOptions &options);
     uint64_t QueryReserveGva(uint64_t size) const;
     ReservedGvaInfo AllocReserveLva(uint64_t size, uint32_t type, hybm_mem_type memType);

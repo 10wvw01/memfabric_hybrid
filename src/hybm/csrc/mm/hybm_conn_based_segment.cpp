@@ -120,6 +120,10 @@ Result HybmConnBasedSegment::ReserveMemorySpace(void **address) noexcept
         if (mapped == MAP_FAILED || (uint64_t)mapped != (uint64_t)startAddr) {
             BM_LOG_ERROR("Failed to mmap size:" << totalSize << " addr:" << startAddr << " ret:" << mapped
                                                 << " error: " << errno);
+            if (mapped != MAP_FAILED) {
+                (void)munmap(mapped, totalSize);
+            }
+            HybmVaManager::GetInstance().FreeReserveGva(gvaInfo.va[HVM_GVA]);
             return BM_ERROR;
         }
     }

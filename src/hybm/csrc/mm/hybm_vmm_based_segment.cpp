@@ -88,15 +88,18 @@ Result HybmVmmBasedSegment::ReserveMemorySpace(void **address) noexcept
     auto gvaInfo = HybmVaManager::GetInstance().AllocReserveGva(
         {totalVirtualSize_, totalLvaSize, mem_type, options_.enable56BitsGva, options_.scene, requestedAddress_});
     BM_ASSERT_LOG_AND_RETURN(gvaInfo.va[HVM_GVA] > 0, "gvaInfo.va[HVM_GVA] = " << gvaInfo.va[HVM_GVA], BM_ERROR);
-    globalVirtualAddress_ = (uint8_t *)reinterpret_cast<void *>(gvaInfo.va[HVM_GVA]);
-
     uint64_t flag = MEM_RSV_TYPE_REMOTE_MAP;
     auto ret =
         DlHalApi::HalMemAddressReserve(&base, totalLvaSize, 0, reinterpret_cast<void *>(gvaInfo.va[HVM_DVA]), flag);
     if (ret != 0 || base != reinterpret_cast<void *>(gvaInfo.va[HVM_DVA])) {
         BM_LOG_ERROR("prepare virtual memory size(" << totalVirtualSize_ << ") failed. ret: " << ret);
+        if (ret == 0 && base != nullptr) {
+            (void)DlHalApi::HalMemAddressFree(base);
+        }
+        HybmVaManager::GetInstance().FreeReserveGva(gvaInfo.va[HVM_GVA]);
         return BM_MALLOC_FAILED;
     }
+    globalVirtualAddress_ = reinterpret_cast<uint8_t *>(gvaInfo.va[HVM_GVA]);
     localVirtualAddress_ = (uint8_t *)reinterpret_cast<void *>(gvaInfo.va[HVM_DVA]);
     allocatedSize_ = 0UL;
     sliceCount_ = 0;

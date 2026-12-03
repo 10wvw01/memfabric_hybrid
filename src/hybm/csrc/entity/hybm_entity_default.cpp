@@ -143,21 +143,48 @@ int32_t MemEntityDefault::QueryMemorySpace(uint64_t &address) noexcept
 
 int32_t MemEntityDefault::ReserveMemorySpaceAt(uint64_t address) noexcept
 {
-    dramSegment_->SetReserveAddress(address);
-    auto ret = ReserveMemorySpace();
-    dramSegment_->SetReserveAddress(0);
-    return ret;
+    if (initialized_ && options_.enable56BitsGva) {
+        BM_LOG_ERROR("fixed address reservation is not supported with 56-bit GVA");
+        return BM_NOT_SUPPORTED;
+    }
+    return ReserveMemorySpace(address);
 }
 
 int32_t MemEntityDefault::ReserveMemorySpace() noexcept
+{
+    return ReserveMemorySpace(0);
+}
+
+int32_t MemEntityDefault::ReserveMemorySpace(uint64_t address) noexcept
 {
     if (!initialized_) {
         BM_LOG_ERROR("the object is not initialized, please check whether Initialize is called.");
         return BM_NOT_INITIALIZED;
     }
 
+    uint64_t dramAddress = address;
+    if (address != 0 && hbmSegment_ != nullptr && dramSegment_ != nullptr) {
+        const uint64_t maxAddress = std::numeric_limits<uint64_t>::max();
+        if (options_.maxHBMSize > maxAddress / options_.rankCount) {
+            BM_LOG_ERROR("HBM reservation size overflows, maxHBMSize: " << options_.maxHBMSize
+                                                                        << " rankCount: " << options_.rankCount);
+            return BM_INVALID_PARAM;
+        }
+        const uint64_t hbmSize = options_.maxHBMSize * options_.rankCount;
+        const uint64_t padding = HybmVaManager::GetInstance().GetDeviceVaReservePadding();
+        const uint64_t available = maxAddress - address;
+        if (padding > available || hbmSize > available - padding) {
+            BM_LOG_ERROR("DRAM reserve address overflows, HBM address: " << VaToStr(address) << " size: " << hbmSize
+                                                                         << " padding: " << padding);
+            return BM_INVALID_PARAM;
+        }
+        dramAddress += hbmSize + padding;
+    }
+
     if (hbmSegment_ != nullptr) {
+        hbmSegment_->SetReserveAddress(address);
         auto ret = hbmSegment_->ReserveMemorySpace(&hbmGva_);
+        hbmSegment_->SetReserveAddress(0);
         if (ret != BM_OK) {
             BM_LOG_ERROR("Failed to reserver HBM memory space ret: " << ret);
             return ret;
@@ -169,7 +196,9 @@ int32_t MemEntityDefault::ReserveMemorySpace() noexcept
     }
 
     if (dramSegment_ != nullptr) {
+        dramSegment_->SetReserveAddress(dramAddress);
         auto ret = dramSegment_->ReserveMemorySpace(&dramGva_);
+        dramSegment_->SetReserveAddress(0);
         if (ret != BM_OK) {
             UnReserveMemorySpace();
             BM_LOG_ERROR("Failed to reserver DRAM memory space ret: " << ret);
@@ -192,6 +221,7 @@ int32_t MemEntityDefault::ReserveMemorySpace() noexcept
                 return BM_ERROR;
             }
             if (!providerServer_->Start()) {
+                (void)UnReserveMemorySpace();
                 BM_LOG_ERROR("provider control server failed to start");
                 return BM_ERROR;
             }
@@ -225,6 +255,8 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
     if (dramSegment_ != nullptr) {
         dramSegment_->UnReserveMemorySpace();
     }
+    hbmGva_ = nullptr;
+    dramGva_ = nullptr;
     return BM_OK;
 }
 
