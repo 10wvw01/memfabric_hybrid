@@ -317,7 +317,6 @@ Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePt
 {
     uint64_t va = reinterpret_cast<uint64_t>(addr);
     auto &vaManager = HybmVaManager::GetInstance();
-    bool needDeviceVa = (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK) != 0U;
 
     // feature overlap: offload dram register to bm
     auto [owner, found] = vaManager.FindAllocByVa(va, HVM_HVA);
@@ -348,6 +347,7 @@ Result MemSegment::RegisterMemCommon(const void *addr, uint64_t size, MemSlicePt
     } else {
         void *output = nullptr;
 #if defined(ASCEND_NPU)
+        bool needDeviceVa = (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK) != 0U;
         if (needDeviceVa) {
             ret = DlHalApi::HalHostRegister(const_cast<void *>(addr), size, HOST_MEM_MAP_DEV, logicDeviceId_, &output);
             if (ret != 0) {
