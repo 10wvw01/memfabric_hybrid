@@ -11,6 +11,7 @@
  */
 #include "smem_logger.h"
 #include "smem_group_command_async_dispatcher.h"
+#include "hybm.h"
 
 namespace ock::smem {
 
@@ -44,7 +45,9 @@ static const char *ControlOpName(ControlOp op)
 
 SmemGroupCommandAsyncDispatcher::SmemGroupCommandAsyncDispatcher(SmemGroupManager *groupMgr) noexcept
     : groupManager_{groupMgr}
-{}
+{
+    resetThreadDeviceRefs_ = []() { hybm_reset_owned_devices(); };
+}
 
 SmemGroupCommandAsyncDispatcher::~SmemGroupCommandAsyncDispatcher() noexcept
 {
@@ -167,6 +170,10 @@ void SmemGroupCommandAsyncDispatcher::BackgroundThread() noexcept
         ProcessDrainedJobs(jobs);
     }
 
+    // 本线程通过回调进入 hybm 导入流程时绑定过设备，退出前归还，避免启动失败后进程不退仍占卡
+    if (resetThreadDeviceRefs_) {
+        resetThreadDeviceRefs_();
+    }
     SM_LOG_INFO("SmemGroupCommandAsyncDispatcher::BackgroundThread exit.");
 }
 

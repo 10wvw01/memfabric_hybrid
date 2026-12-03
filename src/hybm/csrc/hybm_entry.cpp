@@ -94,6 +94,8 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
 
     ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
     if (ret != BM_OK) {
+        // 首次初始化失败：initialized 仍为 0，hybm_uninit 不会执行，必须在此归还本次绑定的设备
+        VendorApi::Api()->ResetOwnedDevices();
         ptracer_uninit();
         DlApi::CleanupLibrary();
         BM_LOG_ERROR("hybm_init_hbm_gva failed, deviceId: " << deviceId << " flags: 0x" << std::hex << flags
@@ -135,8 +137,20 @@ HYBM_API void hybm_uninit()
     transport::device::RdmaTransportManager::ReleaseThreadLocalNotify();
     transport::device::DeviceUrmaTransportManager::ReleaseThreadLocalBuffers();
     HybmStreamManager::ExplicitDestroyAllThreadHybmStream();
+    // stream 销毁之后再归还本线程的设备引用，最后才清理 ACL 函数指针
+    VendorApi::Api()->ResetOwnedDevices();
+    auto outstanding = VendorApi::Api()->OutstandingDeviceRefs();
+    if (outstanding != 0) {
+        BM_LOG_ERROR("hybm uninit finished with outstanding device refs: " << outstanding
+                                                                           << ", tid: " << Func::GetCurTid());
+    }
     DlApi::CleanupLibrary();
     initialized = 0;
+}
+
+HYBM_API void hybm_reset_owned_devices(void)
+{
+    VendorApi::Api()->ResetOwnedDevices();
 }
 
 HYBM_API int32_t hybm_alloc_host_memory(uint16_t deviceId, uint64_t size, uint32_t flags, void **address)

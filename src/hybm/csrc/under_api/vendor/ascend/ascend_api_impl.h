@@ -22,6 +22,7 @@
 #ifndef MF_HYBM_CORE_ASCEND_API_IMPL_H
 #define MF_HYBM_CORE_ASCEND_API_IMPL_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -79,6 +80,7 @@ typedef struct {
 } rtDevResAddrInfo;
 
 using aclrtSetDeviceFunc = int32_t (*)(int32_t);
+using aclrtResetDeviceFunc = int32_t (*)(int32_t);
 using aclrtGetDeviceFunc = int32_t (*)(int32_t *);
 using aclrtGetDeviceCountFunc = int32_t (*)(uint32_t *);
 using rtDeviceGetBareTgidFunc = int32_t (*)(uint32_t *);
@@ -142,6 +144,9 @@ public:
 
     Result SetDevice(int32_t deviceId, bool force = false) override;
     Result GetDevice(int32_t *deviceId) override;
+    Result ResetDevice(int32_t deviceId) override;
+    void ResetOwnedDevices() override;
+    int64_t OutstandingDeviceRefs() const noexcept override;
     Result GetDeviceCount(uint32_t *count) override;
     Result GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) override;
     Result DeviceGetBareTgid(uint32_t *pid) override;
@@ -205,12 +210,17 @@ public:
     Result GetLogicDevIdByUserDevId(int32_t userDevId, int32_t *logicDevId) override;
 
 private:
+    void TrackDeviceRef(int32_t deviceId);
+
     std::mutex mutex_;
     bool loaded_ = false;
+    // 进程内本库尚未归还的设备引用总数，仅用于日志与断言
+    std::atomic<int64_t> outstanding_{0};
     void *rtHandle_ = nullptr;
     void *runtimeHandle_ = nullptr;
 
     aclrtSetDeviceFunc pAclrtSetDevice_ = nullptr;
+    aclrtResetDeviceFunc pAclrtResetDevice_ = nullptr;
     aclrtGetDeviceFunc pAclrtGetDevice_ = nullptr;
     aclrtGetDeviceCountFunc pAclrtGetDeviceCount_ = nullptr;
     rtDeviceGetBareTgidFunc pRtDeviceGetBareTgid_ = nullptr;

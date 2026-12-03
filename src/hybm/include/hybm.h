@@ -33,6 +33,15 @@ int32_t hybm_init(uint16_t deviceId, uint64_t flags);
 void hybm_uninit(void);
 
 /**
+ * @brief Release all devices referenced by the calling thread through this library.
+ *
+ * aclrtSetDevice/aclrtResetDevice are thread-scoped. Library-owned threads must call this
+ * before exiting so that a process which keeps running after a startup failure no longer
+ * holds NPU devices. It only releases references added by this library on the current thread.
+ */
+void hybm_reset_owned_devices(void);
+
+/**
  * @brief Allocate CPU-accessible Fabric Host memory on A3
  *
  * @param deviceId         [in] device ID, the caller must have an ACL context on this device

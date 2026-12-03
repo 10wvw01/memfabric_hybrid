@@ -12,10 +12,12 @@
 
 #include <dlfcn.h>
 
+#include <map>
 #include <mutex>
 
 #include "ascend_api_impl.h"
 #include "../vendor_api.h"
+#include "hybm_functions.h"
 #include "mf_env_define.h"
 
 namespace ock {
@@ -23,6 +25,9 @@ namespace mf {
 namespace {
 constexpr const char *ASCEND_ACL_LIB_NAME = "libascendcl.so";
 constexpr const char *RUNTIME_LIB_NAME = "libruntime.so";
+// 每线程一张账本：deviceId -> 本线程 Set 成功且尚未归还的次数。
+// thread_local 的析构只释放堆内存，不触达 ACL，不属于兜底释放。
+thread_local std::map<int32_t, int32_t> tlsDeviceRefs;
 } // namespace
 
 Result AscendApiImpl::LoadLibrary()
@@ -50,6 +55,7 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pAclrtGetDevice_, aclrtGetDeviceFunc, rtHandle_, "aclrtGetDevice");
     DL_LOAD_SYM_OPTIONAL(pAclrtGetDeviceCount_, aclrtGetDeviceCountFunc, rtHandle_, "aclrtGetDeviceCount");
     DL_LOAD_SYM(pAclrtSetDevice_, aclrtSetDeviceFunc, rtHandle_, "aclrtSetDevice");
+    DL_LOAD_SYM_OPTIONAL(pAclrtResetDevice_, aclrtResetDeviceFunc, rtHandle_, "aclrtResetDevice");
     DL_LOAD_SYM(pRtDeviceGetBareTgid_, rtDeviceGetBareTgidFunc, rtHandle_, "rtDeviceGetBareTgid");
     DL_LOAD_SYM(pRtGetDeviceInfo_, rtGetDeviceInfoFunc, rtHandle_, "rtGetDeviceInfo");
     DL_LOAD_SYM(pAclrtCreateStream_, aclrtCreateStreamFunc, rtHandle_, "aclrtCreateStream");
@@ -124,6 +130,7 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtGetDevice_ = nullptr;
     pAclrtGetDeviceCount_ = nullptr;
     pAclrtSetDevice_ = nullptr;
+    pAclrtResetDevice_ = nullptr;
     pRtDeviceGetBareTgid_ = nullptr;
     pRtGetDeviceInfo_ = nullptr;
     pAclrtCreateStream_ = nullptr;
@@ -191,13 +198,88 @@ Result AscendApiImpl::SetDevice(int32_t deviceId, bool force)
         return BM_UNDER_API_UNLOAD;
     }
     if (force) {
-        return pAclrtSetDevice_(deviceId);
+        auto ret = pAclrtSetDevice_(deviceId);
+        if (ret == BM_OK) {
+            TrackDeviceRef(deviceId);
+        }
+        return ret;
     }
     int32_t nowDeviceId = -1;
     if (GetDevice(&nowDeviceId) == 0 && nowDeviceId == deviceId) {
         return BM_OK;
     }
-    return pAclrtSetDevice_(deviceId);
+    auto ret = pAclrtSetDevice_(deviceId);
+    if (ret == BM_OK) {
+        TrackDeviceRef(deviceId);
+    }
+    return ret;
+}
+
+void AscendApiImpl::TrackDeviceRef(int32_t deviceId)
+{
+    ++tlsDeviceRefs[deviceId];
+    ++outstanding_;
+}
+
+Result AscendApiImpl::ResetDevice(int32_t deviceId)
+{
+    if (pAclrtResetDevice_ == nullptr) {
+        return BM_UNDER_API_UNLOAD;
+    }
+
+    auto it = tlsDeviceRefs.find(deviceId);
+    if (it == tlsDeviceRefs.end() || it->second <= 0) {
+        BM_LOG_ERROR("reset device ref underflow, deviceId: " << deviceId << " tid: " << Func::GetCurTid());
+        if (it != tlsDeviceRefs.end()) {
+            it->second = 0;
+            tlsDeviceRefs.erase(it);
+        }
+        return BM_ERROR;
+    }
+
+    auto ret = pAclrtResetDevice_(deviceId);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("aclrtResetDevice failed, deviceId: " << deviceId << " ret: " << ret
+                                                           << " tid: " << Func::GetCurTid());
+    } else {
+        BM_LOG_TRACE("aclrtResetDevice deviceId: " << deviceId << " tid: " << Func::GetCurTid()
+                                                   << " remain: " << (it->second - 1));
+    }
+    // Reset 失败也按已归还处理，避免反复重试
+    --it->second;
+    --outstanding_;
+    if (it->second <= 0) {
+        tlsDeviceRefs.erase(it);
+    }
+    return ret == BM_OK ? BM_OK : BM_ERROR;
+}
+
+void AscendApiImpl::ResetOwnedDevices()
+{
+    if (pAclrtResetDevice_ == nullptr || tlsDeviceRefs.empty()) {
+        return;
+    }
+
+    for (auto &entry : tlsDeviceRefs) {
+        while (entry.second > 0) {
+            auto ret = pAclrtResetDevice_(entry.first);
+            if (ret != BM_OK) {
+                BM_LOG_ERROR("aclrtResetDevice failed, deviceId: " << entry.first << " ret: " << ret
+                                                                   << " tid: " << Func::GetCurTid());
+            } else {
+                BM_LOG_TRACE("aclrtResetDevice deviceId: " << entry.first << " tid: " << Func::GetCurTid()
+                                                           << " remain: " << (entry.second - 1));
+            }
+            --entry.second;
+            --outstanding_;
+        }
+    }
+    tlsDeviceRefs.clear();
+}
+
+int64_t AscendApiImpl::OutstandingDeviceRefs() const noexcept
+{
+    return outstanding_.load();
 }
 
 Result AscendApiImpl::GetDevice(int32_t *deviceId)

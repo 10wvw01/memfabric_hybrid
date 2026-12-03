@@ -42,6 +42,19 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
+    // 归还本库在当前线程上实际增加的设备引用；只减本库自己的计数
+    virtual Result ResetDevice(int32_t deviceId)
+    {
+        (void)deviceId;
+        return BM_OK;
+    }
+    // 归还当前线程上本库持有的全部设备引用（线程出口调用）
+    virtual void ResetOwnedDevices() {}
+    // 进程内本库尚未归还的设备引用总数，仅用于日志与断言
+    virtual int64_t OutstandingDeviceRefs() const noexcept
+    {
+        return 0;
+    }
     virtual Result GetDeviceCount(uint32_t *count)
     {
         return BM_UNDER_API_UNLOAD;

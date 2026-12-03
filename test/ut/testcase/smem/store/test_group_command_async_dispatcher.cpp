@@ -172,6 +172,19 @@ TEST_F(AsyncDispatcherTest, StopWithoutStartIsSafe)
     dispatcher_->Stop();
 }
 
+/* UT-15：后台线程退出时归还本线程绑定的设备引用，且只归还一次 */
+TEST_F(AsyncDispatcherTest, DispatcherThreadExitCallsReset)
+{
+    std::atomic<int> resetCalls{0};
+    dispatcher_->resetThreadDeviceRefs_ = [&resetCalls]() { resetCalls++; };
+
+    ASSERT_TRUE(dispatcher_->Start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(K_POLL_INTERVAL_MS * 5U));
+    dispatcher_->Stop();
+
+    EXPECT_EQ(resetCalls.load(), 1);
+}
+
 TEST_F(AsyncDispatcherTest, EnqueueBeforeStartThenStartProcessesQueue)
 {
     CallbackCounters counters;

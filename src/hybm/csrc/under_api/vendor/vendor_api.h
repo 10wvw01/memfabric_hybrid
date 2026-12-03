@@ -56,6 +56,18 @@ private:
         return &instance;
     }
 };
+
+// 线程函数退出时归还本库在该线程上绑定的设备引用；用局部对象覆盖所有提前 return 路径
+class ThreadDeviceRefsResetGuard {
+public:
+    ThreadDeviceRefsResetGuard() = default;
+    ~ThreadDeviceRefsResetGuard()
+    {
+        VendorApi::Api()->ResetOwnedDevices();
+    }
+    ThreadDeviceRefsResetGuard(const ThreadDeviceRefsResetGuard &) = delete;
+    ThreadDeviceRefsResetGuard &operator=(const ThreadDeviceRefsResetGuard &) = delete;
+};
 } // namespace mf
 } // namespace ock
 #endif // MF_HYBM_CORE_VENDOR_API_H

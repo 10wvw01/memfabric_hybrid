@@ -187,6 +187,7 @@ int FixedRanksQpManager::StartServerSide() noexcept
 
     serverConnectThread_ = std::make_shared<std::thread>([this]() {
         VendorApi::Api()->SetDevice(deviceId_);
+        ThreadDeviceRefsResetGuard deviceRefsGuard;
         auto ret = WaitConnectionsReady(serverConnections_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("wait connection ready failed: " << ret);
@@ -246,6 +247,7 @@ int FixedRanksQpManager::StartClientSide() noexcept
 
     clientConnectThread_ = std::make_shared<std::thread>([this]() {
         VendorApi::Api()->SetDevice(deviceId_);
+        ThreadDeviceRefsResetGuard deviceRefsGuard;
         auto ret = WaitConnectionsReady(clientConnections_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("client wait connections failed: " << ret);
