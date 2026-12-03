@@ -797,6 +797,19 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaVerifyDeploy(
     return 0;
 }
 
+// A fresh pool has no consumed requests or previously submitted SDMA to retain.
+static bool unusedRequestQueues(const ock::mf::HybmSdmaOrchParam *p)
+{
+    if (p->resBase == 0)
+        return false;
+    for (uint32_t q = 0; q < SMEM_SHM_SDMA_QUEUE_COUNT; ++q) {
+        if (loadCell(p->resBase + SMEM_SHM_SDMA_RS_REQ_HEAD + q * SMEM_SHM_SDMA_RS_CURSOR_STRIDE) != 0 ||
+            loadCell(p->resBase + SMEM_SHM_SDMA_RS_REQ_TAIL + q * SMEM_SHM_SDMA_RS_CURSOR_STRIDE) != 0)
+            return false;
+    }
+    return true;
+}
+
 // kernel 入口: 按序消费请求环邮件(诊断模式跑到停止/错误; 正常模式到点自退)。
 // 已处理的退出通过结果区报告；kernel返回0，保留控制通道读取状态的能力。
 extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(void *args)
@@ -824,6 +837,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
         result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
         result->serviceState = SMEM_SHM_SDMA_FAILED;
         publishService(p, SMEM_SHM_SDMA_FAILED);
+        result->releaseConfirmed = unusedRequestQueues(p) ? 1 : 0;
         finishResult(result);
         return 0;
     }
@@ -833,6 +847,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
         result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
         result->serviceState = SMEM_SHM_SDMA_FAILED;
         publishService(p, SMEM_SHM_SDMA_FAILED);
+        result->releaseConfirmed = unusedRequestQueues(p) ? 1 : 0;
         finishResult(result);
         return 0;
     }
@@ -850,6 +865,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
         result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
         result->serviceState = SMEM_SHM_SDMA_FAILED;
         publishService(p, SMEM_SHM_SDMA_FAILED);
+        result->releaseConfirmed = unusedRequestQueues(p) ? 1 : 0;
         finishResult(result);
         return 0;
     }

@@ -366,7 +366,11 @@ SMEM_API void smem_shm_uninit(uint32_t flags)
         SM_LOG_AND_SET_LAST_ERROR("shm uninit retained because pool shutdown is incomplete");
         return;
     }
-    hybm_uninit();
+    auto ret = hybm_try_uninit();
+    if (ret != 0) {
+        SM_LOG_AND_SET_LAST_ERROR("shm uninit retained because HYBM shutdown failed, ret: " << ret);
+        return;
+    }
     g_smemShmInited = false;
     SM_LOG_INFO("smem_shm_uninit finished");
 }

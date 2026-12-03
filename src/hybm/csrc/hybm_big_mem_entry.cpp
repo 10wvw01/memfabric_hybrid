@@ -39,20 +39,29 @@ HYBM_API hybm_entity_t hybm_create_entity(uint16_t id, const hybm_options *optio
     return entity.get();
 }
 
-HYBM_API void hybm_destroy_entity(hybm_entity_t e, uint32_t flags)
+HYBM_API int32_t hybm_try_destroy_entity(hybm_entity_t e, uint32_t flags)
 {
-    BM_ASSERT_RET_VOID(e != nullptr, "e is nullptr");
+    BM_ASSERT_LOG_AND_RETURN(e != nullptr, "e is nullptr", BM_INVALID_PARAM);
     auto entity = MemEntityFactory::Instance().FindEngineByPtr(e);
     if (entity == nullptr) {
-        return;
+        return BM_OK;
     }
-    if (entity->PrepareSdmaRelease() != BM_OK) {
+    auto ret = entity->PrepareSdmaRelease();
+    if (ret != BM_OK) {
         BM_LOG_ERROR("entity retained after failed shutdown, flags: " << flags);
-        return;
+        return ret;
     }
     entity->UnInitialize();
-    if (!MemEntityFactory::Instance().RemoveEngine(e))
+    if (!MemEntityFactory::Instance().RemoveEngine(e)) {
         BM_LOG_ERROR("entity retained by factory, flags: " << flags);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
+HYBM_API void hybm_destroy_entity(hybm_entity_t e, uint32_t flags)
+{
+    (void)hybm_try_destroy_entity(e, flags);
 }
 
 HYBM_API int32_t hybm_reserve_mem_space(hybm_entity_t e, uint32_t flags)

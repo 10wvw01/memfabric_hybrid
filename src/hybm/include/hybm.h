@@ -39,6 +39,9 @@ int32_t hybm_init(uint16_t deviceId, uint64_t flags);
  */
 void hybm_uninit(void);
 
+// Release one initialization reference; retain it when shutdown fails for a later retry.
+int32_t hybm_try_uninit(void);
+
 /**
  * @brief Set external log function, if not set, log message will be instdout
  *

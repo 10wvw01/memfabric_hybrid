@@ -63,7 +63,9 @@ Result SmemShmEntry::Shutdown()
         gva_ = nullptr;
     }
     if (entity_ != nullptr) {
-        hybm_destroy_entity(entity_, 0);
+        auto ret = hybm_try_destroy_entity(entity_, 0);
+        if (ret != 0)
+            return ret;
         entity_ = nullptr;
     }
     if (globalGroup_ != nullptr) {
@@ -127,11 +129,8 @@ Result SmemShmEntry::Initialize(hybm_options &options)
         auto stepRet = it->processor();
         if (stepRet != 0) {
             SM_LOG_ERROR("init step(" << it->name << ") process failed: " << stepRet);
-            auto fit = it;
-            while (fit != initSteps_.begin()) {
-                --fit;
-                fit->rollback();
-            }
+            // Shutdown stops at the first release failure and keeps the entity available for retry.
+            (void)Shutdown();
             return stepRet;
         }
     }
@@ -181,8 +180,7 @@ int32_t SmemShmEntry::InitStepCreateEntity()
 
 void SmemShmEntry::InitStepDestroyEntity()
 {
-    hybm_destroy_entity(entity_, 0);
-    entity_ = nullptr;
+    (void)Shutdown();
 }
 
 int32_t SmemShmEntry::InitStepReserveMemory()

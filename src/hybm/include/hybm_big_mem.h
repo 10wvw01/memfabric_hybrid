@@ -38,6 +38,9 @@ hybm_entity_t hybm_create_entity(uint16_t id, const hybm_options *options, uint3
  */
 void hybm_destroy_entity(hybm_entity_t e, uint32_t flags);
 
+// Retain the entity and return an error when its SDMA service cannot be stopped.
+int32_t hybm_try_destroy_entity(hybm_entity_t e, uint32_t flags);
+
 /**
  * @brief Reserve virtual memory space at local side
  *

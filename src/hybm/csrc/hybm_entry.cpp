@@ -174,22 +174,23 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
     return 0;
 }
 
-HYBM_API void hybm_uninit()
+HYBM_API int32_t hybm_try_uninit()
 {
     std::unique_lock<std::mutex> lockGuard{initMutex};
     if (initialized <= 0L) {
         BM_LOG_WARN("hybm not initialized.");
-        return;
+        return BM_OK;
     }
 
     if (--initialized > 0L) {
-        return;
+        return BM_OK;
     }
 
-    if (hybm_release_init_sdma() != BM_OK) {
+    auto stopRet = hybm_release_init_sdma();
+    if (stopRet != BM_OK) {
         initialized = 1;
         BM_LOG_ERROR("hybm retained because SDMA shutdown is incomplete");
-        return;
+        return stopRet;
     }
     if (!g_metaCleanupPending) {
         ptracer_uninit();
@@ -208,7 +209,7 @@ HYBM_API void hybm_uninit()
                 BM_LOG_ERROR("310P HAL元数据释放失败 ret:" << ret);
                 g_metaCleanupPending = true;
                 initialized = 1;
-                return;
+                return ret;
             }
         }
         g_metaCleanupPending = false;
@@ -237,6 +238,12 @@ HYBM_API void hybm_uninit()
     HybmStreamManager::DestroyAllThreadHybmStream();
     DlApi::CleanupLibrary();
     initialized = 0;
+    return BM_OK;
+}
+
+HYBM_API void hybm_uninit()
+{
+    (void)hybm_try_uninit();
 }
 
 HYBM_API void hybm_set_extern_logger(void (*logger)(int level, const char *msg))
