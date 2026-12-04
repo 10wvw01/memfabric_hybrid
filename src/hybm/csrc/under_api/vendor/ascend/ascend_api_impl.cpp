@@ -679,6 +679,9 @@ AscendSocType AscendApiImpl::GetSocName()
     if (name.find("Ascend910_95") != std::string::npos || name.find("Ascend950") != std::string::npos) {
         return ASCEND_950;
     }
+    if (name.find("Ascend310P") != std::string::npos || name.find("Ascend_310P") != std::string::npos) {
+        return ASCEND_310P;
+    }
     return ASCEND_UNKNOWN;
 }
 

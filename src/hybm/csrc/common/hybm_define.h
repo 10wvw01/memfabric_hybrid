@@ -131,6 +131,7 @@ enum AscendSocType {
     ASCEND_910B,
     ASCEND_910C,
     ASCEND_950,
+    ASCEND_310P,
 };
 
 enum DeviceSystemInfoType {

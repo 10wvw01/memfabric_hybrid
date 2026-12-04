@@ -430,26 +430,28 @@ Result MemSegment::InitDeviceInfo(int devId)
     int64_t value = 0;
     ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_SDID, &value);
     if (ret != BM_OK) {
-        BM_LOG_ERROR("get sdid failed: " << ret);
-        return BM_DL_FUNCTION_FAILED;
+        BM_LOG_WARN("get sdid failed: " << ret << " deviceId: " << deviceId_ << ", using 0, may affect cross-server logic");
+        sdid_ = 0;
+    } else {
+        sdid_ = static_cast<uint32_t>(value);
     }
 
-    sdid_ = static_cast<uint32_t>(value);
     ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_SERVER_ID, &value);
     if (ret != BM_OK) {
-        BM_LOG_ERROR("get server id failed: " << ret);
-        return BM_DL_FUNCTION_FAILED;
+        BM_LOG_WARN("get server id failed: " << ret << " deviceId: " << deviceId_ << ", using fallback");
+        serverId_ = invalidServerId;
+    } else {
+        serverId_ = static_cast<uint32_t>(value);
     }
-    serverId_ = static_cast<uint32_t>(value);
     BM_LOG_DEBUG("local server=0x" << std::hex << serverId_);
 
     ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_SUPER_POD_ID, &value);
     if (ret != BM_OK) {
-        BM_LOG_ERROR("get super pod id failed: " << ret);
-        return BM_DL_FUNCTION_FAILED;
+        BM_LOG_WARN("get super pod id failed: " << ret << " deviceId: " << deviceId_ << ", using fallback");
+        superPodId_ = invalidSuperPodId;
+    } else {
+        superPodId_ = static_cast<uint32_t>(value);
     }
-
-    superPodId_ = static_cast<uint32_t>(value);
     if (superPodId_ == invalidSuperPodId && serverId_ == invalidServerId) {
         if (bootIdHead_ != 0) {
             serverId_ = bootIdHead_;
