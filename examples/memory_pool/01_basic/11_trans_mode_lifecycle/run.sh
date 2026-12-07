@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# run.sh — 09 示例一键编译与运行(封装 bisheng 长命令/环境自检/MPI 探测/4 rank 拉起)
+# run.sh — 11 示例一键编译与运行(g++ 编 .cpp + MPI 探测 + 可变 rank)
 #
 # 用法:
-#   bash run.sh                # 编译示例并 mpirun -np 4 运行(默认)
-#   bash run.sh --build-only   # 仅编译(产物 /tmp/ex09, 不运行)
-#   bash run.sh --run-only     # 仅运行(要求 /tmp/ex09 已编译)
+#   bash run.sh [rank_size] [store_ip] [store_port]   # 编译并运行(默认 2)
+#   bash run.sh --build-only                          # 仅编译(产物 /tmp/ex11)
+#   bash run.sh --run-only [rank_size] ...            # 仅运行
 #
 # 依赖(任一缺失脚本会报错并给出定位提示):
-#   - CANN >= 9.1: 环境变量 ASCEND_HOME_PATH 指向安装根(未设时按常见路径兜底探测)
-#   - bisheng 编译器: 在 PATH 中(支持 --npu-arch=dav-2002, CANN 工具链自带)
+#   - CANN: 环境变量 ASCEND_HOME_PATH 指向安装根(未设时按常见路径兜底探测)
 #   - MPI: 自动探测 /usr/local/openmpi(自装) 或发行版 openmpi 两套之一
-#          (编译与启动强制同源, 混用会段错误——见 README 必要条件)
+#          (编译与启动强制同源, 混用会段错误)
 #
-# 拓扑要求: 2 张 Atlas 300I Duo(dev0/1 + dev2/3)或 4 卡各 1 die; 建池时库内
-# 拓扑预检(P2P 槽位预算)超限会显式拒绝。
+# 拓扑要求: 2-rank 同卡 die 对(dev0/dev1); 4-rank 跨卡(dev0..dev3);
+#          8-rank 因 P2P 槽位预算超限会被 TopologyPreflight 拒绝。
 
 set -euo pipefail
 
 # ---------- 全局路径常量 ----------
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"        # 脚本所在目录(即示例目录)
-ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"      # 仓库根(示例目录上溯四级)
-KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"  # 编排 kernel 三件套构建目录
-EX_SRC="$SCRIPT_DIR/09_310p_aicore_aicpu_sdma_4rank.asc" # 示例源文件(host+AICore 单源)
-EX_BIN="/tmp/ex09"                                 # 示例可执行产物路径
-BUILD_ONLY=0                                       # 仅编译模式标志(--build-only)
-RUN_ONLY=0                                         # 仅运行模式标志(--run-only)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"          # 脚本所在目录(即示例目录)
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"        # 仓库根(示例目录上溯四级)
+EX_SRC="$SCRIPT_DIR/11_trans_mode_lifecycle.cpp"          # 示例源文件
+EX_BIN="/tmp/ex11"                                    # 示例可执行产物路径
+BUILD_ONLY=0                                          # 仅编译模式标志
+RUN_ONLY=0                                            # 仅运行模式标志
+RANK_SIZE="2"                                         # rank 数量
+STORE_IP="127.0.0.1"                                  # 配置存储 IP
+STORE_PORT="24000"                                    # 配置存储端口
 
 # 主库四个静态库(主构建产物; 链接顺序由 --start-group/--end-group 包容环依赖)
 MAIN_LIBS=(
@@ -37,14 +38,23 @@ MAIN_LIBS=(
 # ---------- 参数解析 ----------
 for arg in "$@"; do
     case "$arg" in
-        --build-only) BUILD_ONLY=1 ;; # 仅编译
-        --run-only) RUN_ONLY=1 ;;     # 仅运行
-        *) echo "FAIL: 未知参数: $arg (支持 --build-only / --run-only)"; exit 1 ;;
+        --build-only) BUILD_ONLY=1 ;;
+        --run-only) RUN_ONLY=1 ;;
     esac
 done
+# 位置参数: rank_size store_ip store_port (跳过已知 flag)
+pos=()
+for arg in "$@"; do
+    case "$arg" in
+        --build-only|--run-only) ;;
+        *) pos+=("$arg") ;;
+    esac
+done
+if [ "${#pos[@]}" -ge 1 ]; then RANK_SIZE="${pos[0]}"; fi
+if [ "${#pos[@]}" -ge 2 ]; then STORE_IP="${pos[1]}"; fi
+if [ "${#pos[@]}" -ge 3 ]; then STORE_PORT="${pos[2]}"; fi
 if [ "$BUILD_ONLY" -eq 1 ] && [ "$RUN_ONLY" -eq 1 ]; then
-    echo "FAIL: --build-only 与 --run-only 互斥"
-    exit 1
+    echo "FAIL: --build-only 与 --run-only 互斥"; exit 1
 fi
 
 # ---------- 环境自检: CANN(未设时常见路径兜底) ----------
@@ -62,12 +72,6 @@ if [ -z "${ASCEND_HOME_PATH:-}" ]; then
 fi
 CANN_INC="$ASCEND_HOME_PATH/include"              # CANN 头文件目录
 CANN_LIB="$ASCEND_HOME_PATH/aarch64-linux/lib64"  # CANN 库目录(ascendcl/runtime)
-
-# ---------- 环境自检: bisheng ----------
-if ! command -v bisheng >/dev/null 2>&1; then
-    echo "FAIL: bisheng 不在 PATH(AICore host 统一编译器, 通常在 CANN 工具链 bin 下)"
-    exit 1
-fi
 
 # ---------- MPI 探测(自装优先, 发行版兜底; 编译与启动同源) ----------
 if [ -x /usr/local/openmpi/bin/mpirun ]; then
@@ -97,36 +101,35 @@ ensure_main_build()
     done
 }
 
-# ---------- 编译示例(bisheng host+AICore 统一编译; 长命令的唯一归宿) ----------
+# ---------- 编译示例(g++ 链接主库静态库 + MPI + ACL) ----------
 build_example()
 {
     echo "[run.sh] 编译示例: $EX_SRC -> $EX_BIN"
-    bisheng --npu-arch=dav-2002 -O2 -std=c++17 -w \
-        -x asc "$EX_SRC" -x none -o "$EX_BIN" \
+    g++ -O2 -std=c++17 -w -o "$EX_BIN" "$EX_SRC" \
         -DOMPI_SKIP_MPICXX \
         -I"$MPI_INC" -I"$CANN_INC" \
-        -I"$ROOT/src/smem/include/host" -I"$ROOT/src/smem/include/device" \
+        -I"$ROOT/src/smem/include/host" -I"$ROOT/src/hybm/include" \
         -Wl,--start-group "${MAIN_LIBS[@]}" -Wl,--end-group \
         -L"$MPI_LIB" -lmpi -L"$CANN_LIB" -lascendcl -lruntime \
         -ldl -pthread -lm
     echo "[run.sh] 编译完成: $EX_BIN"
 }
 
-# ---------- 运行(设备侧零手工部署: 建池时库内自动迁移+校验) ----------
+# ---------- 运行(mpirun 拉起所有 rank; deviceId 默认等于 mpi rank) ----------
 run_example()
 {
     if [ ! -x "$EX_BIN" ]; then
         echo "FAIL: 示例未编译(先跑 bash run.sh 或 bash run.sh --build-only): $EX_BIN"
         exit 1
     fi
-    export MF_SDMA_ORCH_DIR="${MF_SDMA_ORCH_DIR:-$KERNEL_DIR}"
-    export LD_LIBRARY_PATH="$CANN_LIB:$MPI_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" # 运行期库搜索路径
-    echo "[run.sh] 运行: $MPI_RUN -np 4 $EX_BIN"
-    echo "[run.sh] AICPU产物目录: $MF_SDMA_ORCH_DIR"
+    local store_url="tcp://${STORE_IP}:${STORE_PORT}"
+    export LD_LIBRARY_PATH="$CANN_LIB:$MPI_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    echo "[run.sh] 运行: rankSize=$RANK_SIZE storeUrl=$store_url"
     if [ "$(id -u)" -eq 0 ]; then # root 用户需显式放行
-        exec "$MPI_RUN" --allow-run-as-root -np 4 "$EX_BIN"
+        exec "$MPI_RUN" --allow-run-as-root -np "$RANK_SIZE" \
+            -x LD_LIBRARY_PATH "$EX_BIN" "$store_url"
     fi
-    exec "$MPI_RUN" -np 4 "$EX_BIN"
+    exec "$MPI_RUN" -np "$RANK_SIZE" -x LD_LIBRARY_PATH "$EX_BIN" "$store_url"
 }
 
 # ---------- 主流程 ----------

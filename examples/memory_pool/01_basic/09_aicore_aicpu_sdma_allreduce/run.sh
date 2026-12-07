@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# run.sh — 08 示例一键编译与运行(封装 bisheng 长命令/环境自检/MPI 探测/双 rank 拉起)
+# run.sh — 09 示例一键编译与运行(封装 bisheng 长命令/环境自检/MPI 探测/4 rank 拉起)
 #
 # 用法:
-#   bash run.sh                # 编译示例并 mpirun -np 2 运行(默认)
-#   bash run.sh --build-only   # 仅编译(产物 /tmp/ex08, 不运行)
-#   bash run.sh --run-only     # 仅运行(要求 /tmp/ex08 已编译)
+#   bash run.sh                # 编译示例并 mpirun -np 4 运行(默认)
+#   bash run.sh --build-only   # 仅编译(产物 /tmp/ex09, 不运行)
+#   bash run.sh --run-only     # 仅运行(要求 /tmp/ex09 已编译)
 #
 # 依赖(任一缺失脚本会报错并给出定位提示):
 #   - CANN >= 9.1: 环境变量 ASCEND_HOME_PATH 指向安装根(未设时按常见路径兜底探测)
 #   - bisheng 编译器: 在 PATH 中(支持 --npu-arch=dav-2002, CANN 工具链自带)
 #   - MPI: 自动探测 /usr/local/openmpi(自装) 或发行版 openmpi 两套之一
 #          (编译与启动强制同源, 混用会段错误——见 README 必要条件)
+#
+# 拓扑要求: 2 张 Atlas 300I Duo(dev0/1 + dev2/3)或 4 卡各 1 die; 建池时库内
+# 拓扑预检(P2P 槽位预算)超限会显式拒绝。
 
 set -euo pipefail
 
@@ -18,8 +21,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"        # 脚本所在目录(即示例目录)
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"      # 仓库根(示例目录上溯四级)
 KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"  # 编排 kernel 三件套构建目录
-EX_SRC="$SCRIPT_DIR/08_310p_aicore_aicpu_sdma.asc" # 示例源文件(host+AICore 单源)
-EX_BIN="/tmp/ex08"                                 # 示例可执行产物路径
+EX_SRC="$SCRIPT_DIR/09_aicore_aicpu_sdma_allreduce.asc" # 示例源文件(host+AICore 单源)
+EX_BIN="/tmp/ex09"                                 # 示例可执行产物路径
 BUILD_ONLY=0                                       # 仅编译模式标志(--build-only)
 RUN_ONLY=0                                         # 仅运行模式标志(--run-only)
 
@@ -118,12 +121,12 @@ run_example()
     fi
     export MF_SDMA_ORCH_DIR="${MF_SDMA_ORCH_DIR:-$KERNEL_DIR}"
     export LD_LIBRARY_PATH="$CANN_LIB:$MPI_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" # 运行期库搜索路径
-    echo "[run.sh] 运行: $MPI_RUN -np 2 $EX_BIN"
+    echo "[run.sh] 运行: $MPI_RUN -np 4 $EX_BIN"
     echo "[run.sh] AICPU产物目录: $MF_SDMA_ORCH_DIR"
     if [ "$(id -u)" -eq 0 ]; then # root 用户需显式放行
-        exec "$MPI_RUN" --allow-run-as-root -np 2 "$EX_BIN"
+        exec "$MPI_RUN" --allow-run-as-root -np 4 "$EX_BIN"
     fi
-    exec "$MPI_RUN" -np 2 "$EX_BIN"
+    exec "$MPI_RUN" -np 4 "$EX_BIN"
 }
 
 # ---------- 主流程 ----------

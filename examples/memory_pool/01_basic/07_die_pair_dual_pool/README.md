@@ -1,4 +1,7 @@
-# 07_310p_die_pair_pool：310P Duo 单卡双 die 2-rank HBM+DRAM 双池
+# 07_die_pair_dual_pool：单卡双 die 2-rank HBM+DRAM 双池
+
+> **硬件限定**：仅 Ascend 310P3（Atlas 300I Duo）可运行。依赖 310P HAL VMM 链路
+> 和 `HostDataOpAclMemcpy` 算子分派（其他 NPU 无此路径）。
 
 ## 场景
 
@@ -48,8 +51,8 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM �
 ```bash
 # 需先构建并安装 memfabric_hybrid wheel(含 310P 支持), 且需 torch(host 侧缓冲)
 pip3 install <wheel 路径>/memfabric_hybrid-*.whl torch
-python3 07_310p_die_pair_pool.py
-# 期望输出: "07_310p_die_pair_pool ok"
+python3 07_die_pair_dual_pool.py
+# 期望输出: "07_die_pair_dual_pool ok"
 ```
 
 ## 运行（C++，实机已验证）
@@ -58,7 +61,7 @@ python3 07_310p_die_pair_pool.py
 # 1. 仓库根构建: cmake -B build -DXPU_TYPE=NPU -DBUILD_PYTHON=OFF && cmake --build build -j
 # 2. 链接静态库编译本示例(INCLUDE 路径按仓库实际结构调整)
 CANN=/usr/local/Ascend/cann-9.1.0
-g++ -std=c++17 -w -o /tmp/mf_310p_die_pair_pool 07_310p_die_pair_pool.cpp \
+g++ -std=c++17 -w -o /tmp/mf_310p_die_pair_pool 07_die_pair_dual_pool.cpp \
   -Wl,--start-group \
   build/src/smem/csrc/libmf_smem.a \
   build/src/hybm/csrc/libmf_hybm_core.a \

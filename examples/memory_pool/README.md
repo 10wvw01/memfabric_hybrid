@@ -16,18 +16,20 @@
 4. 01_basic/04_no_xpu_host_rdma_dram_pool
 5. 01_basic/05_no_xpu_host_urma_dram_pool
 6. 01_basic/06_single_card_external_stream
-7. 01_basic/07_310p_die_pair_pool（310P 专属：单卡双 die 双池，需 Atlas 300I Duo）
-8. 01_basic/08_310p_aicore_aicpu_sdma（310P 专属：设备发起 SDMA 协同，需 Atlas 300I Duo，上手见[310P 使用指南](../../docs/310p/使用指南.md)）
-9. 01_basic/09_310p_aicore_aicpu_sdma_4rank（310P 专属：双卡四 die 4-rank 多 AICore AllReduce 协同，需 2×Atlas 300I Duo）
-10. 02_scale_out/01_single_node_multi_device_dram
-11. 02_scale_out/02_multi_node_multi_device_dram
-12. 03_optimization/01_copy_data_batch
-13. 03_optimization/02_register
-14. 03_optimization/03_device_sdma
-15. 04_features/01_enable_unified_address_space
-16. 05_observability/01_prometheus_grafana
-17. 05_observability/02_opentelemetry
-18. 05_observability/03_dashboards
+7. 01_basic/07_die_pair_dual_pool（310P 专属：单卡双 die 双池，需 Atlas 300I Duo）
+8. 01_basic/08_aicore_aicpu_sdma_round_trip（310P 专属：设备发起 SDMA 协同，需 Atlas 300I Duo，上手见[310P 使用指南](../../docs/310p/使用指南.md)）
+9. 01_basic/09_aicore_aicpu_sdma_allreduce（310P 专属：双卡四 die 4-rank 多 AICore AllReduce 协同，需 2×Atlas 300I Duo）
+10. 01_basic/10_bm_matrix_multi_rank（310P 专属：BM 内存矩阵 HBM/DRAM/lifecycle 多 rank 多方向功能验证，需 Atlas 300I Duo）
+11. 01_basic/11_trans_mode_lifecycle（310P 专属：TRANS 模式 register→write→read→deregister 全链路验证，需 Atlas 300I Duo）
+12. 02_scale_out/01_single_node_multi_device_dram
+13. 02_scale_out/02_multi_node_multi_device_dram
+14. 03_optimization/01_copy_data_batch
+15. 03_optimization/02_register
+16. 03_optimization/03_device_sdma
+17. 04_features/01_enable_unified_address_space
+18. 05_observability/01_prometheus_grafana
+19. 05_observability/02_opentelemetry
+20. 05_observability/03_dashboards
 
 ## 统一约束
 - 所有样例仅使用内存池接口。

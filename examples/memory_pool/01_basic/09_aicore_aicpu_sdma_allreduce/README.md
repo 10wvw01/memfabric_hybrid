@@ -1,4 +1,8 @@
-# 310P 四 rank、八 block get AllReduce
+# 09_aicore_aicpu_sdma_allreduce：四 rank 八 block get AllReduce
+
+> **硬件限定**：仅 Ascend 310P3 可运行，需双卡四 die（2× Atlas 300I Duo）。
+> AICore block 发起 SDMA（`smem_shm_sdma_get_nbi_at`），AICPU 编排提交
+> （`hybm_sdma_orchestrator`），其他 NPU 无此 AICore+AICPU 协作路径。
 
 1. 每个 rank 由 8 个 AICore block 分别准备 1 MiB 的 uint32_t 分片并维护源缓存。
 2. Host 同步准备 kernel，再用 MPI 栅栏确认所有源数据就绪。
@@ -31,7 +35,7 @@
 3. 通过 `npu-smi info` 确认 4 个连续设备索引空闲，并选择满足拓扑要求的设备运行。
 
    ```bash
-   TEST_DEVICE_BASE=0 bash examples/memory_pool/01_basic/09_310p_aicore_aicpu_sdma_4rank/run.sh
+   TEST_DEVICE_BASE=0 bash examples/memory_pool/01_basic/09_aicore_aicpu_sdma_allreduce/run.sh
    ```
 
 4. 检查各 rank 的数据校验输出和进程退出码；任一校验失败均返回非零。

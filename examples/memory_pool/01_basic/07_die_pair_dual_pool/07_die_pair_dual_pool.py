@@ -74,7 +74,7 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     hbm.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
-    print(f"[rank{rank}] 07_310p_die_pair_pool phases ok")
+    print(f"[rank{rank}] 07_die_pair_dual_pool phases ok")
 
 
 def _phase_check(handle, own_gva, peer_gva, tag, rank, written, label):
@@ -110,7 +110,7 @@ def main():
     for p in procs:
         p.join()
     assert all(p.exitcode == 0 for p in procs), "rank process failed"
-    print("07_310p_die_pair_pool ok")
+    print("07_die_pair_dual_pool ok")
 
 
 if __name__ == "__main__":
