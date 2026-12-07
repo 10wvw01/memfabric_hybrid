@@ -7,6 +7,10 @@
 三个启动顺序循环为 rank 1 先、rank 0 先、同时启动；同一 Store 端点用于重复建池。
 测试仅使用原有公共 Memfabric 接口。
 
+工作线程在入口通过原有初始化参数传入固定的 rank/device 映射，库负责绑定设备并交换信息。
+例如设备 2/3 对应 rank 0/1；系统线程 ID 仅作诊断。进程组织与线程组织使用相同接口，
+310P 建池阶段通过 TCP Store 交换主机、进程及设备身份，自动选择适用的内部内存后端。
+
 加载 CANN 环境，并准备包含 `lib64`、`include/smem/host`、`include/smem/device` 和
 `hybm/aicpu_kernel` 的配套安装目录：
 
