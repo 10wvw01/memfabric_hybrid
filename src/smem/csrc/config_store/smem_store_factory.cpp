@@ -17,6 +17,7 @@
 #include "smem_prefix_config_store.h"
 #include "smem_local_memory_backend.h"
 #include "network_endpoint_util.h"
+#include "mf_ipv4_validator.h"
 #include "smem_etcd_store_backend.h"
 #include "smem_external_backend.h"
 #include "smem_ha_config_store.h"
@@ -249,6 +250,82 @@ StorePtr StoreFactory::CreateHaStore(const StoreBackendPtr &backend, const std::
 
     storesMap_.emplace(storeKey, store.Get());
     return store.Get();
+}
+
+struct RankStoreService {
+    explicit RankStoreService(uint32_t size) : worldSize(size) {}
+    const uint32_t worldSize;
+    std::mutex startupMutex;
+    StorePtr server;
+    bool started{false};
+};
+
+static std::shared_ptr<RankStoreService> AcquireRankService(const std::string &url, uint32_t worldSize)
+{
+    static std::mutex mutex;
+    static std::unordered_map<std::string, std::weak_ptr<RankStoreService>> services;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto result = services[url].lock();
+    if (result && result->worldSize != worldSize) {
+        STORE_LOG_ERROR("SHMEM Store world size mismatch url:" << url << " worldSize:" << worldSize);
+        return nullptr;
+    }
+    if (!result) {
+        result = std::make_shared<RankStoreService>(worldSize);
+        services[url] = result;
+    }
+    return result;
+}
+
+static Result StartRankServer(const std::shared_ptr<RankStoreService> &service, const std::string &ip,
+    uint16_t port, const smem_tls_config &tls)
+{
+    std::lock_guard<std::mutex> lock(service->startupMutex);
+    if (service->started) { return SM_OK; }
+    auto backend = CreateBackend(BackendType::TCP, "", "", "", "");
+    STORE_ASSERT_RETURN(backend != nullptr, SM_NEW_OBJECT_FAILED);
+    auto server = SmMakeRef<TcpConfigStore>(backend, ip, port, CSM_SERVER, true, service->worldSize, -1);
+    auto ret = server->Startup(tls);
+    if (ret != SM_OK && ret != SM_RESOURCE_IN_USE) {
+        STORE_LOG_ERROR("SHMEM Store server start failed port:" << port << " ret:" << ret);
+        return ret;
+    }
+    if (ret == SM_OK) { service->server = server.Get(); }
+    service->started = true;
+    return SM_OK;
+}
+
+StorePtr StoreFactory::CreateRankStoreByUrl(const std::string &url, uint32_t worldSize, uint32_t rank,
+    bool startServer, int connectRetries, std::shared_ptr<RankStoreService> &service) noexcept
+{
+    uint16_t port;
+    std::string ip;
+    BackendType type;
+    ParsedStoreUrl parsed;
+    if (!ParseStoreUrl(url, parsed) || !NetworkEndpointUtil::ExtractIpAndPort(parsed.backendUrl, ip, port, type)) {
+        STORE_LOG_ERROR("invalid SHMEM Store URL:" << url);
+        return nullptr;
+    }
+    if (type != BackendType::TCP) {
+        return CreateStoreByUrl(url, startServer ? CSM_BOTH : CSM_CLIENT, worldSize, rank, connectRetries);
+    }
+    auto parser = mf::SocketAddressParserMgr::getInstance().CreateParser(parsed.backendUrl);
+    if (!parser) {
+        STORE_LOG_ERROR("SHMEM Store endpoint parser registration failed url:" << url);
+        return nullptr;
+    }
+    service = AcquireRankService(url, worldSize);
+    if (!service) { return nullptr; }
+    if (startServer && StartRankServer(service, ip, port, tlsOption_) != SM_OK) { return nullptr; }
+    auto backend = CreateBackend(BackendType::TCP, url, "", "", "");
+    STORE_ASSERT_RETURN(backend != nullptr, nullptr);
+    auto client = SmMakeRef<TcpConfigStore>(backend, ip, port, CSM_CLIENT, true, worldSize, rank);
+    auto ret = client->Startup(tlsOption_, connectRetries);
+    if (ret != SM_OK) {
+        STORE_LOG_ERROR("SHMEM Store client connect failed rank:" << rank << " url:" << url << " ret:" << ret);
+        return nullptr;
+    }
+    return client.Get();
 }
 
 // --- DestroyStore (ip, port) overload ---

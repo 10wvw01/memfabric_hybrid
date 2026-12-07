@@ -20,6 +20,7 @@
 #include "smem.h"
 #include "smem_shm.h"
 #include "smem_net_group_engine.h"
+#include "hybm_shm_thread_group.h"
 
 namespace ock {
 namespace smem {
@@ -41,6 +42,8 @@ public:
     int32_t Initialize(hybm_options &options);
 
     void SetConfig(const smem_shm_config_t &config);
+    void SetGeneration(uint64_t value) { generation_ = value; }
+    void SetDeviceContext(void *value) { deviceContext_ = value; }
 
     Result SetExtraContext(const void *context, uint32_t size);
 
@@ -60,6 +63,7 @@ public:
 
 private:
     Result CreateGlobalTeam(uint32_t rankSize, uint32_t rankId);
+    Result InitializeThreadPool(bool &selected);
     int32_t InitStepCreateEntity();
     void InitStepDestroyEntity();
     int32_t InitStepReserveMemory();
@@ -79,6 +83,10 @@ private:
     bool inited_ = false;
     const uint32_t id_;
     uint32_t localRank_ = UINT32_MAX;
+    uint64_t generation_ = 0;
+    void *deviceContext_{nullptr};
+    ock::mf::HybmShmThreadGroupPtr threadGroup_;
+    ock::mf::HybmShmRankInfo threadInfo_{};
     hybm_entity_t entity_ = nullptr;
     void *gva_ = nullptr;
     hybm_mem_slice_t slice_ = nullptr;

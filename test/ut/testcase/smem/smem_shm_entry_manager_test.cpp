@@ -24,17 +24,14 @@ protected:
     {
         auto &mgr = SmemShmEntryManager::Instance();
         // Reset internal state for test isolation
-        mgr.entryIdMap_.clear();
-        mgr.ptr2EntryMap_.clear();
+        mgr.Destroy();
         mgr.inited_ = true; // Skip real Initialize (needs store connection)
     }
 
     void TearDown() override
     {
         auto &mgr = SmemShmEntryManager::Instance();
-        mgr.ptr2EntryMap_.clear();
-        mgr.entryIdMap_.clear();
-        mgr.inited_ = false;
+        mgr.Destroy();
     }
 };
 

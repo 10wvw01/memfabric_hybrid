@@ -24,13 +24,13 @@
 #include "smem_ref.h"
 #include "smem_logger.h"
 #include "hybm_def.h"
+#include "hybm_shm_thread_group.h"
 #include "smem_store_factory.h"
 
 #define private public
 #include "smem_shm_entry.h"
-#undef private
-
 #include "smem_shm_entry_manager.h"
+#undef private
 #include "smem_net_group_engine.h"
 
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
@@ -153,6 +153,18 @@ public:
     void RegisterServerBrokenHandler(const ConfigStoreServerBrokenHandler &) noexcept override {}
 };
 
+int32_t InitializeFakeRank()
+{
+    auto &manager = SmemShmEntryManager::Instance();
+    manager.worldSize_ = 1;
+    manager.rankId_ = 0;
+    manager.deviceId_ = 0;
+    manager.storeUrl_ = UT_IP_PORT;
+    (void)smem_shm_config_init(&manager.config_);
+    manager.inited_ = true;
+    return SM_OK;
+}
+
 StorePtr MakeFakeShmStore()
 {
     auto child = SmMakeRef<FakeShmStoreManager>();
@@ -182,6 +194,8 @@ void SmemShmTest::TearDownTestCase() {}
 void SmemShmTest::SetUp()
 {
     GlobalMockObject::reset();
+    MOCKER_CPP(ock::mf::HybmPrepareShmRuntime, int32_t(*)(uint16_t, bool &, void *&))
+        .stubs().will(returnValue(static_cast<int32_t>(SM_OK)));
 }
 
 void SmemShmTest::TearDown()
@@ -267,7 +281,7 @@ TEST_F(SmemShmTest, smem_shm_create_failed)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, rankCount, rankId, rankId, &config);
     EXPECT_EQ(ret, 0);
 
@@ -737,7 +751,7 @@ TEST_F(SmemShmTest, smem_shm_control_barrier_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -758,7 +772,7 @@ TEST_F(SmemShmTest, smem_shm_subgroup_barrier_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -778,7 +792,7 @@ TEST_F(SmemShmTest, smem_shm_subgroup_allgather_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -799,7 +813,7 @@ TEST_F(SmemShmTest, smem_shm_topology_can_reach_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -820,7 +834,7 @@ TEST_F(SmemShmTest, smem_shm_atomic_alloc_value_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -841,7 +855,7 @@ TEST_F(SmemShmTest, smem_shm_atomic_release_value_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -861,7 +875,7 @@ TEST_F(SmemShmTest, smem_shm_register_exit_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 
@@ -881,7 +895,7 @@ TEST_F(SmemShmTest, smem_shm_global_exit_invalid_handle)
     MOCKER_CPP(&SmemShmEntryManager::Initialize,
                int32_t(*)(const char *, uint32_t, uint32_t, uint16_t, smem_shm_config_t *))
         .stubs()
-        .will(returnValue(0));
+        .will(invoke(InitializeFakeRank));
     ret = smem_shm_init(UT_IP_PORT, 1, 0, 0, &config);
     EXPECT_EQ(ret, 0);
 

@@ -21,7 +21,7 @@
 #include "smem.h"
 
 namespace {
-bool g_smemInited = false;
+std::atomic<bool> g_smemInited{false};
 
 bool IsValidBackendOp(const smem_conf_store_backend_op_t &backendOp)
 {

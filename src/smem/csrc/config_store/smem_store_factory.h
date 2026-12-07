@@ -14,6 +14,7 @@
 #define SMEM_SMEM_STORE_FACTORY_H
 
 #include <mutex>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -23,6 +24,8 @@
 
 namespace ock {
 namespace smem {
+struct RankStoreService;
+
 class StoreFactory {
 public:
     /**
@@ -64,6 +67,9 @@ public:
     static void DestroyStore(const std::string &storeUrl) noexcept;
 
     static void DestroyStoreAll(bool afterFork = false) noexcept;
+
+    static StorePtr CreateRankStoreByUrl(const std::string &url, uint32_t worldSize, uint32_t rank,
+        bool startServer, int connectRetries, std::shared_ptr<RankStoreService> &service) noexcept;
 
     /**
      * @brief Encapsulate an existing store into a prefix store.

@@ -40,6 +40,9 @@ SmemShmEntry::SmemShmEntry(uint32_t id) : id_{id}, entity_{nullptr}, gva_{nullpt
 
 SmemShmEntry::~SmemShmEntry()
 {
+    mf::HybmShmContextGuard context(deviceContext_);
+    if (!context.Ready()) { return; }
+    threadGroup_.reset();
     if (globalGroup_ != nullptr) {
         globalGroup_->GroupSnClean();
         globalGroup_ = nullptr;
@@ -83,6 +86,7 @@ Result SmemShmEntry::CreateGlobalTeam(uint32_t rankSize, uint32_t rankId)
                        SM_INVALID_PARAM);
 
     std::string prefix = "SHM_(" + std::to_string(id_) + ")_";
+    if (generation_ != 0) { prefix += "G" + std::to_string(generation_) + "_"; }
     StorePtr store = StoreFactory::PrefixStore(client, prefix);
     SM_VALIDATE_RETURN(store != nullptr, "PrefixStore failed, prefix: " << prefix << " shmId: " << id_, SM_ERROR);
 
@@ -106,6 +110,15 @@ Result SmemShmEntry::Initialize(hybm_options &options)
 
     options_ = options;
     options_.sdmaProducerMask = extraConfig_.sdmaProducerMask;
+    auto &manager = SmemShmEntryManager::Instance();
+    if (manager.Deferred()) {
+        bool selected = false;
+        auto ret = InitializeThreadPool(selected);
+        if (ret != SM_OK) { return ret; }
+        if (selected) { inited_ = true; return SM_OK; }
+        ret = manager.PrepareLegacyHybm();
+        if (ret != SM_OK) { return ret; }
+    }
     for (auto it = initSteps_.begin(); it != initSteps_.end(); ++it) {
         SM_LOG_DEBUG("process init step : " << it->name);
         auto stepRet = it->processor();
@@ -132,6 +145,12 @@ void SmemShmEntry::SetConfig(const smem_shm_config_t &config)
 
 Result SmemShmEntry::SetExtraContext(const void *context, uint32_t size)
 {
+    mf::HybmShmContextGuard ownerContext(deviceContext_);
+    if (!ownerContext.Ready()) { return SM_ERROR; }
+    if (threadGroup_) {
+        SM_LOG_ERROR("SHMEM thread-rank extra context is supplied through kernel launch parameters");
+        return SM_ERROR;
+    }
     if (!inited_ || entity_ == nullptr) {
         SM_LOG_ERROR("smem shm entry has not been initialized");
         return SM_ERROR;
@@ -299,6 +318,13 @@ int32_t SmemShmEntry::InitStepMap()
 
 Result SmemShmEntry::GetReachInfo(uint32_t remoteRank, uint32_t &reachInfo) const
 {
+    mf::HybmShmContextGuard ownerContext(deviceContext_);
+    if (!ownerContext.Ready()) { return SM_ERROR; }
+    if (threadGroup_) {
+        SM_VALIDATE_RETURN(remoteRank < options_.rankCount, "invalid peer rank:" << remoteRank, SM_INVALID_PARAM);
+        reachInfo = SMEMS_DATA_OP_SDMA;
+        return SM_OK;
+    }
     if (entity_ == nullptr) {
         SM_LOG_ERROR("entity_ is null, cannot get reach info.");
         return SM_NOT_STARTED;
@@ -336,6 +362,7 @@ Result SmemShmEntry::GetReachInfo(uint32_t remoteRank, uint32_t &reachInfo) cons
  * smem_shm_sdma_put/get/quiet 设备侧自驱; 仅保留工作区查询(就绪判定)。 */
 void *SmemShmEntry::SdmaGetWorkspace() const // 工作区查询
 {
+    if (threadGroup_) { return reinterpret_cast<void *>(threadInfo_.workspace); }
     hybm_sdma_info_t info = {}; // 就绪信息快照(零初始化)
     if (hybm_sdma_get_info(&info) != 0) { // 未就绪(开关关/初始化失败)
         return nullptr; /* 未就绪(开关关/初始化失败), 上层以 nullptr 判定 */

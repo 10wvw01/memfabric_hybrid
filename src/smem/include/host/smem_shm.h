@@ -29,13 +29,14 @@ int32_t smem_shm_config_init(smem_shm_config_t *config);
 
 /**
  * @brief Initialize shm library with global config store
- * all processes need to call this function before creating a shm object,
- * all processes will connect to a global config store with specified ipPort,
- * this function will finish when all processes connected or timeout;
- * the global config store will be used to exchange information about shm object and team
+ * All ranks call this function on their owning threads before creating a shm
+ * object. Each rank connects to the configuration store at configStoreIpPort.
+ * Rank and device state are bound to the calling thread. On 310P the memory and
+ * SDMA resources are prepared collectively by smem_shm_create. The configuration
+ * store is used to exchange information about shm objects and teams
  *
  * @param configStoreIpPort[in] url of config store, e.g. tcp://ip:port, tcp://[ip]:port
- * @param worldSize        [in] size of processes
+ * @param worldSize        [in] size of ranks
  * @param rankId           [in] local rank id in world size
  * @param deviceId         [in] device npu id
  * @param config           [in] config, see @smem_shm_config_t
@@ -45,7 +46,8 @@ int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize, uint32_
                       smem_shm_config_t *config);
 
 /**
- * @brief Un-initialize shm library with destroy all things
+ * @brief Un-initialize the calling thread's SHMEM rank and release its objects
+ * Shared process resources are released after their last rank reference.
  *
  * @param flags            [in] optional flags, set to 0
  */
@@ -59,6 +61,12 @@ uint32_t smem_shm_query_support_data_operation(void);
 
 /**
  * @brief Create shm object peer by peer
+ *
+ * On 310P a single process can create a two-rank SDMA group with one rank per
+ * thread and distinct dies on the same physical card. Each rank calls init on
+ * its own thread, then all ranks call create collectively. localSize must exceed
+ * the 2 MiB SDMA control area and be aligned to 2 MiB; producer masks must match.
+ * Device rank metadata for this mode is supplied through kernel launch context.
  *
  * @param id               [in] id of the shm object
  * @param rankSize         [in] rank count
@@ -81,6 +89,8 @@ uint64_t smem_shm_get_symmetric_size(smem_shm_t handle);
 
 /**
  * @brief Destroy shm object
+ * A valid handle can be queried or destroyed from another thread. Handles keep
+ * their rank resources alive after the creating thread exits, until released.
  *
  * @param handle           [in] the shm object to be destroyed
  * @param flags            [in] optional flags

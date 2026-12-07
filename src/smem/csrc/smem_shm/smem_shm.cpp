@@ -15,10 +15,11 @@
 #include "smem_shm_entry.h"
 #include "smem_shm_entry_manager.h"
 #include "smem_shm.h"
+#include "hybm_shm_thread_group.h"
 
 using namespace ock::smem;
-std::mutex g_smemShmMutex_;
-bool g_smemShmInited = false;
+thread_local std::mutex g_smemShmMutex_;
+thread_local bool g_smemShmInited = false;
 
 SMEM_API smem_shm_t smem_shm_create(uint32_t id, uint32_t rankSize, uint32_t rankId, uint64_t localSize,
                                     smem_shm_data_op_type dataOpType, uint32_t flags, void **gva)
@@ -37,6 +38,8 @@ SMEM_API smem_shm_t smem_shm_create(uint32_t id, uint32_t rankSize, uint32_t ran
     std::lock_guard<std::mutex> guard(g_smemShmMutex_);
     SmemShmEntryPtr entry = nullptr;
     auto &manager = SmemShmEntryManager::Instance();
+    SM_VALIDATE_RETURN(manager.Matches(rankSize, rankId),
+        "create rank does not match initialized thread rank", nullptr);
     auto ret = manager.CreateEntryById(id, entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("malloc entry failed, id: " << id << ", result: " << ret);
@@ -97,9 +100,9 @@ uint64_t smem_shm_get_symmetric_size(smem_shm_t handle)
 SMEM_API int32_t smem_shm_destroy(smem_shm_t handle, uint32_t flags)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     auto ret = SmemShmEntryManager::Instance().RemoveEntryByPtr(reinterpret_cast<uintptr_t>(handle));
+    if (ret != SM_OK) { return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED; }
     SM_LOG_INFO("smem_shm_destroy finished, ret: " << ret);
     return ret;
 }
@@ -110,13 +113,12 @@ SMEM_API int32_t smem_shm_set_extra_context(smem_shm_t handle, const void *conte
     SM_VALIDATE_RETURN(context != nullptr, "invalid param, context is NULL", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(!(size == 0 || size > UN65536), "invalid param, size must be between 1~65536", SM_INVALID_PARAM);
 
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     return entry->SetExtraContext(context, size);
 }
@@ -124,7 +126,6 @@ SMEM_API int32_t smem_shm_set_extra_context(smem_shm_t handle, const void *conte
 SMEM_API uint32_t smem_shm_get_global_rank(smem_shm_t handle)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", UINT32_MAX);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", UINT32_MAX);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
@@ -140,7 +141,6 @@ SMEM_API uint32_t smem_shm_get_global_rank(smem_shm_t handle)
 SMEM_API uint32_t smem_shm_get_global_rank_size(smem_shm_t handle)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", UINT32_MAX);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", UINT32_MAX);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
@@ -156,13 +156,12 @@ SMEM_API uint32_t smem_shm_get_global_rank_size(smem_shm_t handle)
 SMEM_API int32_t smem_shm_control_barrier(smem_shm_t handle)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -172,13 +171,12 @@ SMEM_API int32_t smem_shm_control_barrier(smem_shm_t handle)
 SMEM_API int32_t smem_shm_subgroup_barrier(smem_shm_t handle, const char *key, uint32_t rankSize, uint32_t rankId)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -194,13 +192,12 @@ SMEM_API int32_t smem_shm_control_allgather(smem_shm_t handle, const char *sendB
     SM_VALIDATE_RETURN(!(sendSize == 0 || sendSize > UN65536), "Invalid sendSize, sendSize must be 1~65536",
                        SM_INVALID_PARAM);
 
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -216,13 +213,12 @@ SMEM_API int32_t smem_shm_subgroup_allgather(smem_shm_t handle, const char *key,
     SM_VALIDATE_RETURN(!(sendSize == 0 || sendSize > UN65536), "Invalid sendSize, sendSize must be 1~65536",
                        SM_INVALID_PARAM);
 
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -234,13 +230,12 @@ SMEM_API int32_t smem_shm_topology_can_reach(smem_shm_t handle, uint32_t remoteR
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(reachInfo != nullptr, "invalid param, reachInfo is NULL", SM_INVALID_PARAM);
 
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
 
     return entry->GetReachInfo(remoteRank, *reachInfo);
@@ -249,7 +244,6 @@ SMEM_API int32_t smem_shm_topology_can_reach(smem_shm_t handle, uint32_t remoteR
 SMEM_API int32_t smem_shm_atomic_alloc_value(smem_shm_t handle, uint32_t limit, int32_t *retVal)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
     SM_VALIDATE_RETURN(retVal != nullptr, "invalid param, retVal is NULL", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(limit <= SMEM_SHM_ATOMIC_NUM_LIMIT, "invalid param, limit is too large", SM_INVALID_PARAM);
 
@@ -257,7 +251,7 @@ SMEM_API int32_t smem_shm_atomic_alloc_value(smem_shm_t handle, uint32_t limit, 
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -278,13 +272,12 @@ SMEM_API int32_t smem_shm_atomic_alloc_value(smem_shm_t handle, uint32_t limit, 
 SMEM_API int32_t smem_shm_atomic_release_value(smem_shm_t handle, int32_t value)
 {
     SM_VALIDATE_RETURN(handle != nullptr, "invalid param, handle is NULL", SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(g_smemShmInited, "smem shm not initialized yet", SM_NOT_INITIALIZED);
 
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
     auto group = entry->GetGroup();
     SM_VALIDATE_RETURN(group != nullptr, "smem shm not init group yet", SM_NOT_INITIALIZED);
@@ -331,21 +324,26 @@ SMEM_API int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize
 
     std::lock_guard<std::mutex> guard(g_smemShmMutex_);
     if (g_smemShmInited) {
-        SM_LOG_INFO("smem shm initialized already");
-        return SM_OK;
+        return SmemShmEntryManager::Instance().Initialize(configStoreIpPort, worldSize, rankId, deviceId, config);
     }
 
     int32_t ret = SmemShmEntryManager::Instance().Initialize(configStoreIpPort, worldSize, rankId, deviceId, config);
     if (ret != 0) {
+        SmemShmEntryManager::Instance().Destroy();
         SM_LOG_AND_SET_LAST_ERROR("init shm entry manager failed, result: " << ret);
         return SM_ERROR;
     }
 
-    uint64_t flags = static_cast<uint64_t>(config->flags) | HYBM_FLAG_INIT_SHMEM_META;
-    ret = hybm_init(deviceId, flags);
+    bool deferred = false;
+    void *deviceContext = nullptr;
+    ret = ock::mf::HybmPrepareShmRuntime(deviceId, deferred, deviceContext);
+    auto &manager = SmemShmEntryManager::Instance();
+    manager.SetDeferred(deferred);
+    manager.SetDeviceContext(deviceContext);
+    if (ret == 0 && !deferred) { ret = manager.PrepareLegacyHybm(); }
     if (ret != 0) {
         SmemShmEntryManager::Instance().Destroy();
-        SM_LOG_AND_SET_LAST_ERROR("init hybm failed, result: " << ret << ", flags: 0x" << std::hex << config->flags);
+        SM_LOG_AND_SET_LAST_ERROR("prepare SHMEM runtime failed, result: " << ret << ", device:" << deviceId);
         return SM_ERROR;
     }
 
@@ -362,7 +360,6 @@ SMEM_API void smem_shm_uninit(uint32_t flags)
     }
 
     SmemShmEntryManager::Instance().Destroy();
-    hybm_uninit();
     g_smemShmInited = false;
     SM_LOG_INFO("smem_shm_uninit finished");
 }
@@ -381,7 +378,7 @@ SMEM_API int32_t smem_shm_register_exit(smem_shm_t handle, void (*exit)(int))
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {
         SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, result: " << ret);
-        return SM_INVALID_PARAM;
+        return g_smemShmInited ? SM_INVALID_PARAM : SM_NOT_INITIALIZED;
     }
 
     SM_VALIDATE_RETURN(entry->GetGroup() != nullptr, "invalid param, Group is NULL", SM_INVALID_PARAM);

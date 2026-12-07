@@ -28,6 +28,8 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <map>
+#include <memory>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -90,6 +92,19 @@ SdmaOrchestrator &SdmaOrchestrator::GetInstance()
     return instance;
 }
 
+SdmaOrchestrator &SdmaOrchestrator::GetForDevice(uint16_t deviceId, uint32_t physicalDieId)
+{
+    static std::mutex registryMutex;
+    static std::map<uint16_t, std::unique_ptr<SdmaOrchestrator>> registry;
+    std::lock_guard<std::mutex> guard(registryMutex);
+    auto &entry = registry[deviceId];
+    if (!entry) {
+        entry.reset(new SdmaOrchestrator());
+        entry->physicalDieId_ = physicalDieId;
+    }
+    return *entry;
+}
+
 bool SdmaOrchestrator::Disabled() noexcept
 {
     const auto &val = env::MF_SDMA_ORCH_DISABLE;
@@ -136,7 +151,7 @@ void SdmaOrchestrator::Release()
 Result SdmaOrchestrator::InitOnce(uint16_t devId)
 {
     devId_ = devId;
-    dieId_ = static_cast<uint32_t>(devId) % 2U; /* CP1 内 HAL devId = die 号(A.3) */
+    dieId_ = physicalDieId_ == UINT32_MAX ? static_cast<uint32_t>(devId) % 2U : physicalDieId_;
     auto ret = InitCpStream(devId);
     if (ret != BM_OK) {
         return ret;

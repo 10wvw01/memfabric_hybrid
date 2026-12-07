@@ -15,16 +15,17 @@
 #include "smem_common_includes.h"
 #include "smem_shm_entry.h"
 #include "smem_config_store.h"
+#include "smem_store_factory.h"
 
 namespace ock {
 namespace smem {
-class SmemShmEntryManager {
+class SmemShmEntryManager : public std::enable_shared_from_this<SmemShmEntryManager> {
 public:
     static SmemShmEntryManager &Instance();
 
 public:
     SmemShmEntryManager() = default;
-    ~SmemShmEntryManager() = default;
+    ~SmemShmEntryManager();
 
     SmemShmEntryManager(const SmemShmEntryManager &) = delete;
     SmemShmEntryManager(SmemShmEntryManager &&) = delete;
@@ -43,6 +44,12 @@ public:
     StorePtr GetStoreClient() const;
 
     void Destroy();
+    Result PrepareLegacyHybm();
+    bool Deferred() const { return deferred_; }
+    void SetDeferred(bool value) { deferred_ = value; }
+    void SetDeviceContext(void *value) { deviceContext_ = value; }
+    bool Matches(uint32_t size, uint32_t rank) const { return worldSize_ == size && rankId_ == rank; }
+    const std::string &StoreUrl() const { return storeUrl_; }
 
 private:
     std::mutex entryMutex_;
@@ -50,7 +57,14 @@ private:
     std::map<uint32_t, SmemShmEntryPtr> entryIdMap_;    /* deduplicate entry by id */
     smem_shm_config_t config_{};
     uint16_t deviceId_ = 0;
+    void *deviceContext_{nullptr};
     bool inited_ = false;
+    bool deferred_ = false;
+    bool hybmInited_ = false;
+    uint32_t worldSize_ = 0;
+    uint32_t rankId_ = 0;
+    std::map<uint32_t, uint64_t> generations_;
+    std::shared_ptr<RankStoreService> storeService_;
     std::string storeUrl_;
 
     StorePtr store_ = nullptr;

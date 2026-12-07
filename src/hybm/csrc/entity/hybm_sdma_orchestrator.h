@@ -63,6 +63,8 @@ class SdmaOrchestrator { // 协同模式传输准备单例(所有可变状态在
 public:
     static SdmaOrchestrator &GetInstance();     /* 进程级单例入口 */
 
+    static SdmaOrchestrator &GetForDevice(uint16_t deviceId, uint32_t physicalDieId);
+
     /* 显式禁用读取(env MF_SDMA_ORCH_DISABLE, 取值 "1"/"on" 为禁用);
      * 310P+SDMA 位默认启用协同(A3 配方必败, 协同为唯一可用链路) */
     static bool Disabled() noexcept;
@@ -135,7 +137,8 @@ private:
     bool epochLaunched_{false};     /* 搬运 kernel 在运行(StopEpoch 幂等性: 停过即不再重复停) */
     HybmSdmaOrchParam epochParam_{}; /* epoch kernel 参数(ConfigureOrch 装配) */
     uint16_t devId_{0};             /* host 设备号(首次 Acquire 绑定) */
-    uint32_t dieId_{0};             /* die 号 = devId_ % 2 */
+    uint32_t physicalDieId_{UINT32_MAX}; /* localgroup 解析得到的物理 die 号 */
+    uint32_t dieId_{0};             /* 设备侧 HAL die 号 */
     uint32_t sqId_{0};              /* CP 流 SQ id */
     int32_t streamId_{0};           /* CP 流 id(SQE 的 rt_stream_id) */
     void *cpStream_{nullptr};       /* CP 流句柄(DEVICE_USE_ONLY) */
