@@ -162,8 +162,9 @@ SMEM_SHM_INLINE_AICORE bool SdmaReserveRequest(const smem_shm_sdma_ctx_t &ctx, u
     const uint64_t headOff = SMEM_SHM_SDMA_RS_REQ_HEAD + queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE;
     uint32_t delay = SMEM_SHM_SDMA_BACKOFF_START;
     for (uint64_t i = 0; i < SMEM_SHM_SDMA_POLL_MAX_ITER; ++i) {
-        if (tail - SdmaReadCell(ctx.res, headOff) < SMEM_SHM_SDMA_RS_REQ_SLOTS)
-            break;
+        if (tail - SdmaReadCell(ctx.res, headOff) < SMEM_SHM_SDMA_RS_REQ_SLOTS) {
+            return true;
+        }
         SdmaPollBackoff(i, delay);
     }
     return tail - SdmaReadCell(ctx.res, headOff) < SMEM_SHM_SDMA_RS_REQ_SLOTS;
@@ -181,8 +182,12 @@ SMEM_SHM_INLINE_AICORE void SdmaPublishRequest(const smem_shm_sdma_ctx_t &ctx, u
     if (signal) {
         const uint64_t off =
             SMEM_SHM_SDMA_RS_SIGNAL + queue * SMEM_SHM_SDMA_RS_SIGNAL_STRIDE + (tail % SMEM_SHM_SDMA_RS_REQ_SLOTS) * 16;
-        SdmaWriteCell(ctx.res, off, reinterpret_cast<uint64_t>(signal));
-        SdmaWriteCell(ctx.res, off + 8, value);
+        auto *params = reinterpret_cast<__gm__ volatile uint64_t *>(ctx.res + off);
+        params[0] = reinterpret_cast<uint64_t>(signal);
+        params[1] = value;
+        AscendC::GlobalTensor<int32_t> signalParams;
+        signalParams.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(ctx.res + off), 4);
+        AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE>(signalParams);
     }
     *reinterpret_cast<__gm__ volatile uint64_t *>(slot) = reinterpret_cast<uint64_t>(src);
     *reinterpret_cast<__gm__ volatile uint64_t *>(slot + 8) = reinterpret_cast<uint64_t>(dst);
