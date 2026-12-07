@@ -240,8 +240,7 @@ int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8
     for (; flushAddr < flushEnd; flushAddr += 64) {
         cacheFlushLine(flushAddr); // cvac 刷出(SDMA 经一致性域读取)
     }
-    /* 屏障纪律: 此处不 dsb(cvac 已写回一致性点, 逐封 dsb 4 次/封过重);
-     * 由批末 doorbell 前的统一 memBarrier 保证全部 SQE 对 TSFW 可见 */
+    // SQE 先写回缓存，提交前由 flushBatchDoorbell 统一执行内存屏障。
     c->sqTail = (c->sqTail + 1) % c->sqDepth;
     c->pendingDoorbell = true;
     return 0;
@@ -335,6 +334,30 @@ inline void storeCell(uint64_t addr, uint64_t v)
     cacheFlushLine(addr & ~static_cast<uintptr_t>(63));
 }
 
+// 诊断开启时记录请求及其 SQ 位置，供主机读取和排查传输问题。
+#ifdef MF_SDMA_DBG_MAIL
+void dbgLogMail(const ock::mf::HybmSdmaOrchParam *p, uint64_t seq, const ock::mf::HybmSdmaReqMail &mail,
+                uint64_t sqTailBefore, uint64_t sqTailAfter)
+{
+    using namespace ock::mf;
+    const uintptr_t ws = static_cast<uintptr_t>(p->resultAddr);
+    const uint64_t cnt = loadCell(ws + ock::mf::HYBM_SDMA_ORCH_WS_DBG_RING_CNT_OFF);
+    volatile ock::mf::HybmSdmaOrchDbgMail *e = reinterpret_cast<volatile ock::mf::HybmSdmaOrchDbgMail *>(
+        ws + ock::mf::HYBM_SDMA_ORCH_WS_DBG_RING_OFF +
+        (cnt % ock::mf::HYBM_SDMA_ORCH_DBG_RING_SLOTS) * sizeof(ock::mf::HybmSdmaOrchDbgMail));
+    e->seq = seq;
+    e->reqF0 = mail.src;
+    e->reqF1 = mail.dst;
+    e->reqF2 = mail.len;
+    e->reqF3 = mail.imm;
+    e->reserved = 0;
+    e->sqTailBefore = sqTailBefore;
+    e->sqTailAfter = sqTailAfter;
+    cacheFlushLine(reinterpret_cast<uintptr_t>(e)); /* 64B 恰一行 */
+    storeCell(ws + ock::mf::HYBM_SDMA_ORCH_WS_DBG_RING_CNT_OFF, cnt + 1);
+}
+#endif
+
 // 数据传输与本端完成按 SQ FIFO 顺序执行。
 int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid, uint16_t taskId,
                       const ock::mf::HybmSdmaReqMail &mail, uint64_t stageSlot, uint64_t quietStampSlot,
@@ -386,11 +409,17 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
 // issueMailSqes 用占位描述符避开固件保留的零尾值。
 int32_t flushBatchDoorbell(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx)
 {
+    // 通知请求可能已在批中提交，批末跳过重复的屏障和 HAL 调用。
     if (!ctx->pendingDoorbell) {
         return 0;
     }
     memBarrier();                                                // SQE 写序后(批内唯一 dsb)
     const int32_t r = doorbellViaHal(p->devId, ctx->sqId, ctx->sqTail); // 批末一次敲铃
+#ifdef MF_SDMA_DBG_MAIL
+    const uintptr_t ws = static_cast<uintptr_t>(p->resultAddr);
+    storeCell(ws + ock::mf::HYBM_SDMA_ORCH_WS_DBG_DOORBELL_OFF, ctx->sqTail);
+    storeCell(ws + ock::mf::HYBM_SDMA_ORCH_WS_DBG_DBRET_OFF, static_cast<uint64_t>(static_cast<uint32_t>(r)));
+#endif
     if (r != 0) {
         fprintf(stderr, "ERROR: SDMA doorbell failed: devId=%u sqId=%u sqTail=%u ret=%d\n", p->devId, ctx->sqId,
                 ctx->sqTail, r);
@@ -481,11 +510,17 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     cacheFlushLine(stageSlot & ~static_cast<uintptr_t>(63)); // 32B 对齐单行, 刷出(SQE 可读)
     const uint64_t quietStamp = p->resBase + SMEM_SHM_SDMA_RS_QUIET + queueIdx * SMEM_SHM_SDMA_RS_QUIET_STRIDE +
                                 (seq % SMEM_SHM_SDMA_RS_QUIET_SLOTS) * 8; // 本端完成戳槽(队列内)
+#ifdef MF_SDMA_DBG_MAIL
+    const uint64_t tailBefore = ctx->sqTail;
+#endif
     auto ret =
         issueMailSqes(p, ctx, ssid, static_cast<uint16_t>(seq), mail, stageSlot, quietStamp, sqeOpcode, signalDst);
     if (ret != 0) {
         return ret;
     }
+#ifdef MF_SDMA_DBG_MAIL
+    dbgLogMail(p, seq, mail, tailBefore, ctx->sqTail);
+#endif
     ctx->notifyRequest = mail.len == 0 && hasSignal;
     storeCell(p->resBase + SMEM_SHM_SDMA_RS_REQ_HEAD + queueIdx * SMEM_SHM_SDMA_RS_CURSOR_STRIDE,
               seq + 1); // reqHead[q] 推进

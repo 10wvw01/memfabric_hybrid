@@ -283,6 +283,18 @@ protected:
     }
 };
 
+TEST_F(SdmaDirectionTest, DisabledDiagnosticsLeaveWorkspaceUntouched)
+{
+    workspace.fill(0xA5);
+    const auto snapshot = workspace;
+    SetMail(false);
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(workspace, snapshot);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 1U);
+}
+
 TEST_F(SdmaDirectionTest, GetUsesRemoteSourceAndLocalCompletion)
 {
     SetMail(true);

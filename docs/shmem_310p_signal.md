@@ -37,3 +37,16 @@ smem_shm_signal_wait_until(localReady, SMEM_SHM_CMP_EQ, seq);
 Host库、AICPU产物和使用新增设备API的应用需配套构建；运行时协议标识用于检查Host与AICPU内核是否匹配。
 
 功能测试：`test/integration/310p_shmem_signal`。统一MF/HCCL基准：`benchmark/shmem_310p_allreduce`。
+
+## 按需启用请求诊断
+
+构建环境变量 `MF_SDMA_DBG_MAIL` 控制逐请求记录和敲铃结果写回，默认关闭。
+
+```bash
+MF_SDMA_DBG_MAIL=ON bash script/build_and_pack_run.sh
+MF_SDMA_DBG_MAIL=OFF bash script/build_and_pack_run.sh
+```
+
+也可在 CMake 配置时指定 `-DMF_SDMA_DBG_MAIL=ON`。同时设置时使用环境变量的值；
+切换选项会重新构建 AICPU 内核。开启后记录请求内容、SQ 位置及敲铃返回码，供主机读取。
+错误日志始终保留。
