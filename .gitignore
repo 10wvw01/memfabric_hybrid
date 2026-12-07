@@ -30,3 +30,24 @@ build_ut/
 output_ut/
 !test/
 !test/ut/testcase/
+
+# 310P 测试编译产物(AICPU kernel 编译 + run.sh 日志 + venv 安装)
+kernel_meta/
+test/integration/*/venv/
+test/integration/*-venv/
+test/integration/*/install/
+examples/memory_pool/01_basic/*/build/
+examples/hbm_share_memory/*/build/
+examples/hbm_share_memory/*/input/
+examples/hbm_share_memory/*/out/
+examples/hbm_share_memory/*/output/
+benchmark/shmem/collective/gm_collective_demo/build/
+benchmark/shmem/allreduce/build/
+benchmark/shmem/allreduce/full_input_exchange/build/
+benchmark/shmem/api/build/
+
+# run.sh 编译的可执行产物(输出到 /tmp, 不进 git, 此处仅为仓库内兜底)
+/ex08
+/ex09
+/ex10
+/ex11
