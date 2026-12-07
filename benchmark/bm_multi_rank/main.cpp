@@ -25,7 +25,7 @@ static const uint64_t POOL_ALIGN_SIZE = 2ULL * 1024ULL * 1024ULL; // HAL VMM 段
 
 void PrintHelp()
 {
-    std::cout << "usage: bm_perf_benchmark_310p [-h | --help]\n"
+    std::cout << "usage: bm_perf_benchmark_multi_rank [-h | --help]\n"
                  "               <command> [<option>] [<args>]\n\n"
                  "310P(Ascend310P3) dual-pool BM bandwidth test (HBM HAL VMM + DRAM HOST_SHM).\n"
                  "TP2: two dies on one card; TP4: two cards with two dies each.\n"

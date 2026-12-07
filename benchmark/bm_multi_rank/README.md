@@ -1,4 +1,6 @@
-# 310P 单节点 BM SDMA 带宽测试
+# bm_perf_benchmark_multi_rank — 单卡双 die 2-rank BM 双池带宽测试
+
+> **硬件限定**：仅 Atlas 300I Duo（Ascend 310P3）单卡双 die 2-rank 场景可运行。
 
 按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
 设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
@@ -27,7 +29,7 @@ rank i 使用 `-d+i` 对应的逻辑设备；`-ws` 与 `-lrs` 必须同为 2 或
 HOST_SHM 池需要大于 `rank 数 × dram-size` 的可用共享内存容量，并保留运行余量。
 
 ```bash
-output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 1000 \
+output/smem/bin/bm_perf_benchmark_multi_rank -bw -t all -s 16777216 -cc 1000 \
   -d 0 -ws 2 -lrs 2 -hbm-size 268435456 -dram-size 268435456 \
   -ip tcp://127.0.0.1:28620
 ```
@@ -99,9 +101,9 @@ H2RD、RD2H 的跨卡中转耗时计入测量，实现见
 脚本依赖 coreutils 的 `timeout`，保存命令、原始日志和退出码，首次失败后停止；TP2 与 TP4 分别运行：
 
 ```bash
-python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
+python3 benchmark/bm_multi_rank/run_perf.py --binary output/smem/bin/bm_perf_benchmark_multi_rank \
   --device-start 6 --ranks 2 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp2
-python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark_310p \
+python3 benchmark/bm_multi_rank/run_perf.py --binary output/smem/bin/bm_perf_benchmark_multi_rank \
   --device-start 4 --ranks 4 --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-sdma-tp4
 ```
 

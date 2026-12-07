@@ -1,9 +1,12 @@
-# TP=2 SHMEM 与 HCCL AllReduce：实现、测试方案与性能
+# TP=2 SHMEM 与 HCCL AllReduce 对比性能
+
+> **硬件限定**：仅 Ascend 310P3 可运行。TP=2 SHMEM 与 HCCL AllReduce 对比性能测试，
+> 其他 NPU 无此 AICore+AICPU SDMA 编排路径。
 
 固定使用逻辑设备6、7重新采样的普通性能、msprof分项及完整调用与数据执行成本，见[性能细节](PERFORMANCE_DETAILS.md)。
 本页原有表格保留各自标注的采样日期和设备条件。
 
-测试代码和数据对应关系见[性能细节](PERFORMANCE_DETAILS.md)。整输入交换源码在[full_input_exchange](full_input_exchange/main.asc)，组合场景在[其他测试目录](../shmem_310p/README.md)。
+测试代码和数据对应关系见[性能细节](PERFORMANCE_DETAILS.md)。整输入交换源码在[full_input_exchange](full_input_exchange/main.asc)，组合场景在[其他测试目录](../collective/README.md)。
 
 ## 测试对象与条件
 
@@ -41,7 +44,7 @@ HCCL 在本测试中选中 AllReduceDoublingDirect，数据任务按完整输入
 
 ```bash
 bash script/build_and_pack_run.sh
-cd benchmark/shmem_310p
+cd benchmark/collective
 export LOG_ROOT=/path/to/logs
 for blocks in 1 8; do
   for chunks in 1 8; do
@@ -79,7 +82,7 @@ HCCL 的完整输入交换及缓冲区分段见下文 [HCCL 的内部数据任�
 AICore 通过请求队列提交操作，AICPU 扫描队列并组织 SDMA 执行，quiet 等待本 block 的完成状态。
 相关入口见 [设备接口](../../src/smem/include/device/smem_shm_aicore_base_sdma.h)、
 [AICPU kernel](../../src/hybm/ops/hybm_kernel/hybm_sdma_orch_kernel.cc) 与
-[就绪通知封装](../shmem_310p/sdma_ready.h)。
+[就绪通知封装](../collective/sdma_ready.h)。
 
 ### 矩阵大小、chunk 大小与请求字节数的计算
 
@@ -854,7 +857,7 @@ HCCL 的 B/C 标识对应独立采样批次，在本表 64 MiB 缓冲条件下�
   各接口的完成 Event 包含后续 quiet kernel，详见独立接口表下的比较条件。
 
 独立 put、get、put_signal、signal_set、quiet 与本地通知检查的单 AICore 测试，
-见 [shmem_310p_api](../shmem_310p_api/README.md)。
+见 [api](../api/README.md)。
 
 ## 四种 MemFabric 实现的 API 与一次传输流程
 

@@ -1,6 +1,6 @@
 # 6、7卡GM归约与结果消费组合场景
 
-本目录保存组合场景测试和共享辅助代码。AllReduce独立基准见[对应目录](../shmem_310p_allreduce/README.md)，单接口见[API目录](../shmem_310p_api/README.md)。
+本目录保存组合场景测试和共享辅助代码。AllReduce独立基准见[对应目录](../allreduce/README.md)，单接口见[API目录](../api/README.md)。
 
 测试源码为[main.asc](gm_collective_demo/main.asc)、[gm_collective.h](gm_collective_demo/gm_collective.h)，入口为[build.sh](gm_collective_demo/build.sh)、[run.sh](gm_collective_demo/run.sh)。
 共享通知与缓存辅助代码为[sdma_ready.h](sdma_ready.h)。

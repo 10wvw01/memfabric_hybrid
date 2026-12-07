@@ -1,6 +1,6 @@
 # 6、7卡AllReduce性能细节
 
-本目录保存AllReduce测试代码和对应数据。独立接口见[API目录](../shmem_310p_api/README.md)，组合场景见[其他测试目录](../shmem_310p/README.md)。
+本目录保存AllReduce测试代码和对应数据。独立接口见[API目录](../api/README.md)，组合场景见[其他测试目录](../collective/README.md)。
 
 ## 测试程序与数据对应关系
 
