@@ -40,6 +40,7 @@ aclrtDestroyContextFunc DlAclApi::pAclrtDestroyContext = nullptr;
 aclrtSetStreamAttributeFunc DlAclApi::pAclrtSetStreamAttribute = nullptr;
 aclrtDestroyStreamFunc DlAclApi::pAclrtDestroyStream = nullptr;
 aclrtGetLastErrorFunc DlAclApi::pAclrtGetLastError = nullptr;
+aclrtStreamQueryFunc DlAclApi::pAclrtStreamQuery = nullptr;
 aclrtSynchronizeStreamFunc DlAclApi::pAclrtSynchronizeStream = nullptr;
 aclrtSynchronizeStreamWithTimeoutFunc DlAclApi::pAclrtSynchronizeStreamWithTimeout = nullptr;
 aclrtBinaryLoadFromFileFunc DlAclApi::pAclrtBinaryLoadFromFile = nullptr;
@@ -130,6 +131,7 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pAclrtSetStreamAttribute, aclrtSetStreamAttributeFunc, rtHandle, "aclrtSetStreamAttribute");
     DL_LOAD_SYM(pAclrtDestroyStream, aclrtDestroyStreamFunc, rtHandle, "aclrtDestroyStream");
     DL_LOAD_SYM_OPTIONAL(pAclrtGetLastError, aclrtGetLastErrorFunc, rtHandle, "aclrtGetLastError");
+    DL_LOAD_SYM_OPTIONAL(pAclrtStreamQuery, aclrtStreamQueryFunc, rtHandle, "aclrtStreamQuery");
     DL_LOAD_SYM(pAclrtSynchronizeStream, aclrtSynchronizeStreamFunc, rtHandle, "aclrtSynchronizeStream");
     DL_LOAD_SYM_OPTIONAL(pAclrtSynchronizeStreamWithTimeout, aclrtSynchronizeStreamWithTimeoutFunc, rtHandle,
                          "aclrtSynchronizeStreamWithTimeout");
@@ -236,6 +238,7 @@ void DlAclApi::CleanupLibrary()
     pAclrtCreateStreamWithConfig = nullptr;
     pAclrtDestroyStream = nullptr;
     pAclrtGetLastError = nullptr;
+    pAclrtStreamQuery = nullptr;
     pAclrtSynchronizeStream = nullptr;
     pAclrtSynchronizeStreamWithTimeout = nullptr;
     pAclrtBinaryLoadFromFile = nullptr;

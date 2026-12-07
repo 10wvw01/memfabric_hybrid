@@ -123,6 +123,7 @@ private:
     Result PollService();
     Result UpdateServiceControl(bool &stopWritten, std::chrono::steady_clock::time_point &deadline,
                                 std::chrono::steady_clock::time_point &nextHeartbeat);
+    Result ReadCompletedEpoch(HybmSdmaOrchResult &result, bool &complete);
     Result HandleServiceResult(const HybmSdmaOrchResult &result, bool &finished);
     void SupervisorLoop();          /* 更新健康序号、报告错误；有限轮次正常到期后重新提交 */
     Result DestroyEpochResources(); /* epoch 流 teardown(先同步确认退出再销毁; 幂等) */
@@ -142,6 +143,10 @@ private:
     std::atomic<bool> releaseConfirmed_{true};
     std::atomic<Result> startResult_{BM_NOT_INITIALIZED};
     std::atomic<Result> workerResult_{BM_OK};
+    Result epochFailure_{BM_OK};
+    uint64_t epochSubmitted_{0};
+    uint64_t epochCompleted_{0};
+    std::chrono::steady_clock::time_point epochStarted_{};
     uint32_t hostPid_{0};      // CANN 迁移目录及本次设备 SO 名称使用的宿主机 PID
     std::string deviceSoName_; // 本次加载专用的设备文件名
     uint64_t deployNonce_{0};

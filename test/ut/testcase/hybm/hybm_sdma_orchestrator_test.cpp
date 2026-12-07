@@ -317,12 +317,13 @@ TEST_F(SdmaDeployTest, CopyCommandAlwaysCopiesAndFitsOriginalBuffer)
 TEST(SdmaServiceOptionsTest, DefaultAndExplicitResidentModes)
 {
     SdmaServiceOptions options;
-    for (const auto *mode : {"", "resident"}) {
-        ASSERT_TRUE(ResolveSdmaOptions(mode, "", "", options));
-        EXPECT_EQ(options.epochSeconds, HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT);
-        EXPECT_EQ(options.leaseMs, 10000U);
-        EXPECT_EQ(options.stopMs, 5000U);
-    }
+    EXPECT_EQ(options.epochSeconds, 15U);
+    ASSERT_TRUE(ResolveSdmaOptions("resident", "", "", options));
+    EXPECT_EQ(options.epochSeconds, HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT);
+    ASSERT_TRUE(ResolveSdmaOptions("", "", "", options));
+    EXPECT_EQ(options.epochSeconds, 15U);
+    EXPECT_EQ(options.leaseMs, 10000U);
+    EXPECT_EQ(options.stopMs, 5000U);
 }
 
 TEST(SdmaServiceOptionsTest, NumericModeSelectsEpochSeconds)
@@ -393,7 +394,7 @@ TEST_F(SdmaServiceEnvTest, LegacyBudgetDoesNotChangeDefaultMode)
     for (const auto *value : {"0", "15", "4294967295", "bad"}) {
         ASSERT_EQ(setenv("MF_SDMA_ORCH_EPOCH_BUDGET_S", value, 1), 0);
         EXPECT_EQ(prep.InitOnce(0), BM_ERROR);
-        EXPECT_EQ(prep.serviceOptions_.epochSeconds, HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT);
+        EXPECT_EQ(prep.serviceOptions_.epochSeconds, 15U);
     }
 }
 
@@ -1070,5 +1071,158 @@ TEST_F(SdmaDeployTest, ConsumedThreadErrorKeepsUnconfirmedStatus)
     EXPECT_EQ(prep.KfcExec("true"), 507018);
 }
 
+TEST_F(SdmaDeployTest, RunningEpochQueriesStreamWithoutSynchronizingPendingTask)
+{
+    prep.epochParam_.instance = 2;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.instance = 2;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    result.serviceState = SMEM_SHM_SDMA_RUNNING;
+    bool finished = false;
+    auto status = aclrtStreamStatus::NotReady;
+    MOCKER(DlAclApi::AclrtStreamQuery)
+        .expects(once())
+        .with(any(), outBoundP(&status, sizeof(status)))
+        .will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(never());
+    EXPECT_EQ(prep.HandleServiceResult(result, finished), BM_OK);
+    EXPECT_FALSE(finished);
+}
+
+TEST_F(SdmaDeployTest, ReclaimedRunningEpochPropagatesRuntimeError)
+{
+    prep.epochParam_.instance = 2;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.instance = 2;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    bool finished = false;
+    auto status = aclrtStreamStatus::Complete;
+    MOCKER(DlAclApi::AclrtStreamQuery)
+        .expects(once())
+        .with(any(), outBoundP(&status, sizeof(status)))
+        .will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(once()).will(returnValue(507017));
+    MOCKER_CPP(&SdmaOrchestrator::LaunchEpoch, int32_t(*)(SdmaOrchestrator *, void *)).expects(never());
+    EXPECT_EQ(prep.HandleServiceResult(result, finished), 507017);
+    EXPECT_EQ(prep.epochCompleted_, 0U);
+}
+
+TEST_F(SdmaDeployTest, ReclaimedRunningEpochRereadsDeadlineBeforeResubmitting)
+{
+    prep.epochParam_.instance = 2;
+    prep.epochSubmitted_ = 1;
+    prep.epochStarted_ = std::chrono::steady_clock::now();
+    HybmSdmaOrchResult observed{};
+    observed.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    observed.instance = 2;
+    observed.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    auto completed = observed;
+    completed.exitReason = HYBM_SDMA_ORCH_EXIT_DEADLINE;
+    bool finished = false;
+    auto status = aclrtStreamStatus::Complete;
+    MOCKER(DlAclApi::AclrtStreamQuery)
+        .expects(once())
+        .with(any(), outBoundP(&status, sizeof(status)))
+        .will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&SdmaOrchestrator::ReadServiceResult, int32_t(*)(SdmaOrchestrator *, HybmSdmaOrchResult &))
+        .expects(once())
+        .with(any(), outBound(completed))
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&SdmaOrchestrator::LaunchEpoch, int32_t(*)(SdmaOrchestrator *, void *))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    EXPECT_EQ(prep.HandleServiceResult(observed, finished), BM_OK);
+    EXPECT_EQ(prep.epochCompleted_, 1U);
+    EXPECT_FALSE(finished);
+}
+
+TEST_F(SdmaDeployTest, CompletedStreamWithRunningResultIsRejected)
+{
+    prep.epochParam_.instance = 2;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.instance = 2;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    bool finished = false;
+    auto status = aclrtStreamStatus::Complete;
+    MOCKER(DlAclApi::AclrtStreamQuery)
+        .expects(once())
+        .with(any(), outBoundP(&status, sizeof(status)))
+        .will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&SdmaOrchestrator::ReadServiceResult, int32_t(*)(SdmaOrchestrator *, HybmSdmaOrchResult &))
+        .expects(once())
+        .with(any(), outBound(result))
+        .will(returnValue(BM_OK));
+    EXPECT_EQ(prep.HandleServiceResult(result, finished), BM_ERROR);
+    EXPECT_EQ(prep.epochCompleted_, 0U);
+}
+
+TEST_F(SdmaDeployTest, FailedEpochCannotBecomeSuccessfulAfterErrorWasConsumed)
+{
+    prep.epochParam_.instance = 2;
+    prep.epochFailure_ = 507017;
+    prep.epochSubmitted_ = 1;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.instance = 2;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_STOP;
+    result.releaseConfirmed = 1;
+    bool finished = false;
+    MOCKER(DlAclApi::AclrtStreamQuery).expects(never());
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(never());
+    EXPECT_EQ(prep.HandleServiceResult(result, finished), 507017);
+    EXPECT_EQ(prep.epochCompleted_, 0U);
+    EXPECT_FALSE(finished);
+}
+
+TEST_F(SdmaDeployTest, FailedEpochStopWaitKeepsFailureSnapshot)
+{
+    prep.epochParam_.instance = 2;
+    prep.epochFailure_ = 507017;
+    prep.stopFlag_ = true;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.instance = 2;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    result.serviceState = SMEM_SHM_SDMA_RUNNING;
+    prep.cachedResult_ = result;
+    prep.RecordHostFailure(1384);
+    bool finished = false;
+    MOCKER(DlAclApi::AclrtStreamQuery).expects(never());
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(never());
+    EXPECT_EQ(prep.HandleServiceResult(result, finished), BM_OK);
+    EXPECT_EQ(prep.cachedResult_.serviceState, SMEM_SHM_SDMA_FAILED);
+    EXPECT_FALSE(finished);
+}
+
+TEST_F(SdmaDeployTest, HostStreamWaitTimeoutDoesNotLatchDeviceFailure)
+{
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_STOP;
+    bool complete = false;
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(once()).will(returnValue(507046));
+    EXPECT_EQ(prep.ReadCompletedEpoch(result, complete), 507046);
+    EXPECT_EQ(prep.epochFailure_, BM_OK);
+    EXPECT_FALSE(complete);
+}
+
+TEST_F(SdmaDeployTest, FailedEpochWaitsForTerminalServiceState)
+{
+    prep.epochFailure_ = 507017;
+    prep.stopFlag_ = true;
+    HybmSdmaOrchResult result{};
+    result.magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_STOP;
+    result.serviceState = SMEM_SHM_SDMA_DRAINING;
+    bool complete = false;
+    MOCKER(DlAclApi::AclrtSynchronizeStreamWithTimeout).expects(never());
+    EXPECT_EQ(prep.ReadCompletedEpoch(result, complete), BM_OK);
+    EXPECT_FALSE(complete);
+}
 } // namespace mf
 } // namespace ock

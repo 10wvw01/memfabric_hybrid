@@ -18,7 +18,7 @@
 | `MF_HYBM_URMA_SWAP_SPACE_SIZE` | 0 | URMA交换空间大小（单位MB），用于device_urma数据传输未注册内存的中转内存。设为0时跳过交换空间分配，未注册内存路径将直接返回错误。 |
 | `MF_HYBM_RDMA_FORCE_UNREGISTERED` | 0 | 强制RDMA跳过内存注册检查路径。设为非0值时，`BatchDataCopy`直接走未注册路径发起RDMA读写。 |
 | `MF_SDMA_ORCH_DIR` | 空 | 310P SDMA 编排产物目录。递归查找同一子目录中的 `libmf_sdma_orch.so`、`libmf_sdma_orch.json`、`libmf_sdma_orch_launch.json`。缺少完整三件套、找到多套、目录无效或扫描失败时初始化失败，不回退其他路径。目录自身可为符号链接，子目录符号链接不递归跟随。须在加载库前设置。未设置时依次从库安装目录、当前目录自动发现。 |
-| `MF_SDMA_ORCH_MODE` | resident | 310P服务运行模式。resident为常驻，正整数为每轮运行秒数，范围1～4294967294；未设置或为空时常驻，非法值使初始化失败。 |
+| `MF_SDMA_ORCH_MODE` | 15 | 310P服务运行模式。resident为常驻，正整数为每轮运行秒数，范围1～4294967294；未设置或为空时每轮运行15秒，非法值使初始化失败。 |
 | `MF_SDMA_ORCH_HOST_LEASE_MS` | 10000 | Host健康序号不变的最长时间，单位毫秒，最小3000；Host每秒更新一次健康序号。 |
 | `MF_SDMA_ORCH_STOP_TIMEOUT_MS` | 5000 | 服务停止和排空预算，单位毫秒，最小1000，最大2147482647。 |
 | `MF_SDMA_ORCH_DISABLE` | 空（默认启用） | 310P上显式禁用设备发起SDMA协同模式（仅诊断用）。设为`1`或`on`时建池不走协同路径，`smem_shm_sdma_get_workspace`返回NULL。 |

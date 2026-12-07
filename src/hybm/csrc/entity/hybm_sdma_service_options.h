@@ -10,7 +10,7 @@
 namespace ock {
 namespace mf {
 struct SdmaServiceOptions {
-    uint32_t epochSeconds = HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT;
+    uint32_t epochSeconds = 15;
     uint32_t leaseMs = 10000;
     uint32_t stopMs = 5000;
 };
@@ -30,7 +30,7 @@ inline bool ParseSdmaUnsigned(const std::string &value, uint32_t minimum, uint32
     return true;
 }
 
-// mode为空或resident时常驻；正整数表示有限轮次的秒数。
+// mode为空时每轮15秒；resident为常驻，正整数指定每轮秒数。
 inline bool ResolveSdmaOptions(const std::string &mode, const std::string &lease, const std::string &stop,
                                SdmaServiceOptions &out)
 {
@@ -38,8 +38,10 @@ inline bool ResolveSdmaOptions(const std::string &mode, const std::string &lease
     if (!ParseSdmaUnsigned(lease, 3000, out.leaseMs) || !ParseSdmaUnsigned(stop, 1000, out.stopMs) ||
         out.stopMs > static_cast<uint32_t>(std::numeric_limits<int32_t>::max() - 1000))
         return false;
-    if (mode.empty() || mode == "resident")
+    if (mode == "resident") {
+        out.epochSeconds = HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT;
         return true;
+    }
     return ParseSdmaUnsigned(mode, 1, out.epochSeconds) && out.epochSeconds != HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT;
 }
 } // namespace mf

@@ -154,6 +154,8 @@ using aclrtDestroyContextFunc = int (*)(void *);
 using aclrtSetStreamAttributeFunc = int (*)(void *, aclrtStreamAttr, aclrtStreamAttrValue *);
 using aclrtDestroyStreamFunc = int (*)(void *);
 using aclrtGetLastErrorFunc = int (*)(int32_t);
+enum class aclrtStreamStatus : int32_t { Complete = 0, NotReady = 1, Reserved = 0xffff };
+using aclrtStreamQueryFunc = int (*)(void *, aclrtStreamStatus *);
 using aclrtSynchronizeStreamFunc = int (*)(void *);
 using aclrtSynchronizeStreamWithTimeoutFunc = int (*)(void *, int32_t);
 using aclrtMallocFunc = int32_t (*)(void **, size_t, uint32_t);
@@ -433,6 +435,15 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtDestroyStream(stream);
+    }
+
+    static inline Result AclrtStreamQuery(void *stream, aclrtStreamStatus *status)
+    {
+        if (pAclrtStreamQuery == nullptr) {
+            BM_LOG_ERROR("aclrtStreamQuery unavailable");
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtStreamQuery(stream, status);
     }
 
     static inline Result AclrtSynchronizeStreamWithTimeout(void *stream, int32_t timeout)
@@ -866,6 +877,7 @@ private:
     static aclrtSetStreamAttributeFunc pAclrtSetStreamAttribute;
     static aclrtDestroyStreamFunc pAclrtDestroyStream;
     static aclrtGetLastErrorFunc pAclrtGetLastError;
+    static aclrtStreamQueryFunc pAclrtStreamQuery;
     static aclrtSynchronizeStreamFunc pAclrtSynchronizeStream;
     static aclrtSynchronizeStreamWithTimeoutFunc pAclrtSynchronizeStreamWithTimeout;
     static aclrtBinaryLoadFromFileFunc pAclrtBinaryLoadFromFile;

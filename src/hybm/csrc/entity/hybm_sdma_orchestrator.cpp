@@ -48,6 +48,7 @@ namespace {
 /* ACL_STREAM_DEVICE_USE_ONLY 的值(acl_rt.h:0x20): SQ 注册进 CP1 trs 表(AICPU 可查可投的前提) */
 constexpr uint32_t HYBM_ACL_STREAM_DEVICE_USE_ONLY = 0x20U;
 constexpr uint32_t HYBM_SDMA_ORCH_BLOCK_DIM = 1;                 /* 单 block(kernel 状态机单线程语义) */
+constexpr int32_t HYBM_SDMA_ORCH_HOST_SYNC_TIMEOUT = 507046;
 constexpr uint32_t HYBM_SDMA_ORCH_KFC_TIMEOUT_S = 25;            /* KFC 设备 shell 命令超时(部署链专用) */
 constexpr char HYBM_SDMA_ORCH_FUNC_NAME[] = "HybmSdmaOrchEpoch"; /* epoch 消费 kernel 入口符号 */
 constexpr char HYBM_SDMA_ORCH_DEFAULT_JSON[] = "libmf_sdma_orch_launch.json";
@@ -839,6 +840,9 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
                                                              << " devId: " << devId_);
         return ret;
     }
+    epochFailure_ = BM_OK;
+    epochSubmitted_ = 0;
+    epochCompleted_ = 0;
     epochParam_ = HybmSdmaOrchParam{};
     epochParam_.devId = dieId_; /* CP1 内 HAL/SMMU 均用 die 号(A.3); dev0/dev1 下与 host 设备号同值 */
     epochParam_.sqId = sqId_;
@@ -921,10 +925,15 @@ Result SdmaOrchestrator::LaunchEpoch(void *stream)
     cfg.attrs = &attr;
     cfg.numAttrs = 1;
     // 单轮下发(异步提交, kernel 跑满预算/停止标志/错误退出; 由监督线程 sync)
+    epochStarted_ = std::chrono::steady_clock::now();
     ret =
         DlAclApi::AclrtLaunchKernelWithConfig(funcHandle_, HYBM_SDMA_ORCH_BLOCK_DIM, stream, &cfg, argsHandle, nullptr);
     if (ret != BM_OK) {
         BM_LOG_ERROR("LaunchKernelWithConfig(epoch) failed, ret: " << ret << " sqId: " << sqId_);
+    } else {
+        ++epochSubmitted_;
+        BM_LOG_INFO("SDMA epoch submitted, devId: " << devId_ << " instance: " << epochParam_.instance << " submitted: "
+                                                    << epochSubmitted_ << " completed: " << epochCompleted_);
     }
     return ret;
 }
@@ -1038,50 +1047,96 @@ Result SdmaOrchestrator::UpdateServiceControl(bool &stopWritten, std::chrono::st
     return BM_OK;
 }
 
-Result SdmaOrchestrator::HandleServiceResult(const HybmSdmaOrchResult &observed, bool &finished)
+Result SdmaOrchestrator::ReadCompletedEpoch(HybmSdmaOrchResult &result, bool &complete)
 {
-    HybmSdmaOrchResult r = observed;
-    finished = false;
-    if (r.magic == 0)
-        return BM_OK;
-    if (r.magic != HYBM_SDMA_ORCH_RESULT_MAGIC || r.instance != epochParam_.instance) {
-        BM_LOG_ERROR("SDMA service protocol mismatch, magic: " << r.magic << " devId: " << devId_);
+    complete = false;
+    // HWTS回收失败任务后，后续空流同步成功也无法确认原设备函数已经返回。
+    if (epochFailure_ != BM_OK) {
+        if (stopFlag_.load() &&
+            (result.magic == 0 || result.exitReason == HYBM_SDMA_ORCH_EXIT_RUNNING ||
+             (result.serviceState != SMEM_SHM_SDMA_STOPPED && result.serviceState != SMEM_SHM_SDMA_FAILED)))
+            return BM_OK;
+        BM_LOG_ERROR("SDMA epoch remains unconfirmed, devId: " << devId_ << " ret: " << epochFailure_
+                                                               << " exitReason: " << result.exitReason
+                                                               << " deviceRelease: " << result.releaseConfirmed);
+        return epochFailure_;
+    }
+    if (result.magic == 0 || result.exitReason == HYBM_SDMA_ORCH_EXIT_RUNNING) {
+        aclrtStreamStatus status = aclrtStreamStatus::Reserved;
+        const auto ret = DlAclApi::AclrtStreamQuery(epochStream_, &status);
+        if (ret != BM_OK || (status != aclrtStreamStatus::Complete && status != aclrtStreamStatus::NotReady)) {
+            BM_LOG_ERROR("query SDMA epoch failed, devId: " << devId_ << " ret: " << ret
+                                                            << " status: " << static_cast<int32_t>(status));
+            epochFailure_ = ret == BM_OK ? BM_ERROR : ret;
+            return epochFailure_;
+        }
+        if (status == aclrtStreamStatus::NotReady)
+            return BM_OK;
+    }
+    auto ret = DlAclApi::AclrtSynchronizeStreamWithTimeout(epochStream_, static_cast<int32_t>(serviceOptions_.stopMs));
+    if (ret != BM_OK) {
+        if (ret != HYBM_SDMA_ORCH_HOST_SYNC_TIMEOUT) // Host等待到期可以在设备真正结束后重新确认。
+            epochFailure_ = ret;
+        BM_LOG_ERROR("service task completion unconfirmed, ret: " << ret << " devId: " << devId_
+                                                                  << " submitted: " << epochSubmitted_
+                                                                  << " completed: " << epochCompleted_);
+        return ret;
+    }
+    // 流查询只表示任务已经回收；同步取错后重新读取设备最终状态。
+    ret = ReadServiceResult(result);
+    if (ret != BM_OK)
+        return ret;
+    if (result.magic != HYBM_SDMA_ORCH_RESULT_MAGIC || result.instance != epochParam_.instance ||
+        result.exitReason == HYBM_SDMA_ORCH_EXIT_RUNNING) {
+        epochFailure_ = BM_ERROR;
+        BM_LOG_ERROR("completed SDMA epoch has invalid result, devId: " << devId_ << " magic: " << result.magic
+                                                                        << " instance: " << result.instance
+                                                                        << " exitReason: " << result.exitReason);
         return BM_ERROR;
     }
+    if (epochCompleted_ < epochSubmitted_)
+        ++epochCompleted_;
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - epochStarted_).count();
+    BM_LOG_INFO("SDMA epoch completed, devId: " << devId_ << " instance: " << result.instance << " submitted: "
+                                                << epochSubmitted_ << " completed: " << epochCompleted_
+                                                << " elapsedUs: " << elapsed << " exitReason: " << result.exitReason
+                                                << " releaseConfirmed: " << result.releaseConfirmed);
+    complete = true;
+    return BM_OK;
+}
+
+Result SdmaOrchestrator::HandleServiceResult(const HybmSdmaOrchResult &observed, bool &finished)
+{
+    HybmSdmaOrchResult result = observed;
+    finished = false;
+    if (result.magic != 0 && (result.magic != HYBM_SDMA_ORCH_RESULT_MAGIC || result.instance != epochParam_.instance)) {
+        BM_LOG_ERROR("SDMA service protocol mismatch, magic: " << result.magic << " devId: " << devId_);
+        return BM_ERROR;
+    }
+    bool complete = false;
+    const auto ret = ReadCompletedEpoch(result, complete);
+    if (ret != BM_OK)
+        return ret;
+    if (result.magic == 0 || epochFailure_ != BM_OK)
+        return BM_OK;
     {
         std::lock_guard<std::mutex> lock(workerMutex_);
-        cachedResult_ = r;
+        cachedResult_ = result;
     }
-    if (startResult_ == BM_NOT_INITIALIZED && r.serviceState == SMEM_SHM_SDMA_RUNNING) {
+    if (startResult_ == BM_NOT_INITIALIZED && result.serviceState == SMEM_SHM_SDMA_RUNNING) {
         startResult_ = BM_OK;
         workerChanged_.notify_all();
     }
-    if (r.exitReason == HYBM_SDMA_ORCH_EXIT_RUNNING)
+    if (!complete)
         return BM_OK;
-    auto ret = DlAclApi::AclrtSynchronizeStreamWithTimeout(epochStream_, static_cast<int32_t>(serviceOptions_.stopMs));
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("service task completion unconfirmed, ret: " << ret << " devId: " << devId_);
-        return ret;
-    }
-    // 退出标志可早于排空完成被读到，stream结束后重新读取完整终态。
-    ret = ReadServiceResult(r);
-    if (ret != BM_OK)
-        return ret;
-    if (r.magic != HYBM_SDMA_ORCH_RESULT_MAGIC || r.instance != epochParam_.instance) {
-        BM_LOG_ERROR("completed SDMA service protocol mismatch, devId: " << devId_);
-        return BM_ERROR;
-    }
-    {
-        std::lock_guard<std::mutex> lock(workerMutex_);
-        cachedResult_ = r;
-    }
-    if (r.exitReason == HYBM_SDMA_ORCH_EXIT_DEADLINE)
+    if (result.exitReason == HYBM_SDMA_ORCH_EXIT_DEADLINE)
         return LaunchEpoch(epochStream_);
-    releaseConfirmed_ = r.releaseConfirmed != 0;
+    releaseConfirmed_ = result.releaseConfirmed != 0;
     finished = true;
-    if (r.exitReason == HYBM_SDMA_ORCH_EXIT_ERROR || !releaseConfirmed_) {
-        BM_LOG_ERROR("SDMA service failed, ret: " << r.mainRet << " devId: " << devId_
-                                                  << " releaseConfirmed: " << r.releaseConfirmed);
+    if (result.exitReason == HYBM_SDMA_ORCH_EXIT_ERROR || !releaseConfirmed_) {
+        BM_LOG_ERROR("SDMA service failed, ret: " << result.mainRet << " devId: " << devId_
+                                                  << " releaseConfirmed: " << result.releaseConfirmed);
         return BM_ERROR;
     }
     return BM_OK;
@@ -1124,7 +1179,8 @@ void SdmaOrchestrator::SupervisorLoop()
         }
         self->workerChanged_.notify_all();
     });
-    workerResult_ = RunService();
+    const auto ret = RunService();
+    workerResult_ = epochFailure_ == BM_OK ? ret : epochFailure_;
     if (workerResult_ != BM_OK)
         RecordHostFailure(1384);
     if (startResult_ == BM_NOT_INITIALIZED)
