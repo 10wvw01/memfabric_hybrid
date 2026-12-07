@@ -1,4 +1,7 @@
-# 310P 安装包到 Python SHMEM 通信集成测试
+# 安装包到 Python SHMEM 通信集成测试
+
+> **硬件限定**：仅 Ascend 310P3 可运行。验证安装包到 Python SHMEM 的完整通信链路
+> （含 AICPU 自动部署与清理），其他 NPU 无此 AICPU 部署路径。
 
 覆盖两条完整使用路径：
 
@@ -36,7 +39,7 @@
 3. 执行两种安装路径的通信测试。
 
    ```bash
-   DEVICE_BASE=2 bash test/integration/310p_package_install/run.sh
+   DEVICE_BASE=2 bash test/integration/package_install_shmem/run.sh
    ```
 
 4. 检查安装、导入路径、双 rank 数据校验及部署日志，确认脚本退出码为零。

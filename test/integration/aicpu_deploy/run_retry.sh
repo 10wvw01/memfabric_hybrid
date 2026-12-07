@@ -1,23 +1,72 @@
 #!/usr/bin/env bash
+# 编译并运行310P AICPU部署失败后重新启动测试。
+#
+# 用法：
+#   DEVICE_BASE=4 bash run_retry.sh              # 使用设备4/5运行
+#   STORE_URL=tcp://127.0.0.1:18821 bash run_retry.sh
+#   LOG_DIR=/path/to/logs bash run_retry.sh
+#
+# 编译和运行使用同一套CANN环境。详细说明见README.md。
+
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-: "${ASCEND_HOME_PATH:?Load CANN set_env.sh first}"
+
+# ---------- 查找CANN安装路径 ----------
+if [ -z "${ASCEND_HOME_PATH:-}" ]; then
+    for cand in /usr/local/Ascend/ascend-toolkit/latest /usr/local/Ascend/cann*; do
+        if [ -d "$cand" ]; then
+            ASCEND_HOME_PATH="$cand"
+            break
+        fi
+    done
+fi
+if [ -z "${ASCEND_HOME_PATH:-}" ]; then
+    echo "ERROR: 未设置 ASCEND_HOME_PATH(例: /usr/local/Ascend/cann-9.1.0)"
+    exit 1
+fi
+CANN_INC="$ASCEND_HOME_PATH/include"
+CANN_LIB="$ASCEND_HOME_PATH/aarch64-linux/lib64"
+
+# 主库四个静态库(主构建产物; 链接顺序由 --start-group/--end-group 包容环依赖)
+MAIN_LIBS=(
+    "$ROOT/build/src/smem/csrc/libmf_smem.a"
+    "$ROOT/build/src/hybm/csrc/libmf_hybm_core.a"
+    "$ROOT/build/src/acc_links/csrc/libacc_tcp_net.a"
+    "$ROOT/build/src/acc_offload/csrc/libmf_acc_offload.a"
+)
+
+# ---------- 静态库缺失时先构建主库 ----------
+ensure_main_build()
+{
+    local lib
+    for lib in "${MAIN_LIBS[@]}"; do
+        if [ ! -f "$lib" ]; then
+            echo "[run_retry.sh] 静态库不存在: $lib；开始构建(XPU_TYPE=NPU, BUILD_PYTHON=OFF)"
+            cmake -S "$ROOT" -B "$ROOT/build" -DXPU_TYPE=NPU -DBUILD_PYTHON=OFF
+            cmake --build "$ROOT/build" -j
+            return 0
+        fi
+    done
+}
+ensure_main_build
+
 LOG_DIR="${LOG_DIR:-/workspace/my-logs-dir/aicpu-retry/$(date +%Y%m%d-%H%M%S-%N)}"
 mkdir -p "$LOG_DIR"
 LOG_DIR="$(realpath "$LOG_DIR")"
 KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"
-export LD_LIBRARY_PATH="$ROOT/build/src/smem/csrc:$ROOT/build/src/hybm/csrc:$ASCEND_HOME_PATH/lib64:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$CANN_LIB:${LD_LIBRARY_PATH:-}"
 unset ASCEND_RT_VISIBLE_DEVICES
 read -r -a mpi_compile <<< "$("${MPI_CXX:-mpicxx}" --showme:compile)"
 read -r -a mpi_link <<< "$("${MPI_CXX:-mpicxx}" --showme:link)"
 cd "$LOG_DIR"
+# ---------- 编译测试程序(retry.asc 用 bisheng + 静态库; retry_inject.c 用 cc) ----------
 bisheng --npu-arch=dav-2002 -O2 -std=c++17 -DOMPI_SKIP_MPICXX -x asc \
- "$ROOT/test/integration/310p_aicpu_deploy/retry.asc" -x none -o "$LOG_DIR/retry" \
- "${mpi_compile[@]}" "${mpi_link[@]}" -I"$ASCEND_HOME_PATH/include" \
+ "$ROOT/test/integration/aicpu_deploy/retry.asc" -x none -o "$LOG_DIR/retry" \
+ "${mpi_compile[@]}" "${mpi_link[@]}" -I"$CANN_INC" \
  -I"$ROOT/src/smem/include/host" -I"$ROOT/src/smem/include/device" \
- -L"$ROOT/build/src/smem/csrc" -lmf_smem -L"$ROOT/build/src/hybm/csrc" -lmf_hybm_core \
- -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime -ldl -pthread
-cc -shared -fPIC "$ROOT/test/integration/310p_aicpu_deploy/retry_inject.c" -o "$LOG_DIR/channel-fail.so" -ldl
+ -Wl,--start-group "${MAIN_LIBS[@]}" -Wl,--end-group \
+ -L"$CANN_LIB" -lascendcl -lruntime -ldl -pthread -lm
+cc -shared -fPIC "$ROOT/test/integration/aicpu_deploy/retry_inject.c" -o "$LOG_DIR/channel-fail.so" -ldl
 mpi_run=("${MPI_RUN:-mpirun}")
 if [[ "$(id -u)" == 0 ]]; then mpi_run+=(--allow-run-as-root); fi
 export RETRY_BINARY="$LOG_DIR/retry" RETRY_KERNEL_DIR="$KERNEL_DIR"

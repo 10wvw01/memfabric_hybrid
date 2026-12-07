@@ -1,4 +1,7 @@
-# 310P SDMA稳定性测试
+# SDMA 稳定性测试
+
+> **硬件限定**：仅 Ascend 310P3 可运行，需同卡两个 die。检查持续收发以及 AICPU kernel
+> 运行期间的设备同步（其他 NPU 无此 AICPU SDMA 编排路径）。
 
 本测试使用Ascend310P3同卡两个die，检查持续收发以及AICPU kernel运行期间的设备同步。
 
@@ -29,26 +32,49 @@ rank0等待接收通知。两个rank逐轮通过MPI同步进度。
    export ASCEND_HOME_PATH=/usr/local/Ascend/cann-9.2.1
    ```
 
-2. 构建主库及测试程序。
+2. 构建主库。
 
    ```bash
    bash script/build_and_pack_run.sh
-   bash test/integration/310p_sdma_stability/run.sh --build-only
    ```
 
-3. 清除设备可见性映射，显式指定所选设备运行。
+3. 编译测试程序，生成 `/tmp/mf_sdma_stability`。
+
+   ```bash
+   bisheng --npu-arch=dav-2002 -O2 -std=c++17 -w \
+       -x asc test/integration/sdma_stability/sdma_stability.asc -x none \
+       -o /tmp/mf_sdma_stability -DOMPI_SKIP_MPICXX \
+       -I/usr/lib/aarch64-linux-gnu/openmpi/include \
+       -I"$ASCEND_HOME_PATH/include" \
+       -Isrc/smem/include/host -Isrc/smem/include/device \
+       -Wl,--start-group \
+           build/src/smem/csrc/libmf_smem.a \
+           build/src/hybm/csrc/libmf_hybm_core.a \
+           build/src/acc_links/csrc/libacc_tcp_net.a \
+           build/src/acc_offload/csrc/libmf_acc_offload.a \
+       -Wl,--end-group \
+       -L/usr/lib/aarch64-linux-gnu/openmpi/lib -lmpi \
+       -L"$ASCEND_HOME_PATH/aarch64-linux/lib64" -lascendcl -lruntime \
+       -ldl -pthread -lm
+   ```
+
+4. 清除设备可见性映射，显式指定所选设备运行。root 用户在 mpirun 后加 `--allow-run-as-root`。
 
    ```bash
    unset ASCEND_RT_VISIBLE_DEVICES
+   export MF_SDMA_ORCH_DIR=build/src/hybm/ops/hybm_kernel
+   export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu/openmpi/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
    TEST_DEVICE_BASE=0 STRESS_ROUNDS=30000 \
-     bash test/integration/310p_sdma_stability/run.sh --run-only
+     mpirun -np 2 bash -c \
+       'DEVICE_ID=$(( $TEST_DEVICE_BASE + $OMPI_COMM_WORLD_RANK )) exec /tmp/mf_sdma_stability'
    ```
 
-4. 按下节检查数据、设备同步和进程退出状态。
+5. 按下节检查数据、设备同步和进程退出状态。
 
 STRESS_ROUNDS 使用正整数，默认 30000；两个 rank 分别使用 TEST_DEVICE_BASE 及其下一索引。
 AICPU kernel 启动配置使用当前构建目录中的 `libmf_sdma_orch_launch.json`。
-测试程序位于 `/tmp/mf_310p_sdma_stability`，应顺序运行，避免并发覆盖产物。
+测试程序位于 `/tmp/mf_sdma_stability`，应顺序运行，避免并发覆盖产物。
+MPI 路径以发行版 openmpi 为例；自装 openmpi 改用 `/usr/local/openmpi/{include,lib}`。
 
 ## 判断结果
 
@@ -67,9 +93,9 @@ AICPU kernel 启动配置使用当前构建目录中的 `libmf_sdma_orch_launch.
 
 ```bash
 unset ASCEND_RT_VISIBLE_DEVICES
-python3 test/integration/310p_sdma_stability/test_exit_status.py \
+python3 test/integration/sdma_stability/test_exit_status.py \
   --device-base 2 \
-  --binary /tmp/mf_310p_sdma_stability \
+  --binary /tmp/mf_sdma_stability \
   --kernel-dir build/src/hybm/ops/hybm_kernel
 ```
 
@@ -89,5 +115,5 @@ ASCEND_RT_VISIBLE_DEVICES，设备索引按该变量指定的可见设备列表�
 
 ## 相关代码
 
-- examples/memory_pool/01_basic/08_310p_aicore_aicpu_sdma/：AICore与AICPU SDMA功能示例。
+- examples/memory_pool/01_basic/08_aicore_aicpu_sdma_round_trip/：AICore与AICPU SDMA功能示例。
 - src/hybm/ops/hybm_kernel/hybm_sdma_orch_kernel.cc：AICPU请求处理。

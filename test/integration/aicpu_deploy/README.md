@@ -1,4 +1,7 @@
-# 310P AICPU 首次自动部署回归
+# AICPU 首次自动部署回归
+
+> **硬件限定**：仅 Ascend 310P3 可运行。验证 310P AICPU kernel 首次自动部署与编排资源管理
+> （`hybm_sdma_orchestrator`），其他 NPU 无此 AICPU 部署路径。
 
 1. 在仓库根目录加载 CANN 环境，并通过 `npu-smi info` 选择同卡两个空闲 die。
 
@@ -15,7 +18,7 @@
 3. 运行自动部署测试，`DEVICE_BASE` 指定起始设备，默认使用逻辑设备 2/3。
 
    ```bash
-   DEVICE_BASE=2 bash test/integration/310p_aicpu_deploy/run.sh
+   DEVICE_BASE=2 bash test/integration/aicpu_deploy/run.sh
    ```
 
 4. 检查两组任务的数据校验、部署和清理日志及脚本退出码。
@@ -36,7 +39,7 @@ DEPLOY_INSPECT_SECONDS 控制建池后的暂停时间，默认为 15 秒。
 2. 选择同卡两个空闲 die，运行故障注入与重新启动测试。
 
    ```bash
-   DEVICE_BASE=4 bash test/integration/310p_aicpu_deploy/run_retry.sh
+   DEVICE_BASE=4 bash test/integration/aicpu_deploy/run_retry.sh
    ```
 
 3. 检查各故障任务的预期退出状态及修复后新任务的数据校验。

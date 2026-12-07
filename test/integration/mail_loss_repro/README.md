@@ -1,4 +1,7 @@
-# 310P 批量传输完成与 epoch 重启测试
+# 批量传输完成与 epoch 重启测试
+
+> **硬件限定**：仅 Ascend 310P3 可运行。AICPU epoch 可配置为较短时间，验证持续传输跨越
+> kernel 重启的正确性（其他 NPU 无此 AICPU epoch 机制）。
 
 本目录沿用原诊断测试的路径和退出码检查。
 每轮两个 rank 批量提交 put NBI，quiet 成功后在应用数据区发布每块的递增轮次。
@@ -23,18 +26,46 @@ AICPU epoch 可配置为较短时间，持续传输跨越 kernel 重启。
    bash script/build_and_pack_run.sh
    ```
 
-3. 选择起始设备、轮数及数据块数运行测试。
+3. 编译测试程序，生成 `/tmp/mf_mail_loss_repro`。
 
    ```bash
-   EX09_DEVICE_BASE=4 EX09_TOTAL_GENS=10000 EX09_CHUNKS=4 \
-     bash test/integration/310p_mail_loss_repro/run.sh
+   bisheng --npu-arch=dav-2002 -O2 -std=c++17 -w \
+       -x asc test/integration/mail_loss_repro/mail_loss_repro.asc -x none \
+       -o /tmp/mf_mail_loss_repro -DOMPI_SKIP_MPICXX \
+       -I/usr/lib/aarch64-linux-gnu/openmpi/include \
+       -I"$ASCEND_HOME_PATH/include" \
+       -Isrc/smem/include/host -Isrc/smem/include/device \
+       -Isrc/hybm/ops/hybm_kernel \
+       -Wl,--start-group \
+           build/src/smem/csrc/libmf_smem.a \
+           build/src/hybm/csrc/libmf_hybm_core.a \
+           build/src/acc_links/csrc/libacc_tcp_net.a \
+           build/src/acc_offload/csrc/libmf_acc_offload.a \
+       -Wl,--end-group \
+       -L/usr/lib/aarch64-linux-gnu/openmpi/lib -lmpi \
+       -L"$ASCEND_HOME_PATH/aarch64-linux/lib64" -lascendcl -lruntime \
+       -ldl -pthread -lm
    ```
 
-4. 检查各 rank 的终态轮数、收发数及脚本退出码，再按下节执行退出码检查。
+4. 选择起始设备、轮数及数据块数运行测试。root 用户在 mpirun 后加 `--allow-run-as-root`。
 
---build-only 编译到 /tmp/mf_mail_loss_repro，--run-only 运行该产物。
-编译和启动使用同一套 MPI；两个 rank 使用起始设备及其下一索引。
-运行前确认两个设备空闲。
+   ```bash
+   unset ASCEND_RT_VISIBLE_DEVICES
+   export MF_SDMA_ORCH_DIR=build/src/hybm/ops/hybm_kernel
+   export MF_SDMA_ORCH_EPOCH_BUDGET_S=1
+   export MF_LOG_LEVEL=INFO
+   export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu/openmpi/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+   export EX09_DEVICE_BASE=4 EX09_TOTAL_GENS=10000 EX09_CHUNKS=4
+   mpirun -np 2 bash -c \
+     'DEVICE_ID=$(( $EX09_DEVICE_BASE + $OMPI_COMM_WORLD_RANK )) exec /tmp/mf_mail_loss_repro'
+   ```
+
+5. 检查各 rank 的终态轮数、收发数及脚本退出码，再按下节执行退出码检查。
+
+编译产物 `/tmp/mf_mail_loss_repro`；编译和启动使用同一套 MPI；
+两个 rank 使用起始设备及其下一索引。
+运行前确认两个设备空闲。MPI 路径以发行版 openmpi 为例；
+自装 openmpi 改用 `/usr/local/openmpi/{include,lib}`。
 
 | 变量 | 默认值 | 含义 |
 |---|---:|---|
@@ -64,7 +95,7 @@ Host 诊断可读取请求游标和 AICPU 日志；设备传输使用公开 put/
 2. 执行错误退出检查，指定独立日志目录。
 
    ```bash
-   python3 test/integration/310p_mail_loss_repro/test_exit_status.py \
+   python3 test/integration/mail_loss_repro/test_exit_status.py \
      --device-base 4 --binary /tmp/mf_mail_loss_repro \
      --kernel-dir build/src/hybm/ops/hybm_kernel \
      --log-dir /workspace/my-logs-dir/mail-exit

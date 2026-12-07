@@ -9,8 +9,8 @@ test/integration/
 ├── decrypt/              # 自定义解密库示例
 ├── etcd_backend/         # Etcd 后端测试工具
 ├── config_store/         # 配置存储与集群发现测试
-├── 310p_sdma_stability/  # 310P SDMA 长稳压测（跨换轮收发 + 全设备同步探针）
-└── 310p_mail_loss_repro/ # 310P 批量传输完成、缓冲区复用与 epoch 重启测试
+├── sdma_stability/  # 310P SDMA 长稳压测（跨换轮收发 + 全设备同步探针）
+└── mail_loss_repro/ # 310P 批量传输完成、缓冲区复用与 epoch 重启测试
 ```
 
 ## 组件列表
@@ -20,12 +20,14 @@ test/integration/
 | decrypt | 自定义解密库示例，用于 TLS 私钥密码解密 | [decrypt](./decrypt/README.md) |
 | etcd_backend | Etcd 后端存储的并发 PrefixGet 性能测试 | [etcd_backend](./etcd_backend/README.md) |
 | config_store | 配置存储自动选举、多进程 rendezvous、多集群隔离验证 | [config_store](./config_store/README.md) |
-| 310p_sdma_stability | 310P 设备发起 SDMA 长稳压测（换轮零丢失 + serve 死因防回归） | [310p_sdma_stability](./310p_sdma_stability/README.md) |
-| 310p_mail_loss_repro | 310P 批量传输完成、缓冲区复用、epoch 重启及错误退出检查 | [310p_mail_loss_repro](./310p_mail_loss_repro/README.md) |
+| sdma_stability | 310P 设备发起 SDMA 长稳压测（换轮零丢失 + serve 死因防回归） | [sdma_stability](./sdma_stability/README.md) |
+| mail_loss_repro | 310P 批量传输完成、缓冲区复用、epoch 重启及错误退出检查 | [mail_loss_repro](./mail_loss_repro/README.md) |
 | bm_pool_fallback | 310P BM 同卡与跨卡设备内存回退、四rank混合分配及主机DRAM回归 | [bm_pool_fallback](./bm_pool_fallback/README.md) |
-| 310p_aicpu_deploy | AICPU 自动部署、失败后重新启动与设备文件清理 | [310p_aicpu_deploy](./310p_aicpu_deploy/README.md) |
-| 310p_package_install | 安装包及 wheel 的 Python SHMEM 通信验证 | [310p_package_install](./310p_package_install/README.md) |
-| 310p_kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [310p_kernel_get](./310p_kernel_get/README.md) |
+| aicpu_deploy | AICPU 自动部署、失败后重新启动与设备文件清理 | [aicpu_deploy](./aicpu_deploy/README.md) |
+| package_install_shmem | 安装包及 wheel 的 Python SHMEM 通信验证 | [package_install_shmem](./package_install_shmem/README.md) |
+| kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [kernel_get](./kernel_get/README.md) |
+| shmem_signal | 310P SHMEM 通知功能测试（同步/NBI 联合通知、COPY、FP 归约、独立 SET、并发与回绕） | [shmem_signal](./shmem_signal/README.md) |
+| shmem_vector | 310P Vector 请求队列验证（生产者掩码、多 block 并发、epoch 重启） | [shmem_vector](./shmem_vector/README.md) |
 
 ## 运行步骤
 

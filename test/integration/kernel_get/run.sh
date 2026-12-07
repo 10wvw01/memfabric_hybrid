@@ -14,7 +14,7 @@ bash "$RUN_PACKAGE" --install-path="$LOG_DIR/install" > "$LOG_DIR/install.log" 2
 source "$LOG_DIR/install/memfabric_hybrid/set_env.sh"
 include="$MEMFABRIC_HYBRID_HOME_PATH/include"
 bisheng --npu-arch=dav-2002 -O2 -std=c++17 -fPIC -shared -x asc \
-    "$ROOT/test/integration/310p_kernel_get/exchange.asc" -o "$LOG_DIR/exchange.so" \
+    "$ROOT/test/integration/kernel_get/exchange.asc" -o "$LOG_DIR/exchange.so" \
     -I"$ASCEND_HOME_PATH/include" -I"$include/smem/host" -I"$include/smem/device" \
     -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime > "$LOG_DIR/compile.log" 2>&1
 pids=()
@@ -22,7 +22,7 @@ trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
 for rank in 0 1; do
     device="${DEVICE0:-2}"
     if ((rank)); then device="${DEVICE1:-3}"; fi
-    timeout --kill-after=10s 240s python "$ROOT/test/integration/310p_kernel_get/rank.py" \
+    timeout --kill-after=10s 240s python "$ROOT/test/integration/kernel_get/rank.py" \
         "$rank" "$device" "${STORE_URL:-tcp://127.0.0.1:18832}" "$LOG_DIR/exchange.so" \
         "${ROUNDS:-100}" "${BYTES:-131072}" > "$LOG_DIR/rank$rank.log" 2>&1 &
     pids+=("$!")

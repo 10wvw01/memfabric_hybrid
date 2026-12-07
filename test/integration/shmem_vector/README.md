@@ -1,4 +1,7 @@
-# 310P Vector 请求队列验证
+# Vector 请求队列验证
+
+> **硬件限定**：仅 Ascend 310P3 可运行。验证 Vector 请求队列（Host/AICPU 参数协议
+> 标识 0x5D0A000A），其他 NPU 无此 Vector 请求队列路径。
 
 在`smem_shm_init`前调用`smem_shm_config_init`获取默认配置，再按需设置生产者掩码：
 
@@ -28,11 +31,11 @@ Host/AICPU参数增加生产者掩码后为88字节，协议标识为0x5D0A000A�
 Host库、AICPU内核与设备头文件使用同一次构建产物。加载CANN环境后构建：
 
 ```bash
-cmake -S test/integration/310p_shmem_vector -B build-vector-queues \
-  -DCMAKE_BUILD_TYPE=Release -DMEMFABRIC_PREFIX="$MEMFABRIC_HYBRID_HOME_PATH"
+cmake -S test/integration/shmem_vector -B build-vector-queues \
+  -DCMAKE_BUILD_TYPE=Release -DMF_OUTPUT="$PWD/output"
 cmake --build build-vector-queues -j4
-export MF_SDMA_ORCH_DIR="$MEMFABRIC_HYBRID_HOME_PATH/hybm/aicpu_kernel"
-export LD_LIBRARY_PATH="$MEMFABRIC_HYBRID_HOME_PATH/lib:$LD_LIBRARY_PATH"
+export MF_SDMA_ORCH_DIR="$PWD/output/hybm/aicpu_kernel"
+export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$LD_LIBRARY_PATH"
 export TEST_DEVICE_BASE=4
 mpirun --allow-run-as-root --stdin none -np 2 build-vector-queues/vector_queue_test
 mpirun --allow-run-as-root --stdin none -np 2 build-vector-queues/vector_queue_test 0x7F00 600

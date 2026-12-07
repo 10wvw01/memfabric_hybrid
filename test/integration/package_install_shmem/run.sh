@@ -41,12 +41,12 @@ for mode in run wheel; do
         device="$include/smem/device"
     fi
     bisheng --npu-arch=dav-2002 -O2 -std=c++17 -fPIC -shared -x asc \
-        "$ROOT/test/integration/310p_package_install/exchange.asc" -o "$LOG_DIR/$mode-exchange.so" \
+        "$ROOT/test/integration/package_install_shmem/exchange.asc" -o "$LOG_DIR/$mode-exchange.so" \
         -I"$ASCEND_HOME_PATH/include" -I"$host" -I"$device" \
         -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime > "$LOG_DIR/$mode-compile.log" 2>&1
     pids=()
     for rank in 0 1; do
-        timeout --kill-after=10s 240s python "$ROOT/test/integration/310p_package_install/rank.py" \
+        timeout --kill-after=10s 240s python "$ROOT/test/integration/package_install_shmem/rank.py" \
             "$rank" "$((${DEVICE_BASE:-2} + rank))" "${STORE_URL:-tcp://127.0.0.1:18812}" \
             "$LOG_DIR/$mode-exchange.so" "$LOG_DIR/$mode-venv" > "$LOG_DIR/$mode-rank$rank.log" 2>&1 &
         pids+=("$!")
