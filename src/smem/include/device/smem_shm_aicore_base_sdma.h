@@ -162,6 +162,7 @@ SMEM_SHM_INLINE_AICORE bool SdmaReserveRequest(const smem_shm_sdma_ctx_t &ctx, u
     const uint64_t headOff = SMEM_SHM_SDMA_RS_REQ_HEAD + queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE;
     uint32_t delay = SMEM_SHM_SDMA_BACKOFF_START;
     for (uint64_t i = 0; i < SMEM_SHM_SDMA_POLL_MAX_ITER; ++i) {
+        // 槽位可用时直接返回，避免退出循环后再次读取 head 和维护缓存。
         if (tail - SdmaReadCell(ctx.res, headOff) < SMEM_SHM_SDMA_RS_REQ_SLOTS) {
             return true;
         }

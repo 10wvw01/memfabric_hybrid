@@ -81,7 +81,7 @@ struct HybmSdmaDeployResult {
 /* ---- kernel→host 结果(诊断, 工作区) ---- */
 struct HybmSdmaOrchResult {
     uint32_t magic;       /* 存活魔数(kernel 执行过) */
-    uint32_t mainRet;     /* 主返回码(0=成功/1=失败) */
+    uint32_t mainRet;     /* 设备代理诊断错误码，0 表示成功 */
     uint32_t consumed;    /* 本 epoch 消费邮件数(低 16 位有效) */
     uint32_t exitReason;  /* 退出原因(0=时限/1=停止/2=错误) */
     uint64_t headAfter;   /* 逐单日志: 退出时 SQ head 采样 */
