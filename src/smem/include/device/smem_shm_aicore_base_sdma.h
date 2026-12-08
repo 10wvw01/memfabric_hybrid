@@ -140,7 +140,7 @@ SMEM_SHM_INLINE_AICORE bool SdmaResolveQueue(const smem_shm_sdma_ctx_t &ctx, __g
     const int64_t peer = static_cast<int64_t>(ctx.rank) + segOff;
     const int64_t rankBound = ctx.rankSize < SMEM_SHM_SDMA_MAX_RANKS ? ctx.rankSize : SMEM_SHM_SDMA_MAX_RANKS;
     if (segOff == 0 || peer < 0 || peer >= rankBound || !SmemShmSdmaProducerAllowed(ctx.producerMask, ctx.block) ||
-        srcRemote == dstRemote || isGet != get || (isGet && op != SMEM_SHM_SDMA_OP_COPY)) {
+        srcRemote == dstRemote || isGet != get) {
         return false;
     }
     const uint64_t usable = ctx.phys - SMEM_SHM_SDMA_RESERVED;
@@ -222,10 +222,12 @@ SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_put_nbi_at(const smem_shm_sdma_ctx_t &
     return SdmaSubmitAt(ctx, src, dst, bytes, op, false);
 }
 
+/* GET 的 ADD_FP16/ADD_FP32 将远端源累加到预先初始化的本地目标。
+ * 源数据由对端保持有效；本端 quiet 成功后才能读取累加结果。 */
 SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_get_nbi_at(const smem_shm_sdma_ctx_t &ctx,
-    __gm__ void *src, __gm__ void *dst, uint64_t bytes)
+    __gm__ void *src, __gm__ void *dst, uint64_t bytes, smem_shm_sdma_op_t op = SMEM_SHM_SDMA_OP_COPY)
 {
-    return SdmaSubmitAt(ctx, src, dst, bytes, SMEM_SHM_SDMA_OP_COPY, true);
+    return SdmaSubmitAt(ctx, src, dst, bytes, op, true);
 }
 
 /* quiet 的上下文变体: 等待本端全部已投递请求落地(源缓冲复用前)。
@@ -288,21 +290,21 @@ SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_put(__gm__ void *gva,
 }
 
 SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_get_at(const smem_shm_sdma_ctx_t &ctx,
-    __gm__ void *src, __gm__ void *dst, uint64_t bytes)
+    __gm__ void *src, __gm__ void *dst, uint64_t bytes, smem_shm_sdma_op_t op = SMEM_SHM_SDMA_OP_COPY)
 {
-    return bytes == 0 || (smem_shm_sdma_get_nbi_at(ctx, src, dst, bytes) && smem_shm_sdma_quiet_at(ctx));
+    return bytes == 0 || (smem_shm_sdma_get_nbi_at(ctx, src, dst, bytes, op) && smem_shm_sdma_quiet_at(ctx));
 }
 
 SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_get_nbi(__gm__ void *gva,
-    __gm__ void *src, __gm__ void *dst, uint64_t bytes)
+    __gm__ void *src, __gm__ void *dst, uint64_t bytes, smem_shm_sdma_op_t op = SMEM_SHM_SDMA_OP_COPY)
 {
-    return smem_shm_sdma_get_nbi_at(smem_shm_sdma_ctx(gva), src, dst, bytes);
+    return smem_shm_sdma_get_nbi_at(smem_shm_sdma_ctx(gva), src, dst, bytes, op);
 }
 
 SMEM_SHM_INLINE_AICORE bool smem_shm_sdma_get(__gm__ void *gva,
-    __gm__ void *src, __gm__ void *dst, uint64_t bytes)
+    __gm__ void *src, __gm__ void *dst, uint64_t bytes, smem_shm_sdma_op_t op = SMEM_SHM_SDMA_OP_COPY)
 {
-    return smem_shm_sdma_get_at(smem_shm_sdma_ctx(gva), src, dst, bytes);
+    return smem_shm_sdma_get_at(smem_shm_sdma_ctx(gva), src, dst, bytes, op);
 }
 
 /* ======================= gva 便捷封装(转发 _at 变体) ======================= */
