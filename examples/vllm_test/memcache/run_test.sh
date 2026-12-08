@@ -26,6 +26,10 @@
 #   --test-filter <a,b>                     integration 下指定测试文件（逗号分隔，仅 integration 生效）：
 #                                           vllm_simple_test, prefix_cache_ratio_test
 #                                           未指定则跑全部
+#   --model <PATH>                          W8A8 模型路径（integration/puredram 必填，workload 不需要）；
+#                                           未指定时透传环境变量 MMC_TEST_VLLM_MODEL_PATH
+#   --prefix-output-tokens <N>              prefix_cache_ratio_test 每条请求输出 token 数（默认 10，
+#                                           功能验证规模；正式性能测试可传 2048）
 #   --log                                   enable file logging to retest_logs/
 #   --skip-clean                            skip env cleanup before tests
 #   --split                                 run each integration test separately with NPU cleanup
@@ -75,6 +79,12 @@ TEST_FILE_FILTER=""
 # integration 两规格统一 GPU 显存利用率默认值：puredram 配 10GB DRAM，
 # 需留足 headroom；35B 大模型共享设备时也按此默认。0.75 为两规格共用安全值。
 GPU_MEM_UTIL=""
+# W8A8 模型路径：未指定 --model 时透传环境变量 MMC_TEST_VLLM_MODEL_PATH；
+# 两者均未设置时 integration 的 prefix_cache_ratio_test 与 vllm_simple_test 会跳过。
+VLLM_MODEL="${MMC_TEST_VLLM_MODEL_PATH:-}"
+# prefix_cache_ratio_test 每条请求输出 token 数；未指定时用脚本默认 10（功能验证规模），
+# 不再沿用环境变量旧默认 2048（正式性能测试规模，耗时极长）。
+PREFIX_OUTPUT_TOKENS=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -86,6 +96,8 @@ while [[ $# -gt 0 ]]; do
         --corpus)             CORPUS="$2"; shift 2 ;;
         --result-dir)         RESULT_DIR_BASE="$2"; shift 2 ;;
         --gpu-mem-util)       GPU_MEM_UTIL="$2"; shift 2 ;;
+        --model)              VLLM_MODEL="$2"; shift 2 ;;
+        --prefix-output-tokens) PREFIX_OUTPUT_TOKENS="$2"; shift 2 ;;
         --log)                ENABLE_LOG=1; shift ;;
         --skip-clean)         SKIP_CLEAN=1; shift ;;
         --split)              SPLIT_TESTS=1; shift ;;
@@ -106,10 +118,25 @@ else
     unset MMC_TEST_GPU_MEM_UTIL_OVERRIDE
 fi
 
+# --model 透传给 vllm_simple_test.py 与 prefix_cache_ratio_test.py；
+# integration/puredram 必填，workload 不需要（直连存储 API，不经模型）。
+if [[ -n "$VLLM_MODEL" ]]; then
+    export MMC_TEST_VLLM_MODEL_PATH="$VLLM_MODEL"
+fi
+# --prefix-output-tokens 指定后透传给 prefix_cache_ratio_test.py；未指定时用默认 10。
+# 仅在 run_prefix_cache_ratio 内引用，不导出到环境变量，避免影响 vllm_simple_test.py。
+
 case "$TEST_TYPE" in
     workload|integration|puredram) ;;
     *) echo "[ERROR] --type 只能是 workload, integration 或 puredram"; exit 1 ;;
 esac
+
+# integration/puredram 需要 W8A8 模型路径；workload 直连存储 API 不经模型，不强制。
+# 用 ${VAR:-} 形式安全引用，避免 set -u 下环境变量未定义时报错。
+if [[ "$TEST_TYPE" != "workload" && -z "${MMC_TEST_VLLM_MODEL_PATH:-}" ]]; then
+    echo "[ERROR] --model <PATH> 是必选参数（--type=$TEST_TYPE 需要 W8A8 模型）" >&2
+    exit 1
+fi
 
 if [[ -n "$RANK" && "$RANK" != "2" ]]; then
     echo "[ERROR] --rank 当前只支持 2 (TP=2); 得到: $RANK"
@@ -235,6 +262,8 @@ log "[INFO]   FILTER           = ${TEST_FILTER:-<none>}"
 log "[INFO]   TEST_FILE_FILTER = ${TEST_FILE_FILTER:-<all>}"
 log "[INFO]   TP               = ${MMC_TEST_TENSOR_PARALLEL_SIZE:-<auto>}"
 log "[INFO]   GPU_MEM_UTIL     = ${GPU_MEM_UTIL:-<per-spec default>}"
+log "[INFO]   VLLM_MODEL       = ${MMC_TEST_VLLM_MODEL_PATH:-<unset>}"
+log "[INFO]   PREFIX_OUT_TOKENS= ${PREFIX_OUTPUT_TOKENS:-<default 10>}"
 log "[INFO]   ASCEND_HOME_PATH = ${ASCEND_HOME_PATH:-<unset>}"
 [[ -n "$LOG_FILE" ]] && log "[INFO]   LOG_FILE         = $LOG_FILE"
 log ""
@@ -432,17 +461,23 @@ run_prefix_cache_ratio() {
         log "[SKIP] prefix_cache_ratio_test: 需要 --corpus 和 --result-dir；未提供，跳过"
         return 0
     fi
-    if [[ -z "$MMC_TEST_VLLM_MODEL_PATH" ]]; then
+    if [[ -z "${MMC_TEST_VLLM_MODEL_PATH:-}" ]]; then
         log "[SKIP] prefix_cache_ratio_test: MMC_TEST_VLLM_MODEL_PATH 未设置，跳过"
         return 0
     fi
 
     local test_file="$PKG_DIR/cases/python/memcache/integration/prefix_cache_ratio_test.py"
     local samples="${MMC_TEST_PREFIX_SAMPLES:-3}"
-    local output_tokens="${MMC_TEST_PREFIX_OUTPUT_TOKENS:-2048}"
-    # prefix_ratio 复用 integration 的 device_sdma 配置（world_size=2）；TP=2 显存预算 0.75
+    # output_tokens 优先级：--prefix-output-tokens > 环境变量 MMC_TEST_PREFIX_OUTPUT_TOKENS > 默认 10。
+    # 默认 10 与 prefix_cache_ratio_test.py 自身默认一致，用于功能验证；
+    # 正式性能测试显式传更大值（如 2048）。
+    local output_tokens="${PREFIX_OUTPUT_TOKENS:-${MMC_TEST_PREFIX_OUTPUT_TOKENS:-10}}"
+    # prefix_cache_ratio_test 的 memcache_dram 模式专用配置：
+    # device_sdma + 2GB DRAM + 0 HBM，与 docs/prefix_cache_ratio_35b.md line 60/114 的测试条件一致。
+    # HBM=0 使 100% 共享场景恢复 3072 tokens（而非 HBM=2GB 时的 4095），首 token 与 seed 一致。
+    # disabled/native 模式不接 MetaService，MMC_LOCAL_CONFIG_PATH 对它们无影响。
     # 见 docs/prefix_cache_ratio_35b.md。--gpu-mem-util 指定时优先使用，其次 MMC_TEST_GPU_MEM_UTIL。
-    export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-integration-2rank.conf"
+    export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-prefix-ratio-2rank.conf"
     if [[ -n "${MMC_TEST_GPU_MEM_UTIL_OVERRIDE:-}" ]]; then
         export MMC_TEST_GPU_MEM_UTIL="$MMC_TEST_GPU_MEM_UTIL_OVERRIDE"
     else
