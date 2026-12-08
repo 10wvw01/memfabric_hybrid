@@ -4,16 +4,14 @@
 
 ## 当前目录状态
 
-本目录保存 Mooncake 接入方案及历史测试记录。当前提交包含构建脚本、补丁和文档，
-尚未包含以下三个被 `scripts/run.sh` 引用的文件：
+本目录保存 Mooncake 接入方案及历史测试记录。测试脚本原位于 `tests/`，因根目录 `.gitignore` 的 `test*` 规则匹配该目录而被忽略，已重命名为 `cases/` 并按 workload/integration 分类：
 
-- `tests/demo_pd_transfer.py`
-- `tests/demo_vllm_pd.py`
-- `tests/demo_vllm_ttft.py`
+- `cases/python/mooncake/workload/pd_transfer_test.py`
+- `cases/python/mooncake/integration/vllm_integration_test.py`
+- `cases/python/mooncake/integration/vllm_ttft_test.py`
 
-`run.sh` 从本目录下的 `tests/` 查找它们，缺失时返回错误。下面的测试场景说明和输出示例属于历史方案；
-要从本仓库完整复现这些场景，需要先补齐原始测试文件。本次 vLLM 0.24 / MemCache 的实测结果见
-[迁移报告](../memcache/docs/vllm_024_migration_results.md)。
+`run.sh` 从 `cases/python/mooncake/{workload,integration}/` 查找它们。下面的测试场景说明和输出示例属于历史方案；
+本次 vLLM 0.24 / MemCache 的实测结果见[迁移报告](../memcache/docs/vllm_024_migration_results.md)。
 
 ## 历史方案简介
 
@@ -28,10 +26,16 @@ mooncake_test/
 ├── scripts/
 │   ├── run.sh                      # 一键入口脚本
 │   └── patch_vllm_store_worker.py  # vLLM store/worker.py 按组段分配+重试补丁
-└── tests/                          # 历史测试文件，当前提交未包含
-    ├── demo_pd_transfer.py         # 10 个 PD 传输测试场景 (565行)
-    ├── demo_vllm_pd.py             # 4 个 vLLM 集成测试场景
-    └── demo_vllm_ttft.py           # 3 个 TTFT 基准测试场景
+├── aux_scripts/
+│   └── clean_stale_env.sh          # 残留进程/IPC 清理脚本（测试前后调用）
+└── cases/                          # 测试脚本（原 tests/，因 .gitignore 规则重命名）
+    ├── config/                     # mooncake 静态配置（mooncake_config.json）
+    └── python/mooncake/
+        ├── workload/
+        │   └── pd_transfer_test.py     # 10 个 PD 传输测试场景 (565行)
+        └── integration/
+            ├── vllm_integration_test.py         # 4 个 vLLM 集成测试场景
+            └── vllm_ttft_test.py       # 3 个 TTFT 基准测试场景
 ```
 
 ## 快速开始
@@ -171,7 +175,7 @@ bash scripts/run.sh /tmp/test_workdir --only_vllm_test \
 `vllm_kv_offload_mf` 特殊说明：
 - 使用 MooncakeStoreConnector（不同于 MooncakeConnector 的 P2P 传输，Store 模式将 KV cache offload 到分布式存储池）
 - 需要先启动 `mooncake_master` 进程管理元数据
-- 通过 `MOONCAKE_CONFIG_PATH` 指定 JSON 配置文件（`protocol=mf`, `mode=embedded`）
+- 通过 `MOONCAKE_CONFIG_PATH` 指向静态配置 `cases/config/mooncake_config.json`（`protocol=mf`, `mode=embedded`）
 - 预加载 `libub_allocator.so`（LD_PRELOAD）解决 store.so 的 undefined symbol
 - 发送两次相同前缀的请求验证前缀缓存命中
 - 需要修复 `client_service.cpp` 添加 `mf` 协议支持（run.sh 自动完成）
