@@ -370,6 +370,16 @@ step_vllm_test() {
     # (vLLM 0.26.0 get_transfer_cache_regions 对 tuple cache 的兼容性)
     _patch_vllm_hybrid_kv
 
+    # 修复 vLLM mooncake connector 不支持 hybrid attention 模型
+    # (get_current_attn_backend 取到 SSM backend 导致 NotImplementedError)
+    _patch_vllm_hybrid_attn_backend
+
+    # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
+    _patch_vllm_ascend_310p_connector
+
+    # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
+    _patch_vllm_mooncake_skip_linear_attn
+
     # 修复 MooncakeStore 相关问题（store.so 缺失符号 + client_service 不支持 mf 协议）
     _fix_mooncake_store
 
@@ -437,6 +447,9 @@ step_ttft_test() {
 
     # 应用与 vLLM 集成测试相同的补丁（函数内部幂等，已打补丁则跳过）
     _patch_vllm_hybrid_kv
+    _patch_vllm_hybrid_attn_backend
+    _patch_vllm_ascend_310p_connector
+    _patch_vllm_mooncake_skip_linear_attn
     _fix_mooncake_store
     _patch_vllm_store_worker
 
@@ -532,6 +545,50 @@ if old in src:
 else:
     print('pattern not found, skipping')
 " 2>&1 | tail -1
+}
+
+_patch_vllm_hybrid_attn_backend() {
+    # 修复 vLLM mooncake connector 不支持 hybrid attention 模型的问题
+    # Hybrid attention 模型（如 Qwen3.5，linear_attn + self_attn 混合）有多个 backend:
+    #   - linear_attn → GDNAttentionBackend (SSM, 未实现 get_kv_cache_shape)
+    #   - self_attn   → AscendAttentionBackend (full attention, 有 get_kv_cache_shape)
+    # 原 get_current_attn_backend 返回第一个 layer 的 backend (linear_attn/GDN),
+    # MooncakeConnector 用它探测 KV cache 布局时触发 NotImplementedError。
+    # 修复: 优先返回实现了 get_kv_cache_shape 且非 SSM 的 backend。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_hybrid_attn_backend.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vLLM hybrid attention backend 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_ascend_310p_connector() {
+    # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
+    # 310P model_runner_310p.py 的 initialize_kv_cache_tensors 入口检查拒绝
+    # MooncakeConnector / MooncakeStoreConnector，但 _allocate_kv_cache_tensors
+    # 实际能处理 KV cache tensor 分配。放宽检查允许 mooncake connector。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_ascend_310p_connector.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vllm_ascend 310P connector 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_mooncake_skip_linear_attn() {
+    # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
+    # Hybrid attention 模型的 linear_attn (SSM state) 与 self_attn (KV cache) 有不同
+    # block 数量，register_kv_caches 要求相同 num_blocks，跳过 linear_attn layers。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_mooncake_skip_linear_attn.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vLLM mooncake skip linear_attn 修复: $patch_script"
+    python3 "$patch_script"
 }
 
 _fix_mooncake_store() {
