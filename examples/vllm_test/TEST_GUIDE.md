@@ -7,10 +7,12 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 
 ## 先区分测试测量了什么
 
-| 测试类型 | 实际执行的操作 | 结果回答的问题 |
-|---|---|---|
-| MemCache 工作负载测试 | 直连存储 API，模拟 prefill/decode 的 KV 写入和读取，不运行模型 | 接口延迟、成功率和读写差异是多少？ |
-| vLLM 集成测试 | 启动模型服务，通过 HTTP 发送推理请求 | 接入缓存后的首 token 延迟、命中来源和生成结果是否符合预期？ |
+| 测试类型 | 接入组件 | 实际执行的操作 | 结果回答的问题 |
+|---|---|---|---|
+| MemCache 工作负载测试（workload） | memcache + memfabric | 直连存储 API，模拟 prefill/decode 的 KV 写入和读取，不运行模型 | 接口延迟、成功率和读写差异是多少？ |
+| vLLM 集成测试（integration） | vllm + memcache + memfabric | 启动模型服务，通过 HTTP 发送推理请求 | 接入缓存后的首 token 延迟、命中来源和生成结果是否符合预期？ |
+| Mooncake PD 传输测试 | mooncake + memfabric | 双进程之间通过 `protocol="mf"` 传输缓冲区，校验数据完整性 | 传输功能是否正确、数据是否一致？ |
+| Mooncake vLLM 集成测试 | vllm + mooncake + memfabric | 启动 vLLM serve 接入 MooncakeConnector/MooncakeStoreConnector，发送推理请求并用 streaming API 度量首 token 延迟 | connector 初始化、KV cache 注册到 MemFabric、推理功能及外部缓存命中降低首 token 延迟的收益？ |
 
 存储操作的耗时与模型请求的 TTFT 是不同的测量对象。工作负载测试即使在函数名中使用 `ttft`，
 也只测模拟 KV 读写；模型集成测试还包含调度、计算和响应传输。
@@ -30,51 +32,51 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 
 <a id="memcache-tests"></a>
 
-## MemCache 的 vLLM 集成测试
+## MemCache集成测试
 
-当前主测试文件是 [`vllm_simple_test.py`](memcache/cases/python/memcache/integration/vllm_simple_test.py)。
-集成测试固定 TP=2，共 2 个用例，按存储规格区分；命中率通过环境变量 `MMC_TEST_HIT_RATIO` 统一调节。
-各模型和 TP 的实测完成情况见[迁移报告](memcache/docs/vllm_024_migration_results.md)。
-TTFT 采样使用 4096 输入 token、生成 1 token、1 次预热和 10 次正式测量；完整启动参数以迁移报告为准。
+MemCache 集成测试分两类：工作负载测试（workload，memcache + memfabric）直连存储 API，不经 vLLM；vLLM 集成测试（integration，vllm + memcache + memfabric）启动模型服务并通过 HTTP 发送推理请求。两类测试分别位于 `cases/python/memcache/workload/` 和 `cases/python/memcache/integration/`。
 
-### 两种存储规格
+### 工作负载测试（workload）
 
-| 用例 | marker | 配置文件 | 协议 | HBM | DRAM | 说明 |
-|---|---|---|---|---|---|---|
-| `test_integration_hit_ttft` | `rank2` | `mmc-local-integration-2rank.conf` | device_sdma | 2GB | 2GB | 设备搬运通道 |
-| `test_puredram_hit_ttft` | `rank2` | `mmc-local-puredram-2rank.conf` | host_shm | 0 | 10GB | 仅主机内存作为外部缓存 |
+工作负载测试接入 memcache + memfabric，直连 `DistributedObjectStore` API（`put_from_layers`/`get_into_layers`），不经 vLLM，使用 `time.perf_counter()` + `torch_npu.npu.current_stream().synchronize()` 精确度量 NPU 异步操作完成时间。共 5 个用例，位于 [`workload/prefill_ttft_test.py`](memcache/cases/python/memcache/workload/prefill_ttft_test.py)：
+
+| 用例 | 如何执行、检查什么 | 能说明什么 |
+|---|---|---|
+| 单请求 prefill 存储 | 100 次 L2G write（seq_len=4096），记录 P99 | 单次模拟 prefill 写入成本和路径稳定性 |
+| 变长输入 | seq_len 512~16384 各档重复写入，计算 R² | 延迟随数据量是否线性扩展 |
+| prefill/decode 生命周期 | 1 次 prefill + 256 步 decode 单块追加写入 | 连续更新时能否正确完成存储操作 |
+| 缓存读取与写入对照 | 20 轮 miss（写）vs hit（读）配对 | 存储读写延迟差异；没有执行真实模型的 prefill |
+| DRAM→HBM 恢复（rewarm） | 50 次 G2L 跨层级读取，先造成容量压力再读取 DRAM 数据 | 从主机内存恢复缓存的行为和耗时 |
+
+这些用例不包含真实模型前向计算，度量的是 KV Cache 存储接口本身的延迟。性能断言在共享设备环境下只告警不中断，主要价值是采集 P50/P90/P99 数据。
+
+### vLLM 集成测试（integration）
+
+vLLM 集成测试接入 vllm + memcache + memfabric，启动真实模型服务并通过 HTTP 发送推理请求。
+- `memcache/cases/python/memcache/integration/` 目录下有两个测试脚本：
+
+| 脚本 | 目的 |
+|---|---|
+| [`vllm_simple_test.py`](memcache/cases/python/memcache/integration/vllm_simple_test.py) | 简单验证功能集成：命中率可调的 TTFT 采集，核对命中来源并校验生成结果正确性 |
+| [`prefix_cache_ratio_test.py`](memcache/cases/python/memcache/integration/prefix_cache_ratio_test.py) | 更符合真实业务的前缀匹配测试：不同共享前缀比例下三种 mode 的 TTFT 对比 |
+
+- `memcache/cases/config` 目录下有配置文件：
+
+| 配置文件 | 使用脚本 / 用例 | 协议 | HBM | DRAM | 说明 |
+|---|---|---|---|---|---|
+| `mmc-local-integration-2rank.conf` | `vllm_simple_test.py`（`test_integration_hit_ttft`） | device_sdma | 2GB | 2GB | 设备搬运通道，HBM+DRAM 混合存储 |
+| `mmc-local-puredram-2rank.conf` | `vllm_simple_test.py`（`test_puredram_hit_ttft`） | host_shm | 0 | 10GB | 仅主机内存作为外部缓存 |
+| `mmc-local-prefix-ratio-2rank.conf` | `prefix_cache_ratio_test.py`（`memcache_dram` 模式） | device_sdma | 0 | 2GB | 共享前缀测试专用配置 |
 
 切换规格需要重启 MetaService（协议/容量变更必须重启），每个用例独立管理 MetaService 和 vLLM 生命周期。
 
-### 命中率可调的测量方法
+#### 简单集成测试
+`vllm_simple_test.py` 固定 TP=2，共 2 个用例，按存储规格区分；命中率通过环境变量 `MMC_TEST_HIT_RATIO` 统一调节。
+实测完成情况见[测试报告](memcache/docs/vllm_simple_test_report.md)。
 
-命中率由 `MMC_TEST_HIT_RATIO` 控制（默认 0.5 = 50%，范围 [0.0, 1.0]）：
+#### 共享前缀比例测试
 
-- **0.0**：测量阶段的请求全部为新输入，对应纯 miss 基线
-- **0.5（默认）**：约一半请求命中、一半未命中
-- **1.0**：测量阶段的请求全部为预填输入的重发，对应 100% 命中
-
-测量分两阶段：
-
-1. **预填阶段**：发 `round(r·N)` 个唯一 prompt（cache miss），既为后续 hit 预热外部缓存，也记录 miss TTFT 基线样本。
-2. **测量阶段**：发 N 个请求 = `round(r·N)` 个预填 prompt 的重发（hit）+ 剩余新 prompt（miss），打乱顺序后逐个发送。
-
-N 为 `MMC_TEST_MEASURED_REQUESTS`（默认 10），r 为目标命中率。每个请求通过 `/metrics` 的本地和外部命中计数增量核对命中来源：命中请求外部增量 > 0、本地增量为 0；未命中请求两者增量为 0。测量结束后用文本输入比较写入前后的生成 token，验证读取缓存后生成结果一致。
-
-这里的"命中"指请求可从外部 MemCache 复用缓存前缀。**miss（未命中）**表示本次没有可复用的缓存前缀，仍要处理完整输入并经过 connector 查询、缓存管理和保存调度。每个命中请求实际复用了多少 token，由外部命中计数记录；由于缓存块和 Mamba 状态需要对齐，重复 4096-token 输入时也可能只复用其可用前缀，仍需计算末尾一部分。
-
-"响应很快"本身不用于判断命中；来源由指标增量确认，正确性由输出 token 确认。
-
-### 本地 prefix cache 的处理
-
-当前 vLLM 0.24 的混合注意力测试使用 Mamba `align` 模式，因此启动时开启本地 prefix cache。
-每个延迟请求结束后调用 `POST /reset_prefix_cache?reset_external=false`，只重置本地缓存、保留 MemCache 数据，
-确保命中来自外部缓存而非本地复用。重置和命中指标查询位于 TTFT 计时之外。
-测试同时检查 HTTP 响应及引擎新增的成功重置日志。TTFT 计时不包含缓存清理、请求结束后的等待及指标查询。
-
-### 共享前缀比例测试
-
-[`prefix_cache_ratio_test.py`](memcache/cases/python/memcache/integration/prefix_cache_ratio_test.py) 测量不同共享前缀比例下的 TTFT，复用 `VLLMBenchmark` 基类。
+`prefix_cache_ratio_test.py`测量不同共享前缀比例下的 TTFT，复用 `VLLMBenchmark` 基类。
 三种 mode（disabled/native/memcache_dram）依次运行；数据构造、运行方式和结果说明见[共享前缀测试说明](memcache/docs/prefix_cache_ratio_35b.md)。
 该脚本通过命令行显式运行，常规 pytest 收集不会触发这组长时间性能测试。
 
@@ -113,28 +115,16 @@ MemCache 主集成脚本使用线性插值计算百分位数。P90/P99 分别描
 MiB/s 使用 `1 MiB = 1024 × 1024 bytes`，比较带宽前要统一单位。
 工作负载中的 R² 表示输入数据量与耗时的线性拟合程度，越接近 1，所测样本越符合拟合直线。
 
-<a id="other-tests"></a>
-
-## MemCache 的工作负载测试
-
-工作负载测试直连 `DistributedObjectStore` API（`put_from_layers`/`get_into_layers`），不经 vLLM，使用 `time.perf_counter()` + `torch_npu.npu.current_stream().synchronize()` 精确度量 NPU 异步操作完成时间。共 5 个用例，位于 [`workload/prefill_ttft_test.py`](memcache/cases/python/memcache/workload/prefill_ttft_test.py)：
-
-| 用例 | 如何执行、检查什么 | 能说明什么 |
-|---|---|---|
-| 单请求 prefill 存储 | 100 次 L2G write（seq_len=4096），记录 P99 | 单次模拟 prefill 写入成本和路径稳定性 |
-| 变长输入 | seq_len 512~16384 各档重复写入，计算 R² | 延迟随数据量是否线性扩展 |
-| prefill/decode 生命周期 | 1 次 prefill + 256 步 decode 单块追加写入 | 连续更新时能否正确完成存储操作 |
-| 缓存读取与写入对照 | 20 轮 miss（写）vs hit（读）配对 | 存储读写延迟差异；没有执行真实模型的 prefill |
-| DRAM→HBM 恢复（rewarm） | 50 次 G2L 跨层级读取，先造成容量压力再读取 DRAM 数据 | 从主机内存恢复缓存的行为和耗时 |
-
-这些用例不包含真实模型前向计算，度量的是 KV Cache 存储接口本身的延迟。性能断言在共享设备环境下只告警不中断，主要价值是采集 P50/P90/P99 数据。
-
 <a id="mooncake-tests"></a>
 
-## Mooncake 的测试场景
+## Mooncake集成测试
 
-下表说明 Mooncake 历史方案中各场景的目的。当前仓库没有提交 README 引用的三个 `tests/demo_*.py`，
-因此这些说明来自已有方案记录；脚本缺失情况和历史版本见 Mooncake README。
+Mooncake 接入方案通过 Mooncake `protocol="mf"` 底层调用 MemFabric SDMA 能力，验证传输和推理功能。分两类测试场景：PD 传输测试验证双进程数据传输；vLLM 集成测试启动 vLLM serve 接入 MooncakeConnector/MooncakeStoreConnector，既验证推理功能，也用 streaming API 度量首 token 延迟。
+当前仓库的测试脚本位于 `cases/python/mooncake/{workload,integration}/`（原 `tests/` 因 `.gitignore` 规则重命名），因此这些说明来自已有方案记录；脚本当前状态和历史版本见 Mooncake README。
+
+### PD 传输测试
+
+双进程数据传输测试，验证 Mooncake `protocol="mf"` 的基础传输能力。每个测试启动 Sender（Prefill）和 Receiver（Decode）两个进程，通过文件协调，用 `numpy.array_equal` 校验数据完整性。
 
 | 场景 | 做法与目的 |
 |---|---|
@@ -145,10 +135,22 @@ MiB/s 使用 `1 MiB = 1024 × 1024 bytes`，比较带宽前要统一单位。
 | `multi_segment` | 注册多个独立内存段，再分别传输，检查地址选择 |
 | `probe` | 检查两端连通性，再执行传输 |
 | `register_unregister` | 注册、取消注册及批量注册，检查内存注册的生命周期 |
+
+### vLLM 集成测试
+
+启动 vLLM serve 服务，接入 MooncakeConnector 或 MooncakeStoreConnector，验证 connector 初始化、KV cache 注册到 MemFabric 及推理功能。
+
+| 场景 | 做法与目的 |
+|---|---|
 | `vllm_baseline` | 不接入外部 KV 传输，检查模型能否加载和生成结果 |
 | `vllm_kvboth_mf` | 同一个实例既发送又接收 KV，检查 connector 初始化、注册及推理 |
 | `vllm_pd_disagg_mf` | 将 prefill 和 decode 放在两个服务，通过代理路由，检查 KV 交接后的生成 |
 | `vllm_kv_offload_mf` | 用 Mooncake Store 保存 KV，再读取重复前缀，检查存储接入 |
+
+下列场景用 vLLM streaming completions API 度量首 token 延迟，对比基线、精确命中和前缀扩展。
+
+| 场景 | 做法与目的 |
+|---|---|
 | `ttft_baseline` | 不使用外部缓存，测互不重复输入的首 token 延迟 |
 | `ttft_store_hit` | 先保存输入，再清本地缓存、重发相同输入，比较未命中与外部命中 |
 | `ttft_offload` | 保存一段较长前缀，再发送此前缀加新后缀，观察复用前缀后仍计算后缀的耗时 |
