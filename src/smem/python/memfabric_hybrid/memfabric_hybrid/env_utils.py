@@ -61,10 +61,10 @@ def _detect_soc_from_npu_smi():
     except (OSError, subprocess.TimeoutExpired):
         return None
     text = proc.stdout or ""
-    m = re.search(r"Ascend(?:9|3)[0-9]+[A-Za-z0-9]*", text)
+    m = re.search(r"Ascend(?:9|3)[0-9]+[A-Za-z0-9_]*", text)
     if m:
         return m.group(0)
-    m = re.search(r"(?:9|3)[0-9]{2}[A-Za-z0-9]*", text)
+    m = re.search(r"(?:9|3)[0-9]{2}[A-Za-z0-9_]*", text)
     if m and m.group(0).startswith(("910", "950", "310")):
         return m.group(0)
     return None
