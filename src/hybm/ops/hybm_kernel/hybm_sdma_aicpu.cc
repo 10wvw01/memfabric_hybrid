@@ -23,6 +23,9 @@
 
 using ock::mf::aicpu::HybmSdmaChannelInfo;
 using ock::mf::aicpu::HybmSdmaMemcpySqe;
+using ock::mf::aicpu::HybmSdmaMemcpySqeDavid;
+using ock::mf::aicpu::HybmSdmaSqeHeaderDavid;
+using ock::mf::aicpu::HybmSdmaStride00;
 using ock::mf::aicpu::SdmaAicpuOut;
 using ock::mf::aicpu::SdmaAicpuParam;
 using ock::mf::aicpu::SdmaSegment;
@@ -31,6 +34,10 @@ namespace {
 
 constexpr uint8_t SQE_TYPE_SDMA = 11U;
 constexpr uint8_t DEFAULT_KERNEL_CREDIT = 254U;
+constexpr uint8_t DAVID_KERNEL_CREDIT = 253U;
+constexpr uint16_t DAVID_INHERIT_STREAM_ID = 0x1FU;
+constexpr uint16_t DAVID_SUB_STREAM_ID = 1U;
+constexpr uint8_t DAVID_QOS = 6U;
 constexpr uint32_t DRV_NORMAL_TYPE = 0U;
 constexpr uint32_t DRV_SQCQ_PROP_SQ_TAIL = 2U;
 constexpr uint32_t SQCQ_CONFIG_VALUE_LEN = 8U;
@@ -127,6 +134,31 @@ void FillSqe(uint8_t *slot, const volatile HybmSdmaChannelInfo *channel, uint64_
     sqe->dstAddrHigh = static_cast<uint32_t>(dst >> 32U);
 }
 
+void FillDavidSqe(uint8_t *slot, const volatile HybmSdmaChannelInfo *channel, uint64_t src, uint64_t dst, uint32_t len,
+                  uint16_t taskId)
+{
+    auto *sqe = reinterpret_cast<HybmSdmaMemcpySqeDavid *>(slot);
+    __builtin_memset(sqe, 0, sizeof(*sqe));
+    sqe->header.type = SQE_TYPE_SDMA;
+    sqe->header.rtStreamId = static_cast<uint16_t>(channel->streamId);
+    sqe->header.taskId = taskId;
+    sqe->kernelCredit = DAVID_KERNEL_CREDIT;
+    sqe->sssv = 1U;
+    sqe->dssv = 1U;
+    sqe->sns = 1U;
+    sqe->dns = 1U;
+    sqe->qos = DAVID_QOS;
+    sqe->srcStreamId = DAVID_INHERIT_STREAM_ID;
+    sqe->srcSubStreamId = DAVID_SUB_STREAM_ID;
+    sqe->strideMode0.dstStreamId = DAVID_INHERIT_STREAM_ID;
+    sqe->strideMode0.dstSubStreamId = DAVID_SUB_STREAM_ID;
+    sqe->strideMode0.lengthMove = len;
+    sqe->strideMode0.srcAddrLow = static_cast<uint32_t>(src & 0xFFFFFFFFULL);
+    sqe->strideMode0.srcAddrHigh = static_cast<uint32_t>(src >> 32U);
+    sqe->strideMode0.dstAddrLow = static_cast<uint32_t>(dst & 0xFFFFFFFFULL);
+    sqe->strideMode0.dstAddrHigh = static_cast<uint32_t>(dst >> 32U);
+}
+
 struct RingCtx {
     volatile HybmSdmaChannelInfo *channel{nullptr};
     uint32_t curTail{0};
@@ -163,7 +195,13 @@ int32_t Submit(const SdmaAicpuParam &param, RingCtx &ring, uint32_t channelIndex
 
     const uint32_t flagIdx = (ring.curTail + ring.pending) % sqDepth;
     uint8_t *flagSlot = sqBase + flagIdx * sizeof(HybmSdmaMemcpySqe);
-    FillSqe(flagSlot, channel, flagAddr + sizeof(uint64_t), flagAddr, sizeof(uint64_t), static_cast<uint16_t>(flagIdx));
+    if (param.sqeLayout == ock::mf::aicpu::HYBM_SDMA_AICPU_SQE_LAYOUT_DAVID) {
+        FillDavidSqe(flagSlot, channel, flagAddr + sizeof(uint64_t), flagAddr, sizeof(uint64_t),
+                     static_cast<uint16_t>(flagIdx));
+    } else {
+        FillSqe(flagSlot, channel, flagAddr + sizeof(uint64_t), flagAddr, sizeof(uint64_t),
+                static_cast<uint16_t>(flagIdx));
+    }
     FlushCache(flagSlot);
     MemoryBarrier();
 
@@ -256,10 +294,9 @@ void WriteAllOut(const SdmaAicpuParam &param, const RingCtx *rings, int32_t kern
     }
 }
 
-int32_t PostBatch(const SdmaAicpuParam &param)
+int32_t InitRings(const SdmaAicpuParam &param, RingCtx *rings)
 {
     auto *channels = reinterpret_cast<volatile HybmSdmaChannelInfo *>(param.channelAddr);
-    RingCtx rings[ock::mf::aicpu::HYBM_SDMA_AICPU_MAX_CHANNELS];
     for (uint32_t i = 0U; i < param.channelCount; ++i) {
         auto *channel = channels + i;
         if (channel->sqBase == 0ULL || channel->sqDepth <= 2U || channel->sqTail >= channel->sqDepth) {
@@ -269,6 +306,16 @@ int32_t PostBatch(const SdmaAicpuParam &param)
         }
         rings[i].channel = channel;
         rings[i].curTail = channel->sqTail;
+    }
+    return BM_OK;
+}
+
+int32_t PostBatch(const SdmaAicpuParam &param)
+{
+    RingCtx rings[ock::mf::aicpu::HYBM_SDMA_AICPU_MAX_CHANNELS];
+    const int32_t initRet = InitRings(param, rings);
+    if (initRet != BM_OK) {
+        return initRet;
     }
 
     const auto *segments = reinterpret_cast<const SdmaSegment *>(param.descAddr);
@@ -294,8 +341,13 @@ int32_t PostBatch(const SdmaAicpuParam &param)
                                        : static_cast<uint32_t>(remain);
             const uint32_t sqeIdx = (ring.curTail + ring.pending) % sqDepth;
             uint8_t *slot = sqBase + sqeIdx * sizeof(HybmSdmaMemcpySqe);
-            FillSqe(slot, channel, segments[i].srcAddr + offset, segments[i].dstAddr + offset, chunk,
-                    static_cast<uint16_t>(sqeIdx));
+            if (param.sqeLayout == ock::mf::aicpu::HYBM_SDMA_AICPU_SQE_LAYOUT_DAVID) {
+                FillDavidSqe(slot, channel, segments[i].srcAddr + offset, segments[i].dstAddr + offset, chunk,
+                             static_cast<uint16_t>(sqeIdx));
+            } else {
+                FillSqe(slot, channel, segments[i].srcAddr + offset, segments[i].dstAddr + offset, chunk,
+                        static_cast<uint16_t>(sqeIdx));
+            }
             FlushCache(slot);
             ++ring.pending;
             ++ring.posted;

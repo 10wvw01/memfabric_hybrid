@@ -22,10 +22,13 @@
 #include <algorithm>
 #include <atomic>
 #include <new>
+#include <string>
 #include <vector>
 
 #include "hybm_aicpu_sdma_engine.h"
 #include "hybm_logger.h"
+#include "mf_env_define.h"
+#include "mf_env_util.h"
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "dl_hybm_copy_extend.h"
@@ -43,7 +46,6 @@ constexpr uint64_t HYBM_PARAM_SPACE_CAP = 170;
 constexpr uint64_t HYBM_PARAM_SPACE_SIZE = 64 * 1024 * 1024; // HYBM_SINGLE_PARAM_SIZE * HYBM_PARAM_SPACE_CAP = 63.75M
 constexpr uint64_t HYBM_PARAM_SPACE_META_OFFSET = HYBM_SINGLE_PARAM_SIZE * HYBM_PARAM_SPACE_CAP; // last 256K
 constexpr uint64_t HYBM_PARAM_META_IDX_BASE = 8; // 8 * 8B = 64B, aicore cacheline is 64B
-constexpr uint32_t HYBM_EXTEND_CONCURRENT = 32;
 
 namespace {
 
@@ -56,6 +58,33 @@ constexpr uint64_t HYBM_SDMA_STAGING_ALIGN = 64ULL;
 
 // 老版本 CANN 未导出 aclrtMemcpyBatch，探测到后不再重复尝试
 std::atomic<bool> g_sdmaBatchMemcpyUnsupported{false};
+
+constexpr uint32_t DEFAULT_EXTEND_CONCURRENT = 32U;
+constexpr uint32_t MAX_EXTEND_CONCURRENT = 64U;
+
+uint32_t HybmExtendConcurrent() noexcept
+{
+    static const uint32_t concurrent = []() {
+        const std::string &configured = env::MF_HYBM_EXTEND_CONCURRENT;
+        uint32_t value = DEFAULT_EXTEND_CONCURRENT;
+        if (configured.empty()) {
+            return value;
+        }
+        if (!MfEnvUtil::GetOptionalUint(configured, value) || value == 0U || value > MAX_EXTEND_CONCURRENT) {
+            BM_LOG_WARN("extend aiv: invalid MF_HYBM_EXTEND_CONCURRENT=" << configured << ", fallback to "
+                                                                         << DEFAULT_EXTEND_CONCURRENT);
+            return DEFAULT_EXTEND_CONCURRENT;
+        }
+        BM_LOG_INFO("extend aiv: concurrent blocks " << value << " from MF_HYBM_EXTEND_CONCURRENT");
+        return value;
+    }();
+    return concurrent;
+}
+
+bool UseExtendAiv(uint32_t flags) noexcept
+{
+    return (flags & COPY_EXTEND_FLAG) != 0U || VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
+}
 
 uint64_t AlignStagingOffset(uint64_t offset) noexcept
 {
@@ -212,7 +241,6 @@ Result BatchMemcpyHostDevice(void **destAddrs, void **srcAddrs, const uint64_t *
     }
     return MemcpyHostDeviceByAsync(destAddrs, srcAddrs, sizes, count, hostToDevice);
 }
-
 } // namespace
 
 HostDataOpSDMA::HostDataOpSDMA() noexcept {};
@@ -228,34 +256,26 @@ Result HostDataOpSDMA::Initialize() noexcept
         return BM_OK;
     }
 
-    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950 || !IsArmArch()) {
-        BM_LOG_WARN("A5 or x86 not support batch extend copy now!");
-    } else {
-        auto ret = VendorApi::Api()->MallocHost(&paramSpace_, HYBM_PARAM_SPACE_SIZE);
-        BM_ASSERT_LOG_AND_RETURN(ret == 0 && paramSpace_ != nullptr,
-                                 "ret = " << ret << ", " << "paramSpace_ is nullptr", BM_MALLOC_FAILED);
+    auto ret = VendorApi::Api()->MallocHost(&paramSpace_, HYBM_PARAM_SPACE_SIZE);
+    BM_ASSERT_LOG_AND_RETURN(ret == 0 && paramSpace_ != nullptr, "ret = " << ret << ", " << "paramSpace_ is nullptr",
+                             BM_MALLOC_FAILED);
 
-        void *output = nullptr;
-        ret = DlHalApi::HalHostRegister(paramSpace_, HYBM_PARAM_SPACE_SIZE, HOST_MEM_MAP_DEV,
-                                        HybmGetInitedLogicDeviceId(), &output);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("register param space failed, ret:" << ret);
-            VendorApi::Api()->FreeHost(paramSpace_);
-            paramSpace_ = nullptr;
-            return BM_ERROR;
-        }
+    void *output = nullptr;
+    ret = DlHalApi::HalHostRegister(paramSpace_, HYBM_PARAM_SPACE_SIZE, HOST_MEM_MAP_DEV, HybmGetInitedLogicDeviceId(),
+                                    &output);
+    BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "register param space failed, ret:" << ret, BM_ERROR);
 
-        auto mask =
-            reinterpret_cast<uint64_t *>(reinterpret_cast<uint64_t>(paramSpace_) + HYBM_PARAM_SPACE_META_OFFSET);
-        for (uint32_t i = 0; i < HYBM_PARAM_SPACE_CAP; i++) {
-            __atomic_store_n(mask + i * HYBM_PARAM_META_IDX_BASE, HYBM_EXTEND_CONCURRENT, __ATOMIC_RELEASE);
-        }
-
-        paramOffset_ = reinterpret_cast<uint64_t>(output) - reinterpret_cast<uint64_t>(paramSpace_);
-        paramSpaceIdx_ = 0;
+    auto mask = reinterpret_cast<uint64_t *>(reinterpret_cast<uint64_t>(paramSpace_) + HYBM_PARAM_SPACE_META_OFFSET);
+    const uint64_t concurrent = HybmExtendConcurrent();
+    for (uint32_t i = 0; i < HYBM_PARAM_SPACE_CAP; i++) {
+        __atomic_store_n(mask + i * HYBM_PARAM_META_IDX_BASE, concurrent, __ATOMIC_RELEASE);
     }
 
-    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_910C) {
+    paramOffset_ = reinterpret_cast<uint64_t>(output) - reinterpret_cast<uint64_t>(paramSpace_);
+    paramSpaceIdx_ = 0;
+
+    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_910C ||
+        VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950) {
         auto engine = std::make_unique<AicpuSdmaEngine>();
         auto ret = engine->Initialize();
         if (ret != BM_OK) {
@@ -747,9 +767,9 @@ Result HostDataOpSDMA::CopyG2G(void *destVA, const void *srcVA, size_t count, ui
         hybm_batch_copy_params params{&source, &destVA, &bytes, 1};
         return aivDirectSdma_.Copy(params, stream, flags & ~ASYNC_COPY_FLAG);
     }
-    if (flags & COPY_EXTEND_FLAG) {
+    if (UseExtendAiv(flags)) {
         void *st = (stream != nullptr) ? stream : HybmStreamManager::GetThreadAclStream();
-        auto ret = DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HYBM_EXTEND_CONCURRENT, st);
+        auto ret = DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HybmExtendConcurrent(), st);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "ret = " << ret, ret);
         ret = VendorApi::Api()->SynchronizeStream(st);
         BM_VALIDATE_RETURN(ret == BM_OK, "AclrtSynchronizeStream failed:" << ret, BM_ERROR);
@@ -789,8 +809,8 @@ Result HostDataOpSDMA::CopyG2GAsync(void *destVA, const void *srcVA, size_t coun
                                                        << ", stream: " << stream << ", flags: 0x" << std::hex << flags
                                                        << std::dec);
     if (stream != nullptr) { // submit task into acl stream
-        if (flags & COPY_EXTEND_FLAG) {
-            return DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HYBM_EXTEND_CONCURRENT, stream);
+        if (UseExtendAiv(flags)) {
+            return DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HybmExtendConcurrent(), stream);
         }
         return VendorApi::Api()->MemcpyAsyncWithoutCheckKind(destVA, count, srcVA, count, RT_MEMCPY_DEVICE_TO_DEVICE,
                                                              stream);
@@ -839,8 +859,8 @@ uint32_t HostDataOpSDMA::TryGetOneParamSpace(void **ptr) noexcept
     for (uint32_t i = 0; i < HYBM_PARAM_SPACE_CAP; i++) {
         uint32_t k = (i + st) % HYBM_PARAM_SPACE_CAP;
         uint32_t idx = k * HYBM_PARAM_META_IDX_BASE;
-        uint64_t tmp = HYBM_EXTEND_CONCURRENT;
-        if (mask[idx] == HYBM_EXTEND_CONCURRENT &&
+        uint64_t tmp = HybmExtendConcurrent();
+        if (mask[idx] == HybmExtendConcurrent() &&
             __atomic_compare_exchange_n(mask + idx, &tmp, 0U, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
             *ptr = reinterpret_cast<void *>(mask + idx);
             paramSpaceIdx_ = k + 1U;
@@ -877,11 +897,14 @@ Result HostDataOpSDMA::BatchCopyExtend(hybm_batch_copy_params &params, void *str
         }
 
         void *remoteAddr = reinterpret_cast<void *>(reinterpret_cast<uint64_t>(tmpParam) + paramOffset_);
-        auto ret = DlHybmExtendApi::HybmBatchCopyExtend(
-            remoteAddr, nowBatchSize, reinterpret_cast<void *>(reinterpret_cast<uint64_t>(maskPtr) + paramOffset_),
-            HYBM_EXTEND_CONCURRENT, st);
+        void *maskAddr = reinterpret_cast<void *>(reinterpret_cast<uint64_t>(maskPtr) + paramOffset_);
+        const auto ret =
+            VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950
+                ? DlHybmExtendApi::HybmBatchCopyExtendBypassScalar(remoteAddr, nowBatchSize, maskAddr,
+                                                                   HybmExtendConcurrent(), st)
+                : DlHybmExtendApi::HybmBatchCopyExtend(remoteAddr, nowBatchSize, maskAddr, HybmExtendConcurrent(), st);
         if (ret != 0) {
-            *reinterpret_cast<uint64_t *>(maskPtr) = HYBM_EXTEND_CONCURRENT;
+            *reinterpret_cast<uint64_t *>(maskPtr) = HybmExtendConcurrent();
             BM_LOG_ERROR("HybmBatchCopyExtend failed, ret: " << ret << " nowBatchSize: " << nowBatchSize);
             return BM_ERROR;
         }
@@ -899,7 +922,7 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
     if (options.flags & COPY_AIV_DIRECT_SDMA_FLAG) {
         return aivDirectSdma_.Copy(params, options.stream, options.flags);
     }
-    if ((options.flags & COPY_EXTEND_FLAG)) {
+    if (UseExtendAiv(options.flags)) {
         return BatchCopyExtend(params, options.stream, options.flags);
     }
 

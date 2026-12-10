@@ -20,6 +20,7 @@ namespace mf {
 
 using hybmCopyExtendFunc = void (*)(void *, void *, uint64_t, uint32_t, void *);
 using hybmBatchCopyExtendFunc = void (*)(void *, uint32_t, void *, uint32_t, void *);
+using hybmBatchCopyExtendBypassScalarFunc = void (*)(void *, uint32_t, void *, uint32_t, void *);
 
 class DlHybmExtendApi {
 public:
@@ -48,6 +49,18 @@ public:
         return BM_OK;
     }
 
+    static inline Result HybmBatchCopyExtendBypassScalar(void *param, uint32_t count, void *mask, uint32_t concurrent,
+                                                         void *stream)
+    {
+        if (pHybmBatchCopyExtendBypassScalar == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        TP_TRACE_BEGIN(TP_HYBM_EXTEND_BATCH_COPY);
+        pHybmBatchCopyExtendBypassScalar(param, count, mask, concurrent, stream);
+        TP_TRACE_END(TP_HYBM_EXTEND_BATCH_COPY, BM_OK);
+        return BM_OK;
+    }
+
 private:
     static std::string GetSelfLibDir();
 
@@ -56,6 +69,7 @@ private:
     static void *libHandle;
     static hybmCopyExtendFunc pHybmCopyExtend;
     static hybmBatchCopyExtendFunc pHybmBatchCopyExtend;
+    static hybmBatchCopyExtendBypassScalarFunc pHybmBatchCopyExtendBypassScalar;
 };
 } // namespace mf
 } // namespace ock

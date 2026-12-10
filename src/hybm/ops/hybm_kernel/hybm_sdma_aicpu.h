@@ -12,13 +12,16 @@
 #ifndef MF_HYBM_OPS_HYBM_KERNEL_HYBM_SDMA_AICPU_H
 #define MF_HYBM_OPS_HYBM_KERNEL_HYBM_SDMA_AICPU_H
 
+#include <cstddef>
 #include <cstdint>
 
 namespace ock {
 namespace mf {
 namespace aicpu {
 
-constexpr uint32_t HYBM_SDMA_AICPU_ABI_VERSION = 2U;
+constexpr uint32_t HYBM_SDMA_AICPU_ABI_VERSION = 3U;
+constexpr uint32_t HYBM_SDMA_AICPU_SQE_LAYOUT_LEGACY = 1U;
+constexpr uint32_t HYBM_SDMA_AICPU_SQE_LAYOUT_DAVID = 2U;
 constexpr uint32_t HYBM_SDMA_AICPU_SEGMENT_SIZE = 24U;
 constexpr uint32_t HYBM_SDMA_AICPU_PARAM_SIZE = 48U;
 constexpr uint32_t HYBM_SDMA_AICPU_OUT_SIZE = 40U;
@@ -37,7 +40,7 @@ struct SdmaSegment {
 
 struct SdmaAicpuParam {
     uint32_t abiVersion;
-    uint32_t reserved;
+    uint32_t sqeLayout;
     uint64_t channelAddr;
     uint64_t descAddr;
     uint32_t descCount;
@@ -124,6 +127,67 @@ struct HybmSdmaChannelInfo {
     uint32_t devId;
     uint8_t reserved[4];
 };
+
+// A5（David）SDMA SQE，与 ts_engine/hybm_task.h 的 RtDavidStarsMemcpySqeT 字段一致
+struct HybmSdmaSqeHeaderDavid {
+    uint8_t type : 6;
+    uint8_t lock : 1;
+    uint8_t unlock : 1;
+    uint8_t ie : 1;
+    uint8_t preP : 1;
+    uint8_t postP : 1;
+    uint8_t wrCqe : 1;
+    uint8_t ptrMode : 1;
+    uint8_t rttMode : 1;
+    uint8_t headUpdate : 1;
+    uint8_t reserved : 1;
+    uint16_t blockDim;
+    uint16_t rtStreamId;
+    uint16_t taskId;
+};
+
+struct HybmSdmaStride00 {
+    uint16_t dstStreamId;
+    uint16_t dstSubStreamId;
+    uint32_t srcAddrLow;
+    uint32_t srcAddrHigh;
+    uint32_t dstAddrLow;
+    uint32_t dstAddrHigh;
+    uint32_t lengthMove;
+    uint32_t srcOffsetLow;
+    uint32_t dstOffsetLow;
+    uint16_t srcOffsetHigh;
+    uint16_t dstOffsetHigh;
+};
+
+struct HybmSdmaMemcpySqeDavid {
+    HybmSdmaSqeHeaderDavid header;
+    uint32_t res1;
+    uint16_t res2;
+    uint8_t kernelCredit;
+    uint8_t res3;
+    uint32_t opcode : 8;
+    uint32_t sssv : 1;
+    uint32_t dssv : 1;
+    uint32_t sns : 1;
+    uint32_t dns : 1;
+    uint32_t sro : 1;
+    uint32_t dro : 1;
+    uint32_t stride : 2;
+    uint32_t ie2 : 1;
+    uint32_t compEn : 1;
+    uint32_t vaValid : 1;
+    uint32_t res4 : 13;
+    uint16_t sqeId;
+    uint8_t mapamPartId;
+    uint8_t mpamns : 1;
+    uint8_t pmg : 2;
+    uint8_t qos : 4;
+    uint8_t d2dOffsetFlag : 1;
+    uint16_t srcStreamId;
+    uint16_t srcSubStreamId;
+    HybmSdmaStride00 strideMode0;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(SdmaSegment) == HYBM_SDMA_AICPU_SEGMENT_SIZE, "SdmaSegment size mismatch");
@@ -131,6 +195,10 @@ static_assert(sizeof(SdmaAicpuParam) == HYBM_SDMA_AICPU_PARAM_SIZE, "SdmaAicpuPa
 static_assert(sizeof(SdmaAicpuOut) == HYBM_SDMA_AICPU_OUT_SIZE, "SdmaAicpuOut size mismatch");
 static_assert(sizeof(HybmSdmaSqeHeader) == 8U, "SDMA SQE header must be 8 bytes");
 static_assert(sizeof(HybmSdmaMemcpySqe) == HYBM_SDMA_AICPU_SQE_SIZE, "SDMA SQE must be 64 bytes");
+static_assert(sizeof(HybmSdmaMemcpySqeDavid) == HYBM_SDMA_AICPU_SQE_SIZE, "David SDMA SQE must be 64 bytes");
+static_assert(offsetof(HybmSdmaMemcpySqeDavid, srcStreamId) == 24U, "David srcStreamId offset");
+static_assert(offsetof(HybmSdmaMemcpySqeDavid, strideMode0) == 28U, "David strideMode0 offset");
+static_assert(offsetof(HybmSdmaStride00, lengthMove) == 20U, "David lengthMove offset");
 static_assert(sizeof(HybmSdmaChannelInfo) == HYBM_SDMA_AICPU_CHANNEL_SIZE, "SDMA channel must be 64 bytes");
 
 } // namespace aicpu

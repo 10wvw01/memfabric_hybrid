@@ -57,6 +57,16 @@ bool CanMergeTail(const aicpu::SdmaSegment &tail, const aicpu::SdmaSegment &next
            next.dstAddr - tail.dstAddr == tail.len;
 }
 
+aicpu::SdmaAicpuParam NewCopyParam()
+{
+    aicpu::SdmaAicpuParam param{};
+    param.abiVersion = aicpu::HYBM_SDMA_AICPU_ABI_VERSION;
+    param.sqeLayout = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950
+                          ? aicpu::HYBM_SDMA_AICPU_SQE_LAYOUT_DAVID
+                          : aicpu::HYBM_SDMA_AICPU_SQE_LAYOUT_LEGACY;
+    return param;
+}
+
 // 全局锁保护本引擎使用的 channel、描述符和共享资源生命周期。
 std::mutex g_sdmaMutex;
 std::shared_ptr<transport::device::SdmaTransportManager> g_resourceManager;
@@ -331,8 +341,7 @@ Result AicpuSdmaEngine::CopySegmentsSyncInner(const aicpu::SdmaSegment *segments
         return ret;
     }
 
-    aicpu::SdmaAicpuParam param{};
-    param.abiVersion = aicpu::HYBM_SDMA_AICPU_ABI_VERSION;
+    aicpu::SdmaAicpuParam param = NewCopyParam();
     param.channelAddr = channelAddr_;
     param.descAddr = reinterpret_cast<uint64_t>(descBuffer_);
     param.descCount = count;

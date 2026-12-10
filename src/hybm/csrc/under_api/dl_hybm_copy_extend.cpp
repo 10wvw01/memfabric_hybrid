@@ -22,6 +22,7 @@ static const char *CopyExtendLibName = "libmf_hybm_copy_extend.so";
 
 hybmCopyExtendFunc DlHybmExtendApi::pHybmCopyExtend = nullptr;
 hybmBatchCopyExtendFunc DlHybmExtendApi::pHybmBatchCopyExtend = nullptr;
+hybmBatchCopyExtendBypassScalarFunc DlHybmExtendApi::pHybmBatchCopyExtendBypassScalar = nullptr;
 
 std::string DlHybmExtendApi::GetSelfLibDir()
 {
@@ -75,6 +76,8 @@ Result DlHybmExtendApi::TryLoadLibrary()
     /* load sym */
     DL_LOAD_SYM_OPTIONAL(pHybmCopyExtend, hybmCopyExtendFunc, libHandle, "hybm_copy_extend");
     DL_LOAD_SYM_OPTIONAL(pHybmBatchCopyExtend, hybmBatchCopyExtendFunc, libHandle, "hybm_batch_copy_extend");
+    DL_LOAD_SYM_OPTIONAL(pHybmBatchCopyExtendBypassScalar, hybmBatchCopyExtendBypassScalarFunc, libHandle,
+                         "hybm_batch_copy_extend_bypass_scalar");
 
     gLoaded = true;
     return BM_OK;
@@ -89,6 +92,7 @@ void DlHybmExtendApi::CleanupLibrary()
 
     pHybmCopyExtend = nullptr;
     pHybmBatchCopyExtend = nullptr;
+    pHybmBatchCopyExtendBypassScalar = nullptr;
 
     if (libHandle != nullptr) {
         dlclose(libHandle);

@@ -13,8 +13,11 @@
 #include "kernel_operator.h"
 
 #define HYBM_AICORE_KERNEL __attribute__((always_inline)) __aicore__ __inline__
-const uint32_t COPY_BUF_SIZE = 64 * 1024; // 最大支持192KB
-const uint32_t SINGLE_COPY_SLICE = 64;    // cache length
+const uint32_t COPY_BUF_SIZE = 64 * 1024;                     // 最大支持192KB
+const uint32_t SINGLE_COPY_SLICE = 64;                        // cache length
+const uint32_t DESC_BUF_OFFSET = COPY_BUF_SIZE;               // 描述符 staging：UB 64KB 起
+const uint32_t DESC_CHUNK_COUNT = 4096U;                      // 每批最多 4096 条 × 24B = 96KB
+const uint32_t MASK_BUF_OFFSET = COPY_BUF_SIZE + 96U * 1024U; // mask staging：UB 160KB 起
 
 using namespace AscendC;
 
@@ -133,4 +136,61 @@ extern "C" __global__ __aicore__ void hybm_batch_copy_kernel(GM_ADDR param, uint
 extern "C" void hybm_batch_copy_extend(void *param, uint32_t count, void *mask, uint32_t dim, void *stream)
 {
     hybm_batch_copy_kernel<<<dim, nullptr, stream>>>((uint8_t *)param, count, (uint8_t *)mask);
+}
+
+HYBM_AICORE_KERNEL void update_mask_mte(GM_ADDR mask, uint32_t idx)
+{
+    __ubuf__ uint8_t *slot = reinterpret_cast<__ubuf__ uint8_t *>(MASK_BUF_OFFSET);
+    __gm__ uint8_t *maskBytes = reinterpret_cast<__gm__ uint8_t *>(mask);
+    __ubuf__ uint64_t *value = reinterpret_cast<__ubuf__ uint64_t *>(slot);
+    const uint32_t maskSize = static_cast<uint32_t>(sizeof(uint64_t));
+    while (true) {
+        copy_gm2ub(slot, maskBytes, maskSize);
+        hybm_sync<AscendC::HardEvent::MTE2_S>(EVENT_ID1);
+        if (*value == idx) {
+            break;
+        }
+    }
+    *value = idx + 1;
+    hybm_sync<AscendC::HardEvent::S_MTE3>(EVENT_ID1);
+    copy_ub2gm(maskBytes, slot, maskSize);
+    hybm_sync<AscendC::HardEvent::MTE3_S>(EVENT_ID1);
+}
+
+extern "C" __global__ __aicore__ void hybm_batch_copy_kernel_mte_param(GM_ADDR param, uint32_t count, GM_ADDR mask)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    uint32_t idx = AscendC::GetBlockIdx();
+    uint32_t num = AscendC::GetBlockNum();
+    uint32_t offset = (count + num - 1) / num;
+    uint32_t start = offset * idx;
+    uint32_t end = min(start + offset, count);
+
+    __ubuf__ uint8_t *descBytes = reinterpret_cast<__ubuf__ uint8_t *>(DESC_BUF_OFFSET);
+    __ubuf__ uint64_t *descBuf = reinterpret_cast<__ubuf__ uint64_t *>(DESC_BUF_OFFSET);
+    __gm__ uint8_t *paramBytes = reinterpret_cast<__gm__ uint8_t *>(param);
+    for (uint32_t i = start; i < end;) {
+        const uint32_t chunk = min(DESC_CHUNK_COUNT, end - i);
+        const uint32_t chunkBytes = static_cast<uint32_t>(chunk * 3U * sizeof(uint64_t));
+        copy_gm2ub(descBytes, paramBytes + static_cast<uint64_t>(i) * 3U * sizeof(uint64_t), chunkBytes);
+        hybm_sync<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+        for (uint32_t k = 0U; k < chunk; k++) {
+            GM_ADDR src = reinterpret_cast<GM_ADDR>(descBuf[k * 3U]);
+            GM_ADDR dst = reinterpret_cast<GM_ADDR>(descBuf[k * 3U + 1U]);
+            uint64_t len = descBuf[k * 3U + 2U];
+            copy_gm2gm(dst, src, 0, COPY_BUF_SIZE, len);
+        }
+        i += chunk;
+        if (i < end) {
+            hybm_sync<AscendC::HardEvent::S_MTE2>(EVENT_ID0);
+        }
+    }
+
+    update_mask_mte(mask, idx);
+}
+
+extern "C" void hybm_batch_copy_extend_bypass_scalar(void *param, uint32_t count, void *mask, uint32_t dim,
+                                                     void *stream)
+{
+    hybm_batch_copy_kernel_mte_param<<<dim, nullptr, stream>>>((uint8_t *)param, count, (uint8_t *)mask);
 }
