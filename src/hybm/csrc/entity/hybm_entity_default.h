@@ -132,6 +132,8 @@ private:
     Result InitDramSegment();
     Result InitTransManager();
     Result InitDataOperator();
+    void PruneUnreachableSdma(hybm_options &dataOptions) const noexcept;
+    bool IsStandaloneShmUrmaEnabled() const noexcept;
     Result ConnectProviderPeers(const uint32_t *ranks, uint32_t count);
     Result ConnectTransportRanks(const uint32_t *ranks, uint32_t count);
     Result PrepareProviderPeerOptions(const uint32_t *ranks, uint32_t count,

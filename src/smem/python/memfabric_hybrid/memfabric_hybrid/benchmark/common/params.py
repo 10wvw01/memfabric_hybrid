@@ -18,8 +18,6 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-STANDALONE_PROTOCOLS = ("host_shm:device_rdma", "host_shm:device_urma")
-
 _KIB = 1024
 _GIB = 1024**3
 _MAX_BLOCK_SIZE = _GIB
@@ -82,10 +80,11 @@ class BenchmarkParams:
     backend: str = "bm"
     local_ip: str = ""
     transfer_size: int = _DEFAULT_TRANSFER_SIZE
+    deployment_mode: str = "in_process"
 
     @property
     def is_standalone(self):
-        return self.protocol in STANDALONE_PROTOCOLS
+        return self.deployment_mode == "standalone"
 
     @property
     def proxy_count(self):
@@ -302,7 +301,7 @@ def _local_rank_count(indices, standalone, cross):
 def _resolve_phases(args, standalone, backend):
     if standalone:
         if backend != "bm":
-            raise ValueError(f"protocol {args.protocol} requires --backend bm")
+            raise ValueError("standalone deployment requires --backend bm")
         return parse_directions(args.direction or "all", tuple(p for p in ALL_PHASES if p.name in ("D2rH", "rH2D")))
     return parse_directions(args.direction or ("D2rD,D2rH,rD2D,rH2D" if backend == "trans" else "all"))
 
@@ -329,7 +328,8 @@ def build_params(args, visible):
     indices = parse_device_indices(args.device, len(visible))
     group = resolve_group(args.group, endpoint.hostname)
     cross = group is not None
-    standalone = args.protocol in STANDALONE_PROTOCOLS
+    deployment_mode = getattr(args, "deployment_mode", "in_process")
+    standalone = deployment_mode == "standalone"
     local = _local_rank_count(indices, standalone, cross)
     devices = [visible[index] for index in indices]
     backend = getattr(args, "backend", "bm")
@@ -360,6 +360,7 @@ def build_params(args, visible):
         backend=backend,
         local_ip=getattr(args, "local_ip", None) or "",
         transfer_size=transfer_size,
+        deployment_mode=deployment_mode,
     )
     if params.backend == "trans":
         from ..trans.params import validate_params

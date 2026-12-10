@@ -50,6 +50,7 @@ class SmemBmClientConfig:
     dram_size: int
     hbm_size: int
     nic: str
+    deployment_mode: str
 
 
 def _convert_value(value: str) -> Any:
@@ -365,6 +366,7 @@ class MmcTest(TestServer):
             dram_size=size_to_bytes(config.get('ock.mmc.local_service.dram.size', '0')),
             hbm_size=size_to_bytes(config.get('ock.mmc.local_service.hbm.size', '0')),
             nic=str(config.get('ock.mmc.local_service.hcom_url')),
+            deployment_mode=str(config.get('ock.mmc.local_service.deployment_mode', 'in_process')),
         )
         return smem_config
 
@@ -382,6 +384,10 @@ class MmcTest(TestServer):
         config.rank_id = self._rank_id
         config.set_nic(client_config.nic)  # for device port
         op_type, config.flags = self._resolve_protocol_op_type(client_config.protocol)
+        mode = client_config.deployment_mode.strip().lower()
+        if mode not in ('in_process', 'standalone'):
+            raise ValueError(f"invalid deployment_mode: {mode}")
+        deployment_mode = bm.BmDeploymentMode.STANDALONE if mode == 'standalone' else bm.BmDeploymentMode.IN_PROCESS
         ret = bm.initialize(
             store_url=client_config.config_store_url,
             world_size=client_config.world_size,
@@ -397,6 +403,7 @@ class MmcTest(TestServer):
                 local_dram_size=client_config.dram_size,
                 local_hbm_size=client_config.hbm_size,
                 data_op_type=op_type,
+                deployment_mode=deployment_mode,
             )
             # join
             self._bm_handle.join()

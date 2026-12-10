@@ -1690,6 +1690,16 @@ TEST_F(HybmEntityDefaultTest, CheckOptions_DeviceRdmaAndUrmaConflict)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
+TEST_F(HybmEntityDefaultTest, CheckOptions_InvalidDeploymentMode)
+{
+    hybm_options options{};
+    options.rankId = 0;
+    options.rankCount = 1;
+    options.deploymentMode = HYBM_DEPLOYMENT_MODE_BUTT;
+    auto ret = ock::mf::MemEntityDefault::CheckOptions(&options);
+    EXPECT_EQ(ret, BM_INVALID_PARAM);
+}
+
 TEST_F(HybmEntityDefaultTest, CheckOptions_HostShmWithDeviceMemory)
 {
     hybm_options options{};
@@ -1839,20 +1849,26 @@ TEST_F(HybmEntityDefaultTest, InitDataOperator_AutomaticallySelectsA5ShmUrmaOnly
     struct TestCase {
         ock::mf::AscendSocType soc;
         hybm_data_op_type protocol;
+        hybm_deployment_mode deploymentMode;
         bool optimized;
     };
     const TestCase cases[] = {
-        {ock::mf::AscendSocType::ASCEND_950, shmUrma, true},
-        {ock::mf::AscendSocType::ASCEND_910B, shmUrma, false},
-        {ock::mf::AscendSocType::ASCEND_910C, shmUrma, false},
+        {ock::mf::AscendSocType::ASCEND_950, shmUrma, HYBM_DEPLOYMENT_MODE_STANDALONE, true},
+        {ock::mf::AscendSocType::ASCEND_950, shmUrma, HYBM_DEPLOYMENT_MODE_IN_PROCESS, false},
+        {ock::mf::AscendSocType::ASCEND_910B, shmUrma, HYBM_DEPLOYMENT_MODE_STANDALONE, false},
+        {ock::mf::AscendSocType::ASCEND_910C, shmUrma, HYBM_DEPLOYMENT_MODE_STANDALONE, false},
         {ock::mf::AscendSocType::ASCEND_910B,
-         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA), false},
+         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA),
+         HYBM_DEPLOYMENT_MODE_STANDALONE, false},
         {ock::mf::AscendSocType::ASCEND_910C,
-         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA), false},
-        {ock::mf::AscendSocType::ASCEND_950, HYBM_DOP_TYPE_DEVICE_URMA, false},
+         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA),
+         HYBM_DEPLOYMENT_MODE_STANDALONE, false},
+        {ock::mf::AscendSocType::ASCEND_950, HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DEPLOYMENT_MODE_IN_PROCESS, false},
+        {ock::mf::AscendSocType::ASCEND_950, HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DEPLOYMENT_MODE_STANDALONE, true},
         {ock::mf::AscendSocType::ASCEND_950,
-         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA), false},
-        {ock::mf::AscendSocType::ASCEND_950, HYBM_DOP_TYPE_HOST_SHM, false},
+         static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA),
+         HYBM_DEPLOYMENT_MODE_STANDALONE, false},
+        {ock::mf::AscendSocType::ASCEND_950, HYBM_DOP_TYPE_HOST_SHM, HYBM_DEPLOYMENT_MODE_STANDALONE, false},
     };
     for (const auto &testCase : cases) {
         GlobalMockObject::reset();
@@ -1865,6 +1881,7 @@ TEST_F(HybmEntityDefaultTest, InitDataOperator_AutomaticallySelectsA5ShmUrmaOnly
         ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_DATA_OP);
         entity.options_.bmType = HYBM_TYPE_HOST_INITIATE;
         entity.options_.bmDataOpType = testCase.protocol;
+        entity.options_.deploymentMode = testCase.deploymentMode;
         entity.dramSegment_ = std::make_shared<ock::mf::HybmConnBasedSegment>(ock::mf::MemSegmentOptions{}, 0);
         std::static_pointer_cast<ock::mf::HybmConnBasedSegment>(entity.dramSegment_)->clusterRole_ =
             HYBM_CLUSTER_ROLE_PROXY;
@@ -2084,6 +2101,7 @@ TEST_F(HybmEntityDefaultTest, StandaloneUrmaProxyClosesTransportOnce)
         ock::mf::MemEntityDefault entity(0);
         entity.options_.bmDataOpType =
             static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA);
+        entity.options_.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
         entity.transportManager_ = transport;
         entity.UnInitialize();
     }

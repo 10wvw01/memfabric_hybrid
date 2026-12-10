@@ -305,14 +305,14 @@ int32_t MemEntityDefault::AllocLocalMemory(uint64_t size, hybm_mem_type mType, u
     info.flags =
         segment->GetMemoryType() == HYBM_MEM_TYPE_DEVICE ? transport::REG_MR_FLAG_HBM : transport::REG_MR_FLAG_DRAM;
     constexpr auto deviceTransportMask = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
-    const bool skipHostShmDeviceRegistration = mType == HYBM_MEM_TYPE_HOST &&
-                                               (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
-                                               (options_.bmDataOpType & deviceTransportMask) != 0U;
-    if (skipHostShmDeviceRegistration) {
-        BM_LOG_DEBUG("Skip host shm DRAM registration for device transport, rankId:" << options_.rankId
-                                                                                     << " size:" << size);
+    const bool skipStandaloneDeviceRegistration = mType == HYBM_MEM_TYPE_HOST &&
+                                                  options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
+                                                  (options_.bmDataOpType & deviceTransportMask) != 0U;
+    if (skipStandaloneDeviceRegistration) {
+        BM_LOG_DEBUG("Skip provider/proxy DRAM registration for device transport, rankId:" << options_.rankId
+                                                                                           << " size:" << size);
     }
-    if (transportManager_ != nullptr && size > 0 && !skipHostShmDeviceRegistration &&
+    if (transportManager_ != nullptr && size > 0 && !skipStandaloneDeviceRegistration &&
         !(options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA)) {
         ret = transportManager_->RegisterMemoryRegion(info);
         if (ret != 0) {
@@ -427,7 +427,7 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
         auto ret = transportManager_->UnregisterMemoryRegion(memSlice->vAddress_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("UnregisterMemoryRegion failed, please check input slice.");
-            if ((options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
+            if (options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
                 (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U) {
                 return ret;
             }
@@ -1617,6 +1617,39 @@ int32_t MemEntityDefault::Wait() noexcept
     return dataOperator_->Wait(0);
 }
 
+static int CheckStandaloneOptions(const hybm_options *options, uint32_t network) noexcept
+{
+    if (network == 0U) {
+        BM_LOG_ERROR("standalone deployment requires a network transport, rankId="
+                     << options->rankId << " bmDataOpType=" << options->bmDataOpType);
+        return BM_INVALID_PARAM;
+    }
+    if ((options->memType & HYBM_MEM_TYPE_DEVICE) != 0 || options->deviceVASpace != 0 || options->maxHBMSize != 0U) {
+        BM_LOG_ERROR("standalone deployment only supports DRAM, rankId=" << options->rankId
+                                                                         << " memType=" << options->memType);
+        return BM_INVALID_PARAM;
+    }
+    return BM_OK;
+}
+
+static int CheckHostShmOptions(const hybm_options *options, uint32_t network) noexcept
+{
+    if ((options->memType & HYBM_MEM_TYPE_DEVICE) != 0 || options->deviceVASpace != 0 || options->maxHBMSize != 0U) {
+        BM_LOG_ERROR("HOST_SHM op type only supports DRAM shared memory without HBM");
+        return BM_INVALID_PARAM;
+    }
+    if (network == 0U && options->hostVASpace == 0U) {
+        BM_LOG_ERROR("HOST_SHM op type requires non-zero host VASpace");
+        return BM_INVALID_PARAM;
+    }
+    constexpr uint32_t forbidden = HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_URMA | HYBM_DOP_TYPE_HOST_TCP;
+    if ((options->bmDataOpType & forbidden) != 0U) {
+        BM_LOG_ERROR("HOST_SHM cannot mix with SDMA or host URMA/TCP, bmDataOpType=" << options->bmDataOpType);
+        return BM_INVALID_PARAM;
+    }
+    return BM_OK;
+}
+
 int MemEntityDefault::CheckOptions(const hybm_options *options) noexcept
 {
     if (options == nullptr) {
@@ -1634,8 +1667,15 @@ int MemEntityDefault::CheckOptions(const hybm_options *options) noexcept
         return BM_INVALID_PARAM;
     }
 
-    const bool hasHostShm = (options->bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U;
-    const auto networkMask = hasHostShm ? HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK : HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
+    if (options->deploymentMode != HYBM_DEPLOYMENT_MODE_IN_PROCESS &&
+        options->deploymentMode != HYBM_DEPLOYMENT_MODE_STANDALONE) {
+        BM_LOG_ERROR("invalid deployment mode: " << static_cast<int32_t>(options->deploymentMode)
+                                                 << ", rankId=" << options->rankId);
+        return BM_INVALID_PARAM;
+    }
+
+    const bool standalone = options->deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE;
+    const auto networkMask = standalone ? HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK : HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
     const auto network = options->bmDataOpType & networkMask;
     if ((network & (network - 1U)) != 0U) {
         BM_LOG_ERROR("network protocols conflict: rankId=" << options->rankId
@@ -1643,23 +1683,16 @@ int MemEntityDefault::CheckOptions(const hybm_options *options) noexcept
         return BM_INVALID_PARAM;
     }
 
-    if (hasHostShm) {
-        if ((options->memType & HYBM_MEM_TYPE_DEVICE) != 0 || options->deviceVASpace != 0 ||
-            options->maxHBMSize != 0U) {
-            BM_LOG_ERROR("HOST_SHM op type only supports DRAM shared memory without HBM");
-            return BM_INVALID_PARAM;
-        }
-        // 纯 HOST_SHM 模式要求非零本地地址空间，组合模式允许 proxy 不提供本地内存。
-        if (network == 0U && options->hostVASpace == 0U) {
-            BM_LOG_ERROR("HOST_SHM op type requires non-zero host VASpace");
-            return BM_INVALID_PARAM;
-        }
-        constexpr uint32_t forbidden = HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_URMA | HYBM_DOP_TYPE_HOST_TCP;
-        if ((options->bmDataOpType & forbidden) != 0U) {
-            BM_LOG_ERROR("HOST_SHM cannot mix with SDMA or host URMA/TCP, bmDataOpType=" << options->bmDataOpType);
-            return BM_INVALID_PARAM;
-        }
+    auto ret = standalone ? CheckStandaloneOptions(options, network) : BM_OK;
+    if (ret != BM_OK) {
+        return ret;
     }
+    const bool hasHostShm = (options->bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U;
+    ret = hasHostShm ? CheckHostShmOptions(options, network) : BM_OK;
+    if (ret != BM_OK) {
+        return ret;
+    }
+
     if ((options->flags & HYBM_FLAG_CREATE_WITH_SHM) != 0 && options->dramShmFd < 0) {
         BM_LOG_ERROR("local rank id: " << options->rankId << ", create with share memory flag set but fd: "
                                        << options->dramShmFd << " invalid.");
@@ -1917,6 +1950,7 @@ Result MemEntityDefault::InitHbmSegment()
     segmentOptions.clusterRole = options_.clusterRole;
     segmentOptions.enable56BitsGva = options_.enable56BitsGva;
     segmentOptions.scene = options_.scene;
+    segmentOptions.deploymentMode = options_.deploymentMode;
     constexpr auto transportMask = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK | HYBM_DOP_TYPE_HOST_RDMA;
     if ((options_.bmDataOpType & transportMask) != 0U && (options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0U) {
         segmentOptions.shared = false;
@@ -1950,6 +1984,7 @@ Result MemEntityDefault::InitDramSegment()
     segmentOptions.shmFd = options_.dramShmFd;
     segmentOptions.enable56BitsGva = options_.enable56BitsGva;
     segmentOptions.scene = options_.scene;
+    segmentOptions.deploymentMode = options_.deploymentMode;
     std::copy_n(options_.localIp, 4, segmentOptions.identity.localIp);
     std::copy_n(options_.metaIp, 4, segmentOptions.identity.metaIp);
     constexpr auto deviceTransportMask = HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
@@ -2065,7 +2100,6 @@ Result MemEntityDefault::InitTransManager()
 
 Result MemEntityDefault::InitDataOperator()
 {
-    // AI_CORE驱动不走这里的dateOperator
     if (options_.bmType == HYBM_TYPE_AI_CORE_INITIATE) {
         BM_LOG_INFO("Type is ai core, not need init data operator.");
         return BM_OK;
@@ -2077,24 +2111,14 @@ Result MemEntityDefault::InitDataOperator()
     }
 
     auto dataOptions = options_;
-    const bool sdmaConfigured = (dataOptions.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U;
-    const bool checkDramSdma = sdmaConfigured && hbmSegment_ == nullptr && dramSegment_ != nullptr;
-    if (checkDramSdma && !dramSegment_->CheckSdmaReaches(options_.rankId)) {
-        BM_LOG_WARN(
-            "Disabling configured SDMA because the DRAM segment is not reachable via SDMA, rankId=" << options_.rankId);
-        dataOptions.bmDataOpType = static_cast<hybm_data_op_type>(dataOptions.bmDataOpType & ~HYBM_DOP_TYPE_SDMA);
-    }
-    constexpr auto shmUrmaMask = HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA;
-    localShmUrmaEnabled_ = (dataOptions.bmDataOpType & shmUrmaMask) == shmUrmaMask &&
-                           VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
+    PruneUnreachableSdma(dataOptions);
+    localShmUrmaEnabled_ = IsStandaloneShmUrmaEnabled();
     dataOperator_ = std::make_shared<HostComposeDataOp>(dataOptions, transportManager_, tagManager_);
     auto ret = dataOperator_->Initialize();
     if (ret != BM_OK) {
         BM_LOG_ERROR("Failed to init data operator ret:" << ret);
         return ret;
     }
-    // imported gva 的连接域解析：多进程实体同址共存（多 store 组窗口号撞车）时，
-    // 全局台账的同 gva 行无法区分连接，注入本实体导入记录的解析器供数据面优先使用
     dataOperator_->SetImportedGvaResolver([this](uint64_t gva) -> uint64_t {
         uint64_t lva = 0;
         if (hbmSegment_ != nullptr && hbmSegment_->ResolveRemoteGva(gva, lva)) {
@@ -2106,6 +2130,25 @@ Result MemEntityDefault::InitDataOperator()
         return 0;
     });
     return BM_OK;
+}
+
+void MemEntityDefault::PruneUnreachableSdma(hybm_options &dataOptions) const noexcept
+{
+    const bool sdmaConfigured = (dataOptions.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U;
+    const bool checkDramSdma = sdmaConfigured && hbmSegment_ == nullptr && dramSegment_ != nullptr;
+    if (!checkDramSdma || dramSegment_->CheckSdmaReaches(options_.rankId)) {
+        return;
+    }
+    BM_LOG_WARN(
+        "Disabling configured SDMA because the DRAM segment is not reachable via SDMA, rankId=" << options_.rankId);
+    dataOptions.bmDataOpType = static_cast<hybm_data_op_type>(dataOptions.bmDataOpType & ~HYBM_DOP_TYPE_SDMA);
+}
+
+bool MemEntityDefault::IsStandaloneShmUrmaEnabled() const noexcept
+{
+    return options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
+           (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U &&
+           VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
 }
 
 bool MemEntityDefault::SdmaReaches(uint32_t remoteRank) const noexcept
@@ -2285,17 +2328,17 @@ bool MemEntityDefault::ReleaseProviderTransport()
 
 void MemEntityDefault::ReleaseResources()
 {
-    const bool standaloneTransport =
-        (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
-        (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U;
-    if (!initialized_ && !standaloneTransport) {
+    const bool standalone = options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE;
+    const bool standaloneTransportStarted =
+        standalone && (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U;
+    if (!initialized_ && !standaloneTransportStarted) {
         return;
     }
     if (!ReleaseProviderTransport()) {
         initialized_ = false;
         return;
     }
-    const bool proxyMode = (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U && transportManager_ != nullptr;
+    const bool proxyMode = standalone && transportManager_ != nullptr;
     if (proxyMode) {
         const auto ret = transportManager_->CloseDevice();
         if (ret != BM_OK) {

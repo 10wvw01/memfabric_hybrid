@@ -67,6 +67,7 @@ struct MemSegmentOptions {
     int shmFd = -1;
     bool enable56BitsGva = false;
     hybm_scene scene = HYBM_SCENE_DEFAULT; // 场景，兼作 VA 区段选择
+    hybm_deployment_mode deploymentMode = HYBM_DEPLOYMENT_MODE_IN_PROCESS;
     NodeIdentity identity{};
 };
 

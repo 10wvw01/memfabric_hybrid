@@ -107,6 +107,8 @@ constexpr uint32_t K_UT_RANK_ID_ERR_CODE = 60;
 constexpr uint32_t K_UT_RANK_ID_MAX_ZERO = 70;
 constexpr uint32_t K_UT_RANK_ID_LOCAL_EXCEED = 71;
 constexpr uint32_t K_UT_RANK_ID_MAX_LT_LOCAL = 72;
+constexpr uint32_t K_UT_RANK_ID_BAD_DEPLOY_MODE = 73;
+constexpr uint32_t K_UT_RANK_ID_STANDALONE = 74;
 
 using namespace ock::smem;
 
@@ -1969,6 +1971,52 @@ TEST_F(SmemBmTest, smem_bm_create2_option_max_size_zero)
 
     (void)smem_get_and_clear_last_err_msg();
     smem_bm_t handle = smem_bm_create2(K_UT_RANK_ID_MAX_ZERO, &option);
+    EXPECT_EQ(handle, nullptr);
+    int32_t code = smem_get_last_err_code();
+    EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);
+}
+
+// Test smem_bm_create2 option validation - invalid deployment mode
+TEST_F(SmemBmTest, smem_bm_create2_option_invalid_deployment_mode)
+{
+    EnsureSmemBmInited(K_UT_WORLD_SIZE);
+
+    smem_bm_create_option_t option{};
+    option.maxDramSize = K_UT_CAP4GB;
+    option.maxHbmSize = 0;
+    option.localDRAMSize = K_UT_CAP4GB;
+    option.localHBMSize = 0;
+    option.dataOpType = SMEMB_DATA_OP_HOST_URMA;
+    option.enable56BitsGva = false;
+    option.flags = 0;
+    option.dramShmFd = -1;
+    option.deploymentMode = SMEM_BM_DEPLOYMENT_MODE_BUTT;
+
+    (void)smem_get_and_clear_last_err_msg();
+    smem_bm_t handle = smem_bm_create2(K_UT_RANK_ID_BAD_DEPLOY_MODE, &option);
+    EXPECT_EQ(handle, nullptr);
+    int32_t code = smem_get_last_err_code();
+    EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);
+}
+
+// Test smem_bm_create2 derives HOST_SHM from standalone deployment mode
+TEST_F(SmemBmTest, smem_bm_create2_standalone_derives_host_shm)
+{
+    EnsureSmemBmInited(K_UT_WORLD_SIZE);
+
+    smem_bm_create_option_t option{};
+    option.maxDramSize = K_UT_CAP4GB;
+    option.maxHbmSize = 0;
+    option.localDRAMSize = K_UT_CAP4GB;
+    option.localHBMSize = 0;
+    option.dataOpType = SMEMB_DATA_OP_HOST_URMA;
+    option.enable56BitsGva = false;
+    option.flags = 0;
+    option.dramShmFd = -1;
+    option.deploymentMode = SMEM_BM_DEPLOYMENT_MODE_STANDALONE;
+
+    (void)smem_get_and_clear_last_err_msg();
+    smem_bm_t handle = smem_bm_create2(K_UT_RANK_ID_STANDALONE, &option);
     EXPECT_EQ(handle, nullptr);
     int32_t code = smem_get_last_err_code();
     EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);

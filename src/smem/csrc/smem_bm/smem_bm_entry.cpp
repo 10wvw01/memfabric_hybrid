@@ -933,7 +933,7 @@ int SmemBmEntry::OnRemoveFromWhitelist(uint32_t rankId, const std::vector<RankFu
     for (const auto &other : others) {
         auto ret = hybm_remove_imported(entity_, other.rankId, 0);
         if (ret != SMEM_OK) {
-            if ((coreOptions_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
+            if (coreOptions_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
                 (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK) != 0U) {
                 SM_LOG_ERROR("SmemBmEntry::OnRemoveFromWhitelist remove rank " << other.rankId << " failed: " << ret);
                 return ret;

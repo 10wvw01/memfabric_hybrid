@@ -28,8 +28,6 @@ _PROTOCOL_TO_DATA_OP = {
     "device_urma": bm.BmDataOpType.DEVICE_URMA,
     "host_rdma": bm.BmDataOpType.HOST_RDMA,
     "host_urma": bm.BmDataOpType.HOST_URMA,
-    "host_shm:device_rdma": bm.BmDataOpType(int(bm.BmDataOpType.HOST_SHM) | int(bm.BmDataOpType.DEVICE_RDMA)),
-    "host_shm:device_urma": bm.BmDataOpType(int(bm.BmDataOpType.HOST_SHM) | int(bm.BmDataOpType.DEVICE_URMA)),
     "host_tcp": bm.BmDataOpType.HOST_TCP,
 }
 _POOL_MEM = {"device": bm.BmMemType.DEVICE, "host": bm.BmMemType.HOST}
@@ -56,7 +54,7 @@ class BmRank:
         require_ok(mf.initialize(), "mf.initialize")
         self._initialize_bm()
         self.handle = self._create_pool()
-        if not self.is_provider and self.params.protocol in ("device_rdma", "host_shm:device_rdma"):
+        if not self.is_provider and self.params.protocol == "device_rdma":
             memories = {phase.local_mem for phase in self.params.phases}
             if any(phase.op == "read" for phase in self.params.phases):
                 memories.add("device")
@@ -123,6 +121,9 @@ class BmRank:
             data_op_type=_PROTOCOL_TO_DATA_OP[self.params.protocol],
             enable_56bits_gva=True,
             flags=0 if self.params.is_standalone else _NUMA_AUTO_FLAGS,
+            deployment_mode=bm.BmDeploymentMode.STANDALONE
+            if self.params.is_standalone
+            else bm.BmDeploymentMode.IN_PROCESS,
         )
         if handle is None:
             raise RuntimeError(f"bm.create2 failed: hbm={hbm} detail={mf.get_last_err_msg()}")

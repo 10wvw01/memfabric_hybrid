@@ -50,33 +50,9 @@ Result HybmConnBasedSegment::ValidateOptions() noexcept
         return BM_INVALID_PARAM;
     }
 
-    const uint32_t standaloneTransport = options_.dataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK;
-    const bool hostCombo = (options_.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U && standaloneTransport != 0U;
-    if (hostCombo && ((options_.clusterRole == HYBM_CLUSTER_ROLE_PROVIDER && options_.size == 0U) ||
-                      (options_.clusterRole == HYBM_CLUSTER_ROLE_PROXY && options_.size > 0U))) {
-        BM_LOG_ERROR("cluster role conflicts with provider memory size, clusterRole:" << options_.clusterRole
-                                                                                      << ", size:" << options_.size);
-        return BM_INVALID_PARAM;
-    }
-    clusterRole_ = !hostCombo ? HYBM_CLUSTER_ROLE_DEFAULT : ResolveHostComboRole(options_.clusterRole, options_.size);
-    if (clusterRole_ != HYBM_CLUSTER_ROLE_DEFAULT) {
-        if ((standaloneTransport & (standaloneTransport - 1U)) != 0U) {
-            BM_LOG_ERROR("HOST_SHM can only pair with one network transport, dataOpType=" << options_.dataOpType);
-            return BM_INVALID_PARAM;
-        }
-        if (!IsIdentityValid(options_.identity)) {
-            BM_LOG_ERROR("invalid node identity, localIp=" << IpToString(options_.identity.localIp)
-                                                           << " metaIp=" << IpToString(options_.identity.metaIp));
-            return BM_NOT_INITIALIZED;
-        }
-        if (options_.size > options_.maxSize) {
-            BM_LOG_ERROR("HOST_SHM provider size(" << options_.size << ") exceeds maxSize(" << options_.maxSize << ")");
-            return BM_INVALID_PARAM;
-        }
-        if (options_.size != 0U && (options_.size % HYBM_LARGE_PAGE_SIZE) != 0U) {
-            BM_LOG_ERROR("HOST_SHM provider size(" << options_.size << ") is not aligned to 2MB");
-            return BM_INVALID_PARAM;
-        }
+    auto ret = ResolveStandaloneClusterRole();
+    if (ret != BM_OK) {
+        return ret;
     }
 
     const auto policyInfo = HybmNumaUtil::GetNumaBindPolicyInfo(options_.flags, logicDeviceId_);
@@ -95,6 +71,51 @@ Result HybmConnBasedSegment::ValidateOptions() noexcept
     }
 
     return BM_OK;
+}
+
+static bool StandaloneRoleSizeConflict(hybm_cluster_role_type role, uint64_t size) noexcept
+{
+    return (role == HYBM_CLUSTER_ROLE_PROVIDER && size == 0U) || (role == HYBM_CLUSTER_ROLE_PROXY && size > 0U);
+}
+
+Result HybmConnBasedSegment::ValidateStandaloneClusterConstraints(uint32_t standaloneTransport) noexcept
+{
+    if ((standaloneTransport & (standaloneTransport - 1U)) != 0U) {
+        BM_LOG_ERROR(
+            "standalone deployment can only pair with one network transport, dataOpType=" << options_.dataOpType);
+        return BM_INVALID_PARAM;
+    }
+    if (!IsIdentityValid(options_.identity)) {
+        BM_LOG_ERROR("invalid node identity, localIp=" << IpToString(options_.identity.localIp)
+                                                       << " metaIp=" << IpToString(options_.identity.metaIp));
+        return BM_NOT_INITIALIZED;
+    }
+    if (options_.size > options_.maxSize) {
+        BM_LOG_ERROR("standalone provider size(" << options_.size << ") exceeds maxSize(" << options_.maxSize << ")");
+        return BM_INVALID_PARAM;
+    }
+    if (options_.size != 0U && (options_.size % HYBM_LARGE_PAGE_SIZE) != 0U) {
+        BM_LOG_ERROR("standalone provider size(" << options_.size << ") is not aligned to 2MB");
+        return BM_INVALID_PARAM;
+    }
+    return BM_OK;
+}
+
+Result HybmConnBasedSegment::ResolveStandaloneClusterRole() noexcept
+{
+    const uint32_t standaloneTransport = options_.dataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK;
+    const bool standalone = options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE && standaloneTransport != 0U;
+    if (standalone && StandaloneRoleSizeConflict(options_.clusterRole, options_.size)) {
+        BM_LOG_ERROR("cluster role conflicts with provider memory size, deploymentMode:"
+                     << static_cast<int32_t>(options_.deploymentMode) << ", clusterRole:" << options_.clusterRole
+                     << ", size:" << options_.size);
+        return BM_INVALID_PARAM;
+    }
+    clusterRole_ = standalone ? ResolveHostComboRole(options_.clusterRole, options_.size) : HYBM_CLUSTER_ROLE_DEFAULT;
+    if (clusterRole_ == HYBM_CLUSTER_ROLE_DEFAULT) {
+        return BM_OK;
+    }
+    return ValidateStandaloneClusterConstraints(standaloneTransport);
 }
 
 Result HybmConnBasedSegment::ReserveMemorySpace(void **address) noexcept

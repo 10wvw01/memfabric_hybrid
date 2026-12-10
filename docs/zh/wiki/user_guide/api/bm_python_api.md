@@ -195,6 +195,7 @@ def create2(
     shm_fd=-1,
     tag="",
     tag_op_info="",
+    deployment_mode=BmDeploymentMode.IN_PROCESS,
 ) -> BigMemory
 ```
 
@@ -211,6 +212,7 @@ def create2(
 |shm_fd|共享内存文件描述符，默认-1（不使用）|
 |tag|当前 rank 所属的 tag，默认空字符串并使用内部默认 tag；非空值只能包含字母、数字和下划线，长度不超过 30|
 |tag_op_info|tag 间的数据通路配置，默认空字符串；格式为 `tag1:OP_TYPE:tag2`，多条配置使用逗号分隔|
+|deployment_mode|本地服务部署模式，默认BmDeploymentMode.IN_PROCESS|
 |返回值|BigMemory对象|
 
 BM 对象的 `copy_data`、`copy_data_batch` 返回 `-2017` 时，对应 C 接口的 `SMEM_GVA_NOT_FOUND`：
@@ -293,6 +295,19 @@ class BmConfig:
 |auto_ranking属性|自动分配排名ID，默认为true（由 smem_bm_config_init 设置）|
 |rank_id属性|用户指定的RankId，对autoRanking有效为False|
 |flags属性|预留参数|
+
+#### BmDeploymentMode枚举类
+
+```python
+class BmDeploymentMode(Enum):
+    IN_PROCESS
+    STANDALONE
+```
+
+| 属性 | 含义              |
+|-----|-----------------|
+|IN_PROCESS| Proxy与内存提供方融合部署 |
+|STANDALONE| Proxy与内存提供方独立部署 |
 
 #### BmDataOpType枚举类
 

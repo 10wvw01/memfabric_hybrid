@@ -936,8 +936,8 @@ TEST_F(HybmMemSegmentTest, Create_Dram_HostShmFlag_UsesHostShmSegment)
 
 /**
 * SelectDramSegmentKind_HostShmAndProxyPriority
-*  - host shm 优先于 proxy 角色：HOST_SHM only + PROXY → HostShm；
-*  - HOST_SHM + 设备传输（分离部署）→ ConnBased；
+*  - 独立部署（deploymentMode=STANDALONE）→ ConnBased；
+*  - HOST_SHM only + PROXY（IN_PROCESS）→ HostShm；
 *  - 无 HOST_SHM 时 proxy 兜底 → ConnBased。
 */
 TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_HostShmAndProxyPriority)
@@ -951,9 +951,11 @@ TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_HostShmAndProxyPriority)
     EXPECT_EQ(ock::mf::MemSegment::SelectDramSegmentKind(opt, soc), Kind::HostShm);
 
     opt.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    opt.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
     EXPECT_EQ(ock::mf::MemSegment::SelectDramSegmentKind(opt, soc), Kind::ConnBased);
 
     opt.dataOpType = HYBM_DOP_TYPE_DEVICE_URMA;
+    opt.deploymentMode = HYBM_DEPLOYMENT_MODE_IN_PROCESS;
     EXPECT_EQ(ock::mf::MemSegment::SelectDramSegmentKind(opt, soc), Kind::ConnBased);
 }
 
@@ -983,7 +985,7 @@ TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_VmmCapability)
 
 /**
 * Create_Dram_Proxy_UsesConnBasedSegment
-*  - 分离部署 proxy（HOST_SHM + 设备传输 + PROXY 角色）→ HybmConnBasedSegment。
+*  - 独立部署 proxy（deploymentMode=STANDALONE + 设备传输 + PROXY 角色）→ HybmConnBasedSegment。
 */
 TEST_F(HybmMemSegmentTest, Create_Dram_Proxy_UsesConnBasedSegment)
 {
@@ -993,6 +995,7 @@ TEST_F(HybmMemSegmentTest, Create_Dram_Proxy_UsesConnBasedSegment)
     opt.segType = ock::mf::HYBM_MST_DRAM;
     opt.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA);
     opt.clusterRole = HYBM_CLUSTER_ROLE_PROXY;
+    opt.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
     opt.maxSize = ock::mf::HYBM_LARGE_PAGE_SIZE;
 
     MOCKER(ock::mf::HybmGetGvaVersion).stubs().will(returnValue(ock::mf::HYBM_GVA_UNKNOWN));

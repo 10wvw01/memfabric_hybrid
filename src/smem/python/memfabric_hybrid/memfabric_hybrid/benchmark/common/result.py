@@ -83,11 +83,18 @@ class BenchmarkResult:
             batches[size] = count
         return cls(path=path, matrix=matrix, batches=batches, **sections)
 
-    def replay_options(self, *, device=None, nic=None, local_ip=None) -> list[str]:
-        params = self.parameters
-        requested = self.requested
-        if not params or not requested:
-            raise ValueError("base lacks replay parameters; use --current for offline comparison")
+    @staticmethod
+    def _validate_replay_phases(phases, sizes) -> None:
+        if not isinstance(phases, list) or not phases:
+            raise ValueError("invalid baseline phases")
+        if not all(isinstance(name, str) and name for name in phases):
+            raise ValueError("invalid baseline phases")
+        if not isinstance(sizes, list) or not sizes:
+            raise ValueError("invalid baseline block sizes")
+        if not all(_positive_int(size) for size in sizes):
+            raise ValueError("invalid baseline block sizes")
+
+    def _validate_replay_params(self, params, requested, local_ip) -> None:
         for key in ("world_size", "local_rank_size"):
             if not _positive_int(params.get(key)):
                 raise ValueError(f"baseline {key} must be a positive integer, got {params.get(key)!r}")
@@ -95,25 +102,49 @@ class BenchmarkResult:
             raise ValueError("cross-host replay requires explicit peer setup; use --current")
         if requested["local_ip"] == "configured" and not local_ip:
             raise ValueError("supply --local-ip to replace the redacted Trans address")
-        phases, sizes = params["phases"], params["block_sizes"]
-        if not isinstance(phases, list) or not phases or not all(isinstance(name, str) and name for name in phases):
-            raise ValueError("invalid baseline phases")
-        if not isinstance(sizes, list) or not sizes or not all(_positive_int(size) for size in sizes):
-            raise ValueError("invalid baseline block sizes")
+        self._validate_replay_phases(params["phases"], params["block_sizes"])
+
+    def _build_replay_endpoint_options(self, requested, nic) -> list[str]:
+        options = []
+        for name, template, max_port in (
+            ("ip", "tcp://127.0.0.1:{port}", 65534),
+            ("nic", "tcp://0.0.0.0:{port}", 65535),
+        ):
+            if name == "nic" and nic is not None:
+                override = urlsplit(nic)
+                if override.scheme != "tcp" or not override.hostname or not override.port:
+                    raise ValueError("--nic must be tcp://<host>:<port> with a positive port")
+                options.extend(["--nic", nic])
+                continue
+            endpoint = requested[name]
+            port = endpoint["port"]
+            if endpoint["scheme"] != "tcp" or not _positive_int(port) or port > max_port:
+                raise ValueError(f"invalid {name} endpoint in base")
+            options.extend(["--" + name, template.format(port=port)])
+        return options
+
+    def replay_options(self, *, device=None, nic=None, local_ip=None) -> list[str]:
+        params = self.parameters
+        requested = self.requested
+        if not params or not requested:
+            raise ValueError("base lacks replay parameters; use --current for offline comparison")
+        self._validate_replay_params(params, requested, local_ip)
         options = [
             "benchmark",
             f"--backend={params['backend']}",
             "--protocol",
             params["protocol"],
             "--direction",
-            ",".join(phases),
+            ",".join(params["phases"]),
             "--block-size",
-            ",".join(map(str, sizes)),
+            ",".join(map(str, params["block_sizes"])),
             "--copy-count",
             str(params["copy_count"]),
             "--warmup-count",
             str(params["warmup_count"]),
         ]
+        if requested.get("deployment_mode") == "standalone":
+            options.extend(["--deployment-mode", "standalone"])
         if params["batch_size"] is None:
             options.extend(["--transfer-size", str(params["transfer_size"])])
         else:
@@ -130,21 +161,7 @@ class BenchmarkResult:
             options.extend(["--local-ip", local_ip])
         # Single-host reports redact addresses. Use the standard local endpoints
         # and preserve their recorded ports; allow an explicit NIC on this host.
-        for name, template, max_port in (
-            ("ip", "tcp://127.0.0.1:{port}", 65534),
-            ("nic", "tcp://0.0.0.0:{port}", 65535),
-        ):
-            if name == "nic" and nic is not None:
-                override = urlsplit(nic)
-                if override.scheme != "tcp" or not override.hostname or not override.port:
-                    raise ValueError("--nic must be tcp://<host>:<port> with a positive port")
-                options.extend(["--nic", nic])
-                continue
-            endpoint = requested[name]
-            port = endpoint["port"]
-            if endpoint["scheme"] != "tcp" or not _positive_int(port) or port > max_port:
-                raise ValueError(f"invalid {name} endpoint in base")
-            options.extend(["--" + name, template.format(port=port)])
+        options.extend(self._build_replay_endpoint_options(requested, nic))
         return options
 
     def validate_replay(self, params):
@@ -278,6 +295,7 @@ def requested_options(args):
             "device",
             "direction",
             "protocol",
+            "deployment_mode",
             "block_size",
             "batch_size",
             "transfer_size",

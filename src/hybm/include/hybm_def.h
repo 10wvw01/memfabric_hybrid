@@ -132,11 +132,18 @@ typedef enum {
 } hybm_scene;
 
 typedef enum {
-    HYBM_CLUSTER_ROLE_DEFAULT = 0, // infer role from local DRAM size in HOST_SHM + device transport mode
+    HYBM_CLUSTER_ROLE_DEFAULT = 0, // infer role from local DRAM size in standalone deployment with device transport
     HYBM_CLUSTER_ROLE_PROVIDER,
     HYBM_CLUSTER_ROLE_PROXY,
     HYBM_CLUSTER_ROLE_BUTT
 } hybm_cluster_role_type;
+
+typedef enum {
+    HYBM_DEPLOYMENT_MODE_IN_PROCESS = 0, // proxy and memory provider run in the same process
+    HYBM_DEPLOYMENT_MODE_STANDALONE,     // proxy and memory provider run in separate processes
+
+    HYBM_DEPLOYMENT_MODE_BUTT
+} hybm_deployment_mode;
 
 typedef struct {
     uint8_t *desc;
@@ -176,6 +183,7 @@ typedef struct {
     char tagOpInfo[256];
     hybm_tls_config tlsOption;
     int dramShmFd;
+    hybm_deployment_mode deploymentMode;
 } hybm_options;
 
 typedef enum {

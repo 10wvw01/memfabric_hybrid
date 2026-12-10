@@ -288,11 +288,11 @@ static void SmemBmFillDramFdInOptions(const smem_bm_create_option_t &smemOpts, h
     }
 }
 
-static int32_t SmemBmResolveClusterRole(const smem_bm_create_option_t &option, bool isHostCombo,
+static int32_t SmemBmResolveClusterRole(const smem_bm_create_option_t &option, bool isStandalone,
                                         hybm_cluster_role_type &role)
 {
     role = HYBM_CLUSTER_ROLE_DEFAULT;
-    if (isHostCombo) {
+    if (isStandalone) {
         role = option.localDRAMSize > 0U ? HYBM_CLUSTER_ROLE_PROVIDER : HYBM_CLUSTER_ROLE_PROXY;
     }
 
@@ -302,10 +302,11 @@ static int32_t SmemBmResolveClusterRole(const smem_bm_create_option_t &option, b
         return SM_OK;
     }
 
-    SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "role flags conflict with protocol or local DRAM size, flags: 0x"
-                                                         << std::hex << roleFlags
-                                                         << ", dataOpType: " << option.dataOpType
-                                                         << ", localDRAMSize: " << std::dec << option.localDRAMSize);
+    SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
+                                   "role flags conflict with deployment mode or local DRAM size, flags: 0x"
+                                       << std::hex << roleFlags << ", deploymentMode: " << std::dec
+                                       << static_cast<int32_t>(option.deploymentMode)
+                                       << ", localDRAMSize: " << option.localDRAMSize);
     return SM_INVALID_PARAM;
 }
 
@@ -341,66 +342,56 @@ static int32_t SmemBmFillNodeIdentity(const SmemBmEntryManager &manager, hybm_op
     return SM_OK;
 }
 
-static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t *option, smem_bm_t *out)
+static int32_t SmemBmValidateDataOp(const smem_bm_create_option_t *option, smem_bm_data_op_type &dataOpType,
+                                    bool &isStandalone)
 {
-    *out = nullptr;
-    if (!g_smemBmInited) {
-        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_NOT_INITIALIZED, "smem bm not initialized yet");
-        return SM_NOT_INITIALIZED;
-    }
-    if (!SmemBmCreateOptionCheck(option)) {
-        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "option is invalid");
-        return SM_INVALID_PARAM;
-    }
-
-    SmemBmEntryPtr entry;
-    auto &manager = SmemBmEntryManager::Instance();
-    if (SmemBmDataOpCheck(option->dataOpType) == 0) {
-        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "invalid data op type: " << option->dataOpType);
-        return SM_INVALID_PARAM;
+    isStandalone = option->deploymentMode == SMEM_BM_DEPLOYMENT_MODE_STANDALONE;
+    dataOpType = option->dataOpType;
+    if (isStandalone) {
+        dataOpType = static_cast<smem_bm_data_op_type>(dataOpType | SMEMB_DATA_OP_HOST_SHM);
     }
     constexpr uint32_t standaloneTransportMask =
         SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
-    const bool isHostShm = (option->dataOpType & SMEMB_DATA_OP_HOST_SHM) != 0;
-    const uint32_t standaloneTransport = option->dataOpType & standaloneTransportMask;
-    const bool isHostCombo = isHostShm && standaloneTransport != 0U;
+    const bool isHostShm = (dataOpType & SMEMB_DATA_OP_HOST_SHM) != 0;
+    const uint32_t standaloneTransport = dataOpType & standaloneTransportMask;
+    if (isStandalone && standaloneTransport == 0U) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
+                                       "standalone deployment requires a network transport, dataOpType=" << dataOpType);
+        return SM_INVALID_PARAM;
+    }
     if (isHostShm) {
-        // HOST_SHM 最多搭配一种跨节点传输协议。
         if ((standaloneTransport & (standaloneTransport - 1U)) != 0U) {
             SM_LOG_AND_SET_LAST_ERROR_CODE(
-                SM_INVALID_PARAM,
-                "HOST_SHM can only pair with one network transport, dataOpType=" << option->dataOpType);
+                SM_INVALID_PARAM, "HOST_SHM can only pair with one network transport, dataOpType=" << dataOpType);
             return SM_INVALID_PARAM;
         }
-        // HOST_SHM 不允许本地贡献 HBM；与跨节点协议组合时，maxHbmSize 也必须为零。
-        if (option->localHBMSize != 0U || (isHostCombo && option->maxHbmSize != 0U)) {
+        if (option->localHBMSize != 0U || (isStandalone && option->maxHbmSize != 0U)) {
             SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
                                            "HOST_SHM op type only supports DRAM shared memory without HBM");
             return SM_INVALID_PARAM;
         }
         constexpr uint32_t forbidden = SMEMB_DATA_OP_SDMA | SMEMB_DATA_OP_HOST_URMA | SMEMB_DATA_OP_HOST_TCP;
-        if ((option->dataOpType & forbidden) != 0U) {
-            SM_LOG_AND_SET_LAST_ERROR_CODE(
-                SM_INVALID_PARAM, "HOST_SHM cannot mix with SDMA or host URMA/TCP, dataOpType=" << option->dataOpType);
+        if ((dataOpType & forbidden) != 0U) {
+            SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
+                                           "HOST_SHM cannot mix with SDMA or host URMA/TCP, dataOpType=" << dataOpType);
             return SM_INVALID_PARAM;
         }
     }
-    auto ret = manager.CreateEntryById(id, entry);
-    if (ret != 0 || entry == nullptr) {
-        SM_LOG_AND_SET_LAST_ERROR_CODE(ret != 0 ? ret : SM_ERROR, "create BM entity(" << id << ") failed: " << ret);
-        return ret != 0 ? ret : SM_ERROR;
-    }
+    return SM_OK;
+}
 
-    hybm_options options{};
+static int32_t SmemBmFillHybmBaseOptions(const smem_bm_create_option_t *option, smem_bm_data_op_type dataOpType,
+                                         bool isStandalone, SmemBmEntryManager &manager, SmemBmEntryPtr &entry,
+                                         hybm_options &options)
+{
     options.bmType = HYBM_TYPE_HOST_INITIATE;
     options.memType = SmemHybmHelper::TransHybmMemType(option->maxDramSize, option->maxHbmSize);
-    options.bmDataOpType = SmemHybmHelper::TransHybmDataOpType(option->dataOpType);
+    options.bmDataOpType = SmemHybmHelper::TransHybmDataOpType(dataOpType);
 #if !defined(ASCEND_NPU)
     if ((options.bmDataOpType & HYBM_DOP_TYPE_SDMA) ||
         (options.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_DEVICE_URMA))) {
-        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_ERROR, "create BM entity(" << id << ") failed, invalid opType "
-                                                                     << options.bmDataOpType
-                                                                     << " for non-cann based backend");
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_ERROR, "create BM entity failed, invalid opType "
+                                                     << options.bmDataOpType << " for non-cann based backend");
         (void)manager.RemoveEntryByPtr(reinterpret_cast<uintptr_t>(entry.Get()));
         return SM_ERROR;
     }
@@ -412,28 +403,32 @@ static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t 
     options.maxDRAMSize = option->maxDramSize;
     options.deviceVASpace = option->localHBMSize;
     options.hostVASpace = option->localDRAMSize;
-    ret = SmemBmResolveClusterRole(*option, isHostCombo, options.clusterRole);
+    auto ret = SmemBmResolveClusterRole(*option, isStandalone, options.clusterRole);
     if (ret != SM_OK) {
         (void)manager.RemoveEntryByPtr(reinterpret_cast<uintptr_t>(entry.Get()));
         return ret;
     }
     options.flags = SmemHybmHelper::TransHybmFlags(option->flags);
+    options.deploymentMode = SmemHybmHelper::TransHybmDeploymentMode(option->deploymentMode);
 
     ret = SmemBmFillNodeIdentity(manager, options);
     if (ret != SM_OK) {
         (void)manager.RemoveEntryByPtr(reinterpret_cast<uintptr_t>(entry.Get()));
         return ret;
     }
+    return SM_OK;
+}
 
-    constexpr uint64_t SMEM_56BITS_GVA_REQUIRED_THRESHOLD = 32ULL << 40; // 32TB
+static int32_t SmemBmFillHybmTransportOptions(const smem_bm_create_option_t *option, SmemBmEntryManager &manager,
+                                              SmemBmEntryPtr &entry, hybm_options &options)
+{
+    constexpr uint64_t SMEM_56BITS_GVA_REQUIRED_THRESHOLD = 32ULL << 40;
     const uint64_t totalAddrSpace =
         (option->maxDramSize + option->maxHbmSize) * static_cast<uint64_t>(options.rankCount);
     if (!option->enable56BitsGva && totalAddrSpace > SMEM_56BITS_GVA_REQUIRED_THRESHOLD) {
         SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM,
-                                       "total address space ("
-                                           << totalAddrSpace << " B) exceeds 32TB but enable56BitsGva is false. "
-                                           << "Please set enable56BitsGva = true, "
-                                           << "maxDram=" << option->maxDramSize << ", maxHbm=" << option->maxHbmSize
+                                       "total address space exceeds 32TB but enable56BitsGva is false, maxDram="
+                                           << option->maxDramSize << ", maxHbm=" << option->maxHbmSize
                                            << ", rankCount=" << options.rankCount);
         (void)manager.RemoveEntryByPtr(reinterpret_cast<uintptr_t>(entry.Get()));
         return SM_INVALID_PARAM;
@@ -443,7 +438,7 @@ static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t 
     bzero(options.tag, sizeof(options.tag));
     bzero(options.tagOpInfo, sizeof(options.tagOpInfo));
 
-    smem_tls_config hcomTlsConfig = manager.GetHcomTlsOption();
+    const smem_tls_config hcomTlsConfig = manager.GetHcomTlsOption();
     options.tlsOption.tlsEnable = hcomTlsConfig.tlsEnable;
     std::copy_n(hcomTlsConfig.caPath, SMEM_TLS_PATH_SIZE, options.tlsOption.caPath);
     std::copy_n(hcomTlsConfig.crlPath, SMEM_TLS_PATH_SIZE, options.tlsOption.crlPath);
@@ -464,6 +459,64 @@ static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t 
 
     options.scene = HYBM_SCENE_DEFAULT;
     SmemBmFillDramFdInOptions(*option, options);
+    return SM_OK;
+}
+
+static int32_t SmemBmBuildHybmOptions(const smem_bm_create_option_t *option, smem_bm_data_op_type dataOpType,
+                                      bool isStandalone, SmemBmEntryManager &manager, SmemBmEntryPtr &entry,
+                                      hybm_options &options)
+{
+    auto ret = SmemBmFillHybmBaseOptions(option, dataOpType, isStandalone, manager, entry, options);
+    if (ret != SM_OK) {
+        return ret;
+    }
+    return SmemBmFillHybmTransportOptions(option, manager, entry, options);
+}
+
+static int32_t SmemBmCreateEntry(uint32_t id, SmemBmEntryManager &manager, SmemBmEntryPtr &entry)
+{
+    auto ret = manager.CreateEntryById(id, entry);
+    if (ret != 0 || entry == nullptr) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(ret != 0 ? ret : SM_ERROR, "create BM entity(" << id << ") failed: " << ret);
+        return ret != 0 ? ret : SM_ERROR;
+    }
+    return SM_OK;
+}
+
+static int32_t smem_bm_create2_inner(uint32_t id, const smem_bm_create_option_t *option, smem_bm_t *out)
+{
+    *out = nullptr;
+    if (!g_smemBmInited) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_NOT_INITIALIZED, "smem bm not initialized yet");
+        return SM_NOT_INITIALIZED;
+    }
+    if (!SmemBmCreateOptionCheck(option)) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "option is invalid");
+        return SM_INVALID_PARAM;
+    }
+
+    SmemBmEntryPtr entry;
+    auto &manager = SmemBmEntryManager::Instance();
+    if (SmemBmDataOpCheck(option->dataOpType) == 0) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "invalid data op type: " << option->dataOpType);
+        return SM_INVALID_PARAM;
+    }
+    smem_bm_data_op_type dataOpType;
+    bool isStandalone = false;
+    auto ret = SmemBmValidateDataOp(option, dataOpType, isStandalone);
+    if (ret != SM_OK) {
+        return ret;
+    }
+    ret = SmemBmCreateEntry(id, manager, entry);
+    if (ret != SM_OK) {
+        return ret;
+    }
+
+    hybm_options options{};
+    ret = SmemBmBuildHybmOptions(option, dataOpType, isStandalone, manager, entry, options);
+    if (ret != SM_OK) {
+        return ret;
+    }
     ret = entry->Initialize(options);
     if (ret != 0) {
         SM_LOG_AND_SET_LAST_ERROR_CODE(ret, "entry init failed, result: " << ret);

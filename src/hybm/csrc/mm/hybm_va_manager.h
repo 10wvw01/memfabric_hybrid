@@ -119,8 +119,9 @@ inline std::ostream &operator<<(std::ostream &os, const hybm_options &obj)
        << ", deviceVASpace: " << obj.deviceVASpace << ", hostVASpace: " << obj.hostVASpace << ", bmType: " << obj.bmType
        << ", memType: " << obj.memType << ", bmDataOpType: " << obj.bmDataOpType << ", scene: " << obj.scene
        << ", enable56BitsGva: " << obj.enable56BitsGva << ", clusterRole: " << obj.clusterRole
-       << ", flags: " << obj.flags << ", dramShmFd: " << obj.dramShmFd << ", transUrl: " << obj.transUrl
-       << ", tag: " << obj.tag << ", tagOpInfo: " << obj.tagOpInfo << ", tlsOption: " << obj.tlsOption;
+       << ", deploymentMode: " << static_cast<int32_t>(obj.deploymentMode) << ", flags: " << obj.flags
+       << ", dramShmFd: " << obj.dramShmFd << ", transUrl: " << obj.transUrl << ", tag: " << obj.tag
+       << ", tagOpInfo: " << obj.tagOpInfo << ", tlsOption: " << obj.tlsOption;
     return os;
 }
 

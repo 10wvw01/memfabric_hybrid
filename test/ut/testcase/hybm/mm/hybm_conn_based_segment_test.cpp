@@ -935,6 +935,7 @@ TEST_F(HybmConnBasedSegmentTest, ReplacedInodeRemapsNewPoolDespitePreopenedOldDe
     auto options = MakeOptions(2, 1);
     options.size = 0;
     options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    options.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
     options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
     HybmConnBasedSegment segment(options, 0);
     void *base = nullptr;
@@ -1013,6 +1014,7 @@ TEST_F(HybmConnBasedSegmentTest, LocalProviderRegistrationIsLimitedToA5Urma)
         auto options = MakeOptions();
         options.size = 0UL;
         options.dataOpType = testCase.protocol;
+        options.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
         options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
         HybmConnBasedSegment segment(options, 0);
         void *base = nullptr;
@@ -1113,6 +1115,7 @@ TEST_F(HybmConnBasedSegmentTest, ValidateOptions_RejectsInvalidNodeIdentityForHo
     auto options = MakeOptions();
     options.size = 0;
     options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    options.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
     HybmConnBasedSegment empty(options, 0);
     EXPECT_EQ(empty.ValidateOptions(), BM_NOT_INITIALIZED);
 
@@ -1125,6 +1128,23 @@ TEST_F(HybmConnBasedSegmentTest, ValidateOptions_RejectsInvalidNodeIdentityForHo
     options.identity.localIp[0] = 0U;
     HybmConnBasedSegment noLocal(options, 0);
     EXPECT_EQ(noLocal.ValidateOptions(), BM_NOT_INITIALIZED);
+}
+
+TEST_F(HybmConnBasedSegmentTest, ValidateOptions_HostComboOnlyValidatesInStandaloneMode)
+{
+    auto options = MakeOptions();
+    options.size = 0;
+    options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA);
+    HybmConnBasedSegment inProcess(options, 0);
+    EXPECT_EQ(inProcess.ValidateOptions(), BM_OK);
+    EXPECT_FALSE(inProcess.IsHostCombo());
+
+    options.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
+    options.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    HybmConnBasedSegment standalone(options, 0);
+    EXPECT_EQ(standalone.ValidateOptions(), BM_OK);
+    EXPECT_TRUE(standalone.IsHostCombo());
+    EXPECT_TRUE(standalone.IsHostProxy());
 }
 
 TEST_F(HybmConnBasedSegmentTest, ProviderShmPathIsStablePerIdentity)

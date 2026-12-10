@@ -38,8 +38,6 @@ _BENCHMARK_PROTOCOLS = (
     "host_rdma",
     "host_urma",
     "host_tcp",
-    "host_shm:device_rdma",
-    "host_shm:device_urma",
 )
 
 
@@ -253,8 +251,14 @@ def _add_benchmark_transport_args(benchmark):
         "--protocol",
         choices=_BENCHMARK_PROTOCOLS,
         default="auto",
-        help="communication protocol (default: auto; A2=device_rdma, A3=sdma, A5=device_urma). "
-        "Use host_shm:device_rdma or host_shm:device_urma for BM Provider/Proxy standalone deployment.",
+        help="communication protocol (default: auto; A2=device_rdma, A3=sdma, A5=device_urma)",
+    )
+    benchmark.add_argument(
+        "--deployment-mode",
+        choices=("in_process", "standalone"),
+        default="in_process",
+        help="BM deployment mode; standalone runs the memory provider and proxy in separate processes "
+        "(default: in_process)",
     )
     benchmark.add_argument(
         "--ip",

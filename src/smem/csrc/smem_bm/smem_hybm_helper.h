@@ -100,6 +100,12 @@ public:
     {
         return smemBmFlags & ~static_cast<uint64_t>(SMEM_BM_FLAG_PROXY | SMEM_BM_FLAG_PROVIDER);
     }
+
+    static inline hybm_deployment_mode TransHybmDeploymentMode(smem_bm_deployment_mode deploymentMode)
+    {
+        return deploymentMode == SMEM_BM_DEPLOYMENT_MODE_STANDALONE ? HYBM_DEPLOYMENT_MODE_STANDALONE
+                                                                    : HYBM_DEPLOYMENT_MODE_IN_PROCESS;
+    }
 };
 } // namespace smem
 } // namespace ock

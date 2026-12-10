@@ -452,18 +452,11 @@ Result HybmConnBasedSegment::MapLocalProviderShmInternal(const HostExportInfo &i
         return ret;
     }
 
-    constexpr auto shmUrmaMask = HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA;
-    if (socType_ == AscendSocType::ASCEND_950 && (options_.dataOpType & shmUrmaMask) == shmUrmaMask) {
-        void *dva = nullptr;
-        ret = DlHalApi::HalHostRegister(base, mapSize, HOST_MEM_MAP_DEV, logicDeviceId_, &dva);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("register proxy SHM failed, base:" << base << " size:" << mapSize
-                                                            << " device:" << logicDeviceId_ << " ret:" << ret);
-            HybmVaManager::GetInstance().RemoveOneVaInfo(info.gva);
-            (void)ReleaseProviderMapping(base, mapSize, options_.enable56BitsGva);
-            return ret;
-        }
-        localShmHalRegistered_ = true;
+    ret = RegisterLocalShmForUrma(base, mapSize, info);
+    if (ret != BM_OK) {
+        HybmVaManager::GetInstance().RemoveOneVaInfo(info.gva);
+        (void)ReleaseProviderMapping(base, mapSize, options_.enable56BitsGva);
+        return ret;
     }
     localShmBase_ = reinterpret_cast<uint8_t *>(base);
     localShmSize_ = mapSize;
@@ -478,6 +471,23 @@ Result HybmConnBasedSegment::MapLocalProviderShmInternal(const HostExportInfo &i
                 << " path:" << shmPath << " dev:" << file.dev << " ino:" << file.ino
                 << "; buffers in this pool used for cross-node "
                    "access must be registered via RegisterMemory.");
+    return BM_OK;
+}
+
+Result HybmConnBasedSegment::RegisterLocalShmForUrma(void *base, uint64_t mapSize, const HostExportInfo &info) noexcept
+{
+    if (socType_ != AscendSocType::ASCEND_950 || options_.deploymentMode != HYBM_DEPLOYMENT_MODE_STANDALONE ||
+        (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_URMA) == 0U) {
+        return BM_OK;
+    }
+    void *dva = nullptr;
+    auto ret = DlHalApi::HalHostRegister(base, mapSize, HOST_MEM_MAP_DEV, logicDeviceId_, &dva);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("register proxy SHM failed, base:" << base << " size:" << mapSize << " device:" << logicDeviceId_
+                                                        << " ret:" << ret);
+        return ret;
+    }
+    localShmHalRegistered_ = true;
     return BM_OK;
 }
 

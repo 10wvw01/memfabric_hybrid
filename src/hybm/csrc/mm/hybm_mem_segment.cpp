@@ -156,16 +156,17 @@ MemSegment::DramSegmentKind MemSegment::SelectDramSegmentKind(const MemSegmentOp
                                                               AscendSocType socType) noexcept
 {
     const bool hasHostShm = (options.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U;
-    const bool hasStandaloneTransport = (options.dataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK) != 0U;
     const bool isProxy = options.clusterRole == HYBM_CLUSTER_ROLE_PROXY;
+    const bool standalone = options.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE;
 
-    // Host-shm decides first: with a standalone transport it is the separated deployment (provider/proxy shared
-    // conn-based segment), otherwise it is a pure same-node shared-memory deployment. The proxy role does not
-    // override this, so "HOST_SHM only + PROXY" keeps using the host-shm segment.
-    if (hasHostShm) {
-        return hasStandaloneTransport ? DramSegmentKind::ConnBased : DramSegmentKind::HostShm;
+    // Standalone deployment always uses the conn-based segment (provider/proxy shared pool). HOST_SHM alone
+    // means an in-process same-node shared-memory segment; the proxy role only falls back when neither applies.
+    if (standalone) {
+        return DramSegmentKind::ConnBased;
     }
-    // Without HOST_SHM a proxy still needs conn-based segment (defensive: proxy without the combo config).
+    if (hasHostShm) {
+        return DramSegmentKind::HostShm;
+    }
     if (isProxy) {
         return DramSegmentKind::ConnBased;
     }

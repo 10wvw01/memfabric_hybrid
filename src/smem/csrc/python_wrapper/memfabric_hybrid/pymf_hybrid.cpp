@@ -247,7 +247,8 @@ public:
 
     static BigMemory *Create2(uint32_t id, uint64_t localDRAMSize, uint64_t localMaxDRAMSize, uint64_t localHBMSize,
                               uint64_t localMaxHBMSize, smem_bm_data_op_type dataOpType, bool enable56BitsGva,
-                              uint32_t flags, int shmFd, const std::string &tag, const std::string &tagOpInfo)
+                              uint32_t flags, int shmFd, const std::string &tag, const std::string &tagOpInfo,
+                              smem_bm_deployment_mode deploymentMode)
     {
         smem_bm_create_option_t option{};
         option.maxDramSize = localMaxDRAMSize;
@@ -275,6 +276,7 @@ public:
         }
         std::copy_n(tag.c_str(), tag.size() + 1U, option.tag);
         std::copy_n(tagOpInfo.c_str(), tagOpInfo.size() + 1U, option.tagOpInfo);
+        option.deploymentMode = deploymentMode;
 
         auto hd = smem_bm_create2(id, &option);
         if (hd == nullptr) {
@@ -494,7 +496,7 @@ whether to start config store, default true)")
         .def_readwrite("flags", &smem_shm_config_t::flags, "other flags, default 0");
 }
 
-void DefineBmConfig(py::module_ &m)
+void DefineBmEnums(py::module_ &m)
 {
     py::enum_<smem_bm_mem_type>(m, "BmMemType")
         .value("LOCAL_DEVICE", SMEM_MEM_TYPE_LOCAL_DEVICE, "memory type is on local DEVICE side.")
@@ -514,6 +516,15 @@ void DefineBmConfig(py::module_ &m)
         .value("G2G", SMEMB_COPY_G2G, "copy data from global space to global space")
         .value("AUTO", SMEMB_COPY_AUTO,
                "copy data automatically based on the memory type of the source and destination");
+
+    py::enum_<smem_bm_deployment_mode>(m, "BmDeploymentMode")
+        .value("IN_PROCESS", SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS, "proxy and memory provider run in the same process")
+        .value("STANDALONE", SMEM_BM_DEPLOYMENT_MODE_STANDALONE, "proxy and memory provider run in separate processes");
+}
+
+void DefineBmConfig(py::module_ &m)
+{
+    DefineBmEnums(m);
 
     py::class_<smem_bm_config_t>(m, "BmConfig")
         .def(py::init([]() {
@@ -633,7 +644,7 @@ Returns:
 get global virtual address created, it can be passed to kernel to data operations)");
 }
 
-void DefineBmClass(py::module_ &m)
+void DefineBmDataOpEnum(py::module_ &m)
 {
     py::enum_<smem_bm_data_op_type>(m, "BmDataOpType")
         .value("SDMA", SMEMB_DATA_OP_SDMA)
@@ -643,8 +654,10 @@ void DefineBmClass(py::module_ &m)
         .value("DEVICE_RDMA", SMEMB_DATA_OP_DEVICE_RDMA)
         .value("DEVICE_URMA", SMEMB_DATA_OP_DEVICE_URMA)
         .value("HOST_SHM", SMEMB_DATA_OP_HOST_SHM);
+}
 
-    // module method
+void DefineBmLifecycleMethods(py::module_ &m)
+{
     m.def("initialize", &BigMemory::Initialize, py::call_guard<py::gil_scoped_release>(), py::arg("store_url"),
           py::arg("world_size"), py::arg("device_id"), py::arg("config"), R"(
 Initialize smem big memory library.
@@ -677,7 +690,10 @@ Arguments:
     store_url(str): new configure store url, e.g. tcp://ip:port
 Returns:
     0 if successful, negative value for error)");
+}
 
+void DefineBmCreateMethods(py::module_ &m)
+{
     m.def("create", &BigMemory::Create, py::call_guard<py::gil_scoped_release>(), py::arg("id"),
           py::arg("local_dram_size"), py::arg("local_hbm_size") = 0, py::arg("data_op_type") = SMEMB_DATA_OP_SDMA,
           py::arg("flags") = 0, R"(
@@ -697,7 +713,7 @@ Arguments:
           py::arg("local_dram_size"), py::arg("max_dram_size"), py::arg("local_hbm_size") = 0,
           py::arg("max_hbm_size") = 0, py::arg("data_op_type") = SMEMB_DATA_OP_SDMA,
           py::arg("enable_56bits_gva") = false, py::arg("flags") = 0, py::arg("shm_fd") = -1, py::arg("tag") = "",
-          py::arg("tag_op_info") = "", R"(
+          py::arg("tag_op_info") = "", py::arg("deployment_mode") = SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS, R"(
 Create a big memory object locally after initialized.
 
 Arguments:
@@ -714,11 +730,19 @@ Arguments:
     flags(int):                  optional flags, default 0
     shm_fd(int):                 gva shared-memory file descriptor, default -1
     tag(str):                    tag of the current rank, default ""
-    tag_op_info(str):            data operation routes between tags, default "")");
+    tag_op_info(str):            data operation routes between tags, default ""
+    deployment_mode(BmDeploymentMode): deployment mode of the local service, default BmDeploymentMode.IN_PROCESS)");
+}
 
-    // big memory class
-    py::class_<BigMemory>(m, "BigMemory")
-        .def("join", &BigMemory::Join, py::call_guard<py::gil_scoped_release>(), py::arg("flags") = 0, R"(
+void DefineBmModuleMethods(py::module_ &m)
+{
+    DefineBmLifecycleMethods(m);
+    DefineBmCreateMethods(m);
+}
+
+void DefineBmClassLifecycle(py::class_<BigMemory> &cls)
+{
+    cls.def("join", &BigMemory::Join, py::call_guard<py::gil_scoped_release>(), py::arg("flags") = 0, R"(
 Join to global Big Memory space actively, after this, we operate on the global space.
 
 Arguments:
@@ -734,9 +758,13 @@ Alloc an extend memory for rank, all alloc memory must range in reserved memory.
 
 Arguments:
     mem_type(BmMemType): memory type, DEVICE or HOST, default is HOST
-    size(int): extend memory size)")
-        .def("local_mem_size", &BigMemory::LocalMemSize, py::call_guard<py::gil_scoped_release>(),
-             py::arg("mem_type") = SMEM_MEM_TYPE_DEVICE, R"(
+    size(int): extend memory size)");
+}
+
+void DefineBmClassQueryOps(py::class_<BigMemory> &cls)
+{
+    cls.def("local_mem_size", &BigMemory::LocalMemSize, py::call_guard<py::gil_scoped_release>(),
+            py::arg("mem_type") = SMEM_MEM_TYPE_DEVICE, R"(
 Get size of local memory that contributed to global space.
 
 Arguments:
@@ -766,9 +794,13 @@ Returns:
         .def("destroy", &BigMemory::Destroy, py::call_guard<py::gil_scoped_release>(), R"(
 Destroy the big memory handle.)")
         .def("get_rank_id_by_gva", &BigMemory::GetRankIdByGva, py::call_guard<py::gil_scoped_release>(), py::arg("gva"),
-             R"(Get rank id of gva that belongs to.)")
-        .def("register", &BigMemory::RegisterMem, py::call_guard<py::gil_scoped_release>(), py::arg("addr"),
-             py::arg("size"), R"(
+             R"(Get rank id of gva that belongs to.)");
+}
+
+void DefineBmClassDataOps(py::class_<BigMemory> &cls)
+{
+    cls.def("register", &BigMemory::RegisterMem, py::call_guard<py::gil_scoped_release>(), py::arg("addr"),
+            py::arg("size"), R"(
 register user mem.)")
         .def("unregister", &BigMemory::UnRegisterMem, py::call_guard<py::gil_scoped_release>(), py::arg("addr"), R"(
 unregister user mem.)")
@@ -790,6 +822,21 @@ Returns:
              py::arg("flags") = 0, py::arg("stream") = 0, R"(cop data with batch.)")
         .def("wait", &BigMemory::Wait, py::call_guard<py::gil_scoped_release>(), R"(
 Wait all issued async copy(s) finish.)");
+}
+
+void DefineBmClassMethods(py::module_ &m)
+{
+    py::class_<BigMemory> cls(m, "BigMemory");
+    DefineBmClassLifecycle(cls);
+    DefineBmClassQueryOps(cls);
+    DefineBmClassDataOps(cls);
+}
+
+void DefineBmClass(py::module_ &m)
+{
+    DefineBmDataOpEnum(m);
+    DefineBmModuleMethods(m);
+    DefineBmClassMethods(m);
 }
 } // namespace
 

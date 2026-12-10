@@ -63,6 +63,8 @@ public:
     }
 
     Result ValidateOptions() noexcept override;
+    Result ResolveStandaloneClusterRole() noexcept;
+    Result ValidateStandaloneClusterConstraints(uint32_t standaloneTransport) noexcept;
     Result ReserveMemorySpace(void **address) noexcept override;
     Result UnReserveMemorySpace() noexcept override;
     Result AllocLocalMemory(uint64_t size, MemSlicePtr &slice) noexcept override;
@@ -94,7 +96,7 @@ private:
     static void FreeAllocatedMemory(void *ptr, uint64_t size, MemAllocMethod allocMethod) noexcept;
 
     // Provider owns the shared pool; Proxy maps the local pool and records remote ranges.
-    // This mode requires HOST_SHM combined with a device transport.
+    // This mode requires standalone deployment with a device transport.
     std::string GetProviderShmFilePath(bool useHugetlbfs) const noexcept;
     Result MapProviderShm() noexcept;
     Result AcquireProviderShm(const std::string &shmPath) noexcept;
@@ -118,6 +120,7 @@ private:
     Result ImportHostProvider(uint32_t index, const HostExportInfo &info, std::vector<ImportEntryKind> &entryKinds,
                               ProviderShmFile &file) noexcept;
     Result MapLocalProviderShmInternal(const HostExportInfo &info, ProviderShmFile &file) noexcept;
+    Result RegisterLocalShmForUrma(void *base, uint64_t mapSize, const HostExportInfo &info) noexcept;
     Result VerifyMappedProviderShm(const HostExportInfo &info, ProviderShmFile &file) noexcept;
     Result OpenProviderShm(const std::string &shmPath, ProviderShmFile &file) noexcept;
     Result OpenProviderShmWithRetry(const std::string &shmPath, ProviderShmFile &file) noexcept;
