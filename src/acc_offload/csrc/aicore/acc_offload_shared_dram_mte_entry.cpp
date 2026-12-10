@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
 */
 #include <algorithm>
+#include "hybm_big_mem.h"
 #include "vendor/vendor_api.h"
 #include "acc_offload_shared_dram_mte_entry.h"
 
@@ -22,13 +23,9 @@ int32_t AccOffloadSharedDramMteEntry::RegisterMemory(const void *, uint64_t)
 
 int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &config)
 {
-    const auto soc = mf::VendorApi::Api()->GetSocName();
-    if (soc != mf::ASCEND_910C && soc != mf::ASCEND_950) {
-        OFFLOAD_LOG_ERROR("unsupported shared MTE SoC: " << static_cast<uint32_t>(soc));
-        return OFFLOAD_ERROR;
-    }
+    socType_ = mf::VendorApi::Api()->GetSocName();
     // Bind custom AICPU before importing A3 REMOTE_MAP mappings into the device address space.
-    if (soc == mf::ASCEND_910C) {
+    if (socType_ == mf::ASCEND_910C) {
         auto ret = AccOffloadLaunchApi::InitializeAicpu(config.deviceId);
         if (ret != OFFLOAD_OK) {
             OFFLOAD_LOG_WARN("initialize A3 custom AICPU failed, deviceId: " << config.deviceId << ", ret: " << ret);
@@ -44,6 +41,9 @@ int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &con
     options_.bmType = HYBM_TYPE_HOST_INITIATE;
     options_.memType = HYBM_MEM_TYPE_HOST;
     options_.bmDataOpType = HYBM_DOP_TYPE_MTE;
+    if (socType_ == mf::ASCEND_910B) {
+        options_.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_MTE | HYBM_DOP_TYPE_HOST_SHM);
+    }
     options_.rankCount = config.worldSize;
     options_.rankId = config.rankId;
     options_.devId = config.deviceId;
@@ -104,6 +104,11 @@ int32_t AccOffloadSharedDramMteEntry::GetDva(uint64_t hostPtr, uint64_t *dvaPtr)
         OFFLOAD_LOG_ERROR("device pointer output is null, hostPtr: " << hostPtr << ", entityId: " << entityId_);
         return OFFLOAD_ERROR;
     }
+
+    if (socType_ == mf::ASCEND_910B) {
+        return hybm_gva_to_va(hostPtr, HYBM_MEM_TYPE_DEVICE, dvaPtr);
+    }
+
     if (ValidateHostPointer(hostPtr) != OFFLOAD_OK) {
         return OFFLOAD_ERROR;
     }
@@ -142,6 +147,10 @@ int32_t AccOffloadSharedDramMteEntry::EntryGather(uint64_t dstPtr, uint64_t idsP
         OFFLOAD_LOG_ERROR("entry not initialized or no table registered"
                           << ", inited: " << inited_ << ", tableRegistered: " << entryTableRegistered_
                           << ", rankId: " << options_.rankId);
+        return OFFLOAD_ERROR;
+    }
+
+    if (socType_ == mf::ASCEND_910B) {
         return OFFLOAD_ERROR;
     }
 

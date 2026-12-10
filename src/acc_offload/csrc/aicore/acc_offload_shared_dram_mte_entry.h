@@ -42,6 +42,9 @@ public:
 
 protected:
     int32_t InitializePool(const offload_config_t &config) override;
+
+private:
+    uint32_t socType_{0};
 };
 
 } // namespace ock::offload

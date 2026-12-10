@@ -9,22 +9,19 @@ if (NOT CMAKE_BUILD_TYPE)
 endif ()
 
 if (NOT SOC_VERSION)
-    message(FATAL_ERROR "SOC_VERSION must be set, e.g. -DSOC_VERSION=ascend910_9382 (A3) or ascend950pr_9599 (A5)")
+    message(FATAL_ERROR "SOC_VERSION must be set, e.g. Ascend910B3 (A2), ascend910_9382 (A3) or ascend950pr_9599 (A5)")
 endif ()
 message(STATUS "acc_offload: SOC_VERSION = ${SOC_VERSION}")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/config_ascendc.cmake)
 
-set(KERNEL_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_entry_gather_descriptors.cpp)
-if (NOT SOC_VERSION MATCHES "^(Ascend910B|ascend910b)")
-    list(APPEND KERNEL_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_sparse_copy.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_group_pack_copy.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_kv_exchange.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_entry_gather.cpp
-    )
-endif ()
-ascendc_library(mf_accoffload_kernel STATIC ${KERNEL_SOURCES})
+ascendc_library(mf_accoffload_kernel STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_entry_gather_descriptors.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_sparse_copy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_group_pack_copy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_kv_exchange.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/acc_offload_entry_gather.cpp
+)
 
 ascendc_include_directories(mf_accoffload_kernel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

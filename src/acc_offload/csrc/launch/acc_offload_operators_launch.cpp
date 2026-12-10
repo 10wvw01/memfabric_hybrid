@@ -81,7 +81,6 @@ void AccOffloadTransportEntryGather(int32_t (*submit)(void *, uint64_t *, uint64
     at_npu::native::OpCommand::RunOpApiV2("acc_transport_entry_gather", callback);
 }
 
-#if !defined(ACC_SOC_VERSION_A2)
 void AccOffloadSparseCopy(uint64_t *srcPtrs, uint64_t *dstPtrs, uint32_t *lenPtrs, uint32_t *sizePtr, uint8_t devIdx)
 {
 #if defined(ACC_SOC_VERSION_A5)
@@ -169,5 +168,4 @@ void AccOffloadEntryGather(uint64_t dstPtr, uint64_t idsPtr, uint64_t countPtr, 
 
     at_npu::native::OpCommand::RunOpApiV2("acc_entry_gather", callback);
 }
-#endif
 }

@@ -262,7 +262,10 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
         hbmSegment_->UnReserveMemorySpace();
     }
     if (dramSegment_ != nullptr) {
-        dramSegment_->UnReserveMemorySpace();
+        auto ret = dramSegment_->UnReserveMemorySpace();
+        if (ret != BM_OK) {
+            return ret;
+        }
     }
     hbmGva_ = nullptr;
     dramGva_ = nullptr;
@@ -369,15 +372,13 @@ int32_t MemEntityDefault::RegisterLocalMemory(const void *ptr, uint64_t size, ui
     }
     MemSlicePtr realSlice;
     ret = segment->RegisterMemory(ptr, size, realSlice);
-    if (ret != 0) {
-        BM_LOG_ERROR("segment register slice with size: " << size << " failed: " << ret);
-        return ret;
-    }
+    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "segment register slice with size: " << size << " failed: " << ret);
 
     bool isHbm = realSlice->GetMemoryType() == HYBM_MEM_TYPE_DEVICE;
     BM_LOG_DEBUG("Hbm: " << isHbm << std::hex << ", addrs: 0x" << addr);
 
-    if (transportManager_ != nullptr) {
+    bool registerMr = transportManager_ != nullptr && !realSlice->transportRegistered_;
+    if (registerMr) {
         transport::TransportMemoryRegion mr;
         // Transport managers use HVA as the registration key. Device RDMA obtains DVA from VaManager when needed;
         // pure SDMA does not register an MR here.
@@ -393,6 +394,7 @@ int32_t MemEntityDefault::RegisterLocalMemory(const void *ptr, uint64_t size, ui
             }
             return ret;
         }
+        realSlice->transportRegistered_ = true;
     }
 
     slice = realSlice->ConvertToId();
@@ -1638,7 +1640,8 @@ static int CheckHostShmOptions(const hybm_options *options, uint32_t network) no
         BM_LOG_ERROR("HOST_SHM op type only supports DRAM shared memory without HBM");
         return BM_INVALID_PARAM;
     }
-    if (network == 0U && options->hostVASpace == 0U) {
+    bool mte = (options->bmDataOpType & HYBM_DOP_TYPE_MTE) != 0;
+    if (network == 0U && options->hostVASpace == 0U && !mte) {
         BM_LOG_ERROR("HOST_SHM op type requires non-zero host VASpace");
         return BM_INVALID_PARAM;
     }

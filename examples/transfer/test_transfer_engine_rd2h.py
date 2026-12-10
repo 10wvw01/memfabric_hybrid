@@ -268,6 +268,8 @@ def get_trans_backend():
         soc_name = acl.get_soc_name()
         if "Ascend910_95" in soc_name or "Ascend950" in soc_name:
             return TransDataOpType.DEVICE_URMA
+        if "Ascend910B" in soc_name:
+            return TransDataOpType.DEVICE_RDMA
         return TransDataOpType.SDMA
     except Exception:
         return TransDataOpType.SDMA

@@ -139,17 +139,14 @@ Result HybmHostShmSegment::AllocLocalMemory(uint64_t size, std::shared_ptr<MemSl
     auto gva = reinterpret_cast<uint64_t>(globalVirtualAddress_ + options_.maxSize * options_.rankId + allocatedSize_);
     slice = std::make_shared<MemSlice>(sliceCount_++, HYBM_MEM_TYPE_HOST, MEM_PT_TYPE_SVM, gva,
                                        reinterpret_cast<uint64_t>(sliceAddr), size);
-    slices_.emplace(slice->index_, slice);
-
-    uint64_t dva = 0;
-    auto ret = HybmVaManager::GetInstance().AddVaInfo(
-        {gva, dva, reinterpret_cast<uint64_t>(sliceAddr), size, HYBM_MEM_TYPE_HOST}, dva == 0);
+    void *registeredHva = nullptr;
+    auto ret = AddSliceMapping(gva, sliceAddr, size, false, registeredHva);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AddVaInfo failed for slice(idx:" << slice->index_ << "), ret:" << ret);
-        slices_.erase(slice->index_);
         slice = nullptr;
         return ret;
     }
+    slices_.emplace(slice->index_, MemSliceStatus{slice, registeredHva});
     allocatedSize_ += size;
     BM_LOG_INFO("allocate slice(idx:" << slice->index_ << ", size:" << slice->size_ << " va:" << sliceAddr << ").");
     return BM_OK;
@@ -243,7 +240,8 @@ Result HybmHostShmSegment::Mmap() noexcept
 
 Result HybmHostShmSegment::Unmap() noexcept
 {
-    for (auto gva : mappedGvaMem_) {
+    for (const auto &[gva, registeredHva] : mappedGvaMem_) {
+        UnregisterHost(registeredHva);
         HybmVaManager::GetInstance().RemoveOneVaInfo(gva);
     }
     mappedGvaMem_.clear();
@@ -279,6 +277,16 @@ bool HybmHostShmSegment::IsLocalRange(const void *begin, uint64_t size) const no
 void HybmHostShmSegment::FreeMemory() noexcept
 {
     (void)Unmap();
+    for (const auto &[index, status] : slices_) {
+        if (status.handle != nullptr) {
+            UnregisterHost(status.handle);
+            HybmVaManager::GetInstance().RemoveOneVaInfo(status.slice->gva_);
+        }
+    }
+    slices_.clear();
+    exportMap_.clear();
+    imports_.clear();
+    importedSources_.clear();
     if (localShmFd_ >= 0) {
         close(localShmFd_);
         localShmFd_ = -1;
@@ -305,7 +313,6 @@ void HybmHostShmSegment::FreeMemory() noexcept
 
 Result HybmHostShmSegment::RemoveImported(const std::vector<uint32_t> &ranks) noexcept
 {
-    auto ret = BM_OK;
     for (auto rankId : ranks) {
         RemapRemoteAsReserved(rankId);
         auto fdPos = importedShmFds_.find(rankId);
@@ -314,7 +321,7 @@ Result HybmHostShmSegment::RemoveImported(const std::vector<uint32_t> &ranks) no
             importedShmFds_.erase(fdPos);
         }
     }
-    return ret;
+    return BM_OK;
 }
 
 Result HybmHostShmSegment::RegisterMemory(const void *addr, uint64_t size, std::shared_ptr<MemSlice> &slice) noexcept
@@ -345,6 +352,7 @@ Result HybmHostShmSegment::ReleaseSliceMemory(const std::shared_ptr<MemSlice> &s
     if (pos == slices_.end() || pos->second.slice != slice) {
         return BM_INVALID_PARAM;
     }
+    UnregisterHost(pos->second.handle);
     HybmVaManager::GetInstance().RemoveOneVaInfo(slice->vAddress_, HVM_HVA);
     slices_.erase(pos);
     return BM_OK;
@@ -577,16 +585,15 @@ Result HybmHostShmSegment::MapImportedShm(const ShmExportInfo &im) noexcept
                                                          << " error:" << errno << " " << SafeStrError(errno));
         return BM_ERROR;
     }
-    mappedGvaMem_.insert(remoteGva);
-    auto ret = HybmVaManager::GetInstance().AddVaInfo(
-        {remoteGva, 0, reinterpret_cast<uint64_t>(remoteLva), im.size, HYBM_MEM_TYPE_HOST}, false,
-        AddressOwnership::Imported);
+    void *registeredHva = nullptr;
+    auto ret = AddSliceMapping(remoteGva, remoteLva, im.size, true, registeredHva);
     BM_LOG_INFO("MapImportedShm: ret:" << ret << " rankId=" << im.rankId << " addr=" << remoteGva << " size=" << im.size
                                        << " useHugetlbfs=" << im.useHugetlbfs << " fd=" << fd);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AddVaInfo failed for rank " << rankId);
         return ret;
     }
+    mappedGvaMem_.emplace(remoteGva, registeredHva);
     return BM_OK;
 }
 
@@ -594,15 +601,53 @@ Result HybmHostShmSegment::RemapRemoteAsReserved(uint32_t rankId) noexcept
 {
     auto gvaBase = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rankId;
     auto it = mappedGvaMem_.lower_bound(gvaBase);
-    auto st = it;
-    while (it != mappedGvaMem_.end() && *it < gvaBase + options_.maxSize) {
-        HybmVaManager::GetInstance().RemoveOneVaInfo(*it);
-        ++it;
-    }
-    if (st != it) {
-        mappedGvaMem_.erase(st, it);
+    while (it != mappedGvaMem_.end() && it->first < gvaBase + options_.maxSize) {
+        UnregisterHost(it->second);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(it->first);
+        it = mappedGvaMem_.erase(it);
     }
     return BM_OK;
+}
+
+Result HybmHostShmSegment::AddSliceMapping(uint64_t gva, void *hva, uint64_t size, bool imported,
+                                           void *&registeredHva) noexcept
+{
+    void *dva = nullptr;
+    const bool needDeviceMapping = size != 0 && (options_.dataOpType & HYBM_DOP_TYPE_MTE) != 0U;
+    if (needDeviceMapping) {
+        auto ret = DlHalApi::HalHostRegister(hva, size, HOST_MEM_MAP_DEV, logicDeviceId_, &dva);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HalHostRegister failed, device:" << logicDeviceId_ << " hva:" << hva << " size:" << size
+                                                           << " ret:" << ret);
+            return BM_ERROR;
+        }
+    }
+
+    auto ret = HybmVaManager::GetInstance().AddVaInfo(
+        {gva, reinterpret_cast<uint64_t>(dva), reinterpret_cast<uint64_t>(hva), size, HYBM_MEM_TYPE_HOST},
+        !imported && dva == nullptr, imported ? AddressOwnership::Imported : AddressOwnership::Local);
+
+    if (ret != BM_OK) {
+        if (needDeviceMapping) {
+            UnregisterHost(hva);
+        }
+        return ret;
+    }
+
+    registeredHva = dva == nullptr ? nullptr : hva;
+    return BM_OK;
+}
+
+void HybmHostShmSegment::UnregisterHost(void *hva) noexcept
+{
+    if (hva == nullptr) {
+        return;
+    }
+
+    auto ret = DlHalApi::HalHostUnregisterEx(hva, logicDeviceId_, HOST_MEM_MAP_DEV);
+    if (ret != 0) {
+        BM_LOG_ERROR("HalHostUnregisterEx failed, device:" << logicDeviceId_ << " hva:" << hva << " ret:" << ret);
+    }
 }
 
 void HybmHostShmSegment::CloseImportedShmFds() noexcept

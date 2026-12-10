@@ -17,7 +17,7 @@ import os.path
 
 import torch
 import torch.distributed as dist
-import torch_npu
+import torch_npu  # noqa: F401  # registers the NPU backend
 import memfabric_hybrid as mf
 from memfabric_hybrid import offload
 
@@ -38,7 +38,7 @@ time_with_npu_event = _timing.time_with_npu_event
 
 ONE_GIB = 1 << 30
 DEFAULT_WORLD_SIZE = 4
-CHIP_MAX_WORLD_SIZE = {"A3": 16, "A5": 8}
+CHIP_MAX_WORLD_SIZE = {"A2": 8, "A3": 16, "A5": 8}
 FALLBACK_MAX_WORLD_SIZE = 8
 DEFAULT_PORT = 23456
 K_DIM = 512
@@ -97,8 +97,15 @@ def _rank_main(rank_id: int, device_id: int, world_size: int, port: int, sync: m
     size_ptr = torch.tensor(size, dtype=torch.int32).npu()
     device = data['npu']['keys'][0].device
 
-    group = dist.init_process_group("hccl", init_method=f'tcp://127.0.0.1:{port}', rank=rank_id, world_size=world_size)
+    dist.init_process_group("hccl", init_method=f'tcp://127.0.0.1:{port}', rank=rank_id, world_size=world_size)
     dist.broadcast(src_ptrs, src=0)
+
+    chip_type = _detect_chip_type()
+    if chip_type == "A2":
+        hva = src_ptrs[0].item()
+        dva = offload.get_dva(hva)
+        if dva != hva:
+            src_ptrs.add_(dva - hva)
 
     total_bytes = sum(data['len']['keys']) + sum(data['len']['values'])
 

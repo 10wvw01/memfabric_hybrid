@@ -13,7 +13,6 @@
 #define MF_HYBRID_HYBM_HOST_SHM_SEGMENT_H
 
 #include <map>
-#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -87,6 +86,8 @@ private:
     Result MapLocalShm() noexcept;
     bool TryMapLocalMemfdHuge() noexcept;
     Result MapImportedShm(const ShmExportInfo &im) noexcept;
+    Result AddSliceMapping(uint64_t gva, void *hva, uint64_t size, bool imported, void *&registeredHva) noexcept;
+    void UnregisterHost(void *hva) noexcept;
     Result RemapRemoteAsReserved(uint32_t rankId) noexcept;
     void CloseImportedShmFds() noexcept;
     uint64_t ReserveLva(const ShmExportInfo &im) noexcept;
@@ -102,7 +103,7 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::set<uint64_t> mappedGvaMem_;
+    std::map<uint64_t, void *> mappedGvaMem_; // GVA -> HVA registered with HAL, or nullptr
     std::unordered_map<uint32_t, int> importedShmFds_;
     std::unordered_map<uint32_t, ImportedShmSource> importedSources_;
     int localShmFd_{-1};

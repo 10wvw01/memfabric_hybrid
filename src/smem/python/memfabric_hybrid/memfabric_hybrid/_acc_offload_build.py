@@ -11,7 +11,7 @@
 """acc_offload extend library (libmf_hybm_accoffload.so) build entry.
 
 Compiles the AscendC kernel + torch_npu launch adapter shipped inside the NPU
-wheel into a loadable extend library. A2 builds the descriptor kernel and transport launch adapter.
+wheel into a loadable extend library for A2, A3 or A5.
 Invoked via ``mfcli kernel install``;
 the environment must provide CANN (ASCEND_HOME_PATH), torch and torch_npu.
 """
