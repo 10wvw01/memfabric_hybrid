@@ -148,14 +148,6 @@ stages:
 
 
   stage_2:
-    name: SmokeTest
-    jobs:
-      Test_memfabric_smoke:
-        name: Test_memfabric_smoke
-        if: ${{ atomgit.event_name == 'Scheduler' || contains(env.RELEASE_ALLOWED_ACTORS, env.RELEASE_ACTOR) }}
-        uses: .gitcode/workflows/.e2e_memfabric.yml
-
-  stage_3:
     name: Archive
     jobs:
       JOB_memfabric_archive_arm:
@@ -269,3 +261,11 @@ stages:
                   --root "${WORKSPACE}/BeiMing_output/${component}" \
                   --component "${component}" --version "${version}" --nightly --apply
               done
+
+  stage_3:
+    name: SmokeTest
+    jobs:
+      Test_memfabric_smoke:
+        name: Test_memfabric_smoke
+        if: ${{ atomgit.event_name == 'Scheduler' || contains(env.RELEASE_ALLOWED_ACTORS, env.RELEASE_ACTOR) }}
+        uses: .gitcode/workflows/.e2e_memfabric.yml
