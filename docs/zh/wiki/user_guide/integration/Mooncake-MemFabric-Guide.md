@@ -280,7 +280,9 @@ python3 /tmp/check_tent_memfabric.py
 
 1. 预检通过后仍需在实际业务中验证数据读写和传输性能。
 2. `MF_PROTOCOL` 应根据硬件和部署方式选择 `device_rdma` 或 `device_sdma`。
-3. `mooncake` 本体、Tent 扩展和 MemFabric 运行时库应来自预期安装位置，避免混合加载。
+3. `mooncake` 本体、Tent 扩展和 MemFabric 运行时库应来自预期安装位置，避免混合加载。缺少 `libmf_smem.so` 或它不在 `LD_LIBRARY_PATH` 中时，传输后端会报 `DeviceNotFound: libmf_smem.so unavailable`。
+4. 使用 Mooncake Store（包括 Store 池化场景）且 `MF_PROTOCOL` 不为 `device_sdma` 时，建议按第 3.4 节配置大页内存（`MC_STORE_USE_HUGEPAGE`、`MC_STORE_HUGEPAGE_SIZE`）。未开启大页或大小与系统 `Hugepagesize` 不一致时，Store 的内存注册可能失败，表现为启动报错或数据写入异常，传输性能也可能下降。
+5. MemFabric Transport 的日志级别跟随 Tent 配置中的 `log_level`，不需要单独设置环境变量。
 
 ---
 
@@ -354,6 +356,35 @@ export PYTHONPATH="${SP}:${PYTHONPATH}"
 ```
 
 `MEMFABRIC_LIB_DIR` 用于定位 `libmf_smem.so` 等运行时库。
+
+### 3.4 Mooncake Store 大页配置
+
+在 Mooncake Store（包括 Store 池化场景）时，非 `device_sdma` 协议建议开启大页内存配置，否则内存注册可能失败或者影响传输性能。此时需要额外配置以下两个环境变量。
+
+```bash
+export MC_STORE_USE_HUGEPAGE=1
+export MC_STORE_HUGEPAGE_SIZE=2MB
+```
+
+`MC_STORE_HUGEPAGE_SIZE` 可选 `2MB`、`512MB` 或 `1GB`（默认 `2MB`），取值必须与系统实际分配的大页大小一致。先查询系统的大页大小和预留情况。
+
+```bash
+grep -E '^(HugePages_|Hugepagesize:|Hugetlb:)' /proc/meminfo
+ls /sys/kernel/mm/hugepages/
+```
+
+`Hugepagesize` 即系统大页大小，例如 `2048 kB` 对应 `2MB`，`1048576 kB` 对应 `1GB`。`HugePages_Total` 或 `HugePages_Free` 为 0 时需要先预留大页，以 2MB 大页为例（页数按实际需求计算，如 200GB 需要 102400 页）。
+
+```bash
+# 分配 2MB 大页
+echo 102400 > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
+
+# 持久化，避免重启后失效
+echo 'vm.nr_hugepages = 102400' > /etc/sysctl.d/99-hugepages.conf
+sysctl -p /etc/sysctl.d/99-hugepages.conf
+```
+
+使用 512MB 大页时，对应路径为 `/sys/kernel/mm/hugepages/hugepages-524288kB/nr_hugepages`。若启动时报 `mmap failed, errno=12 (Cannot allocate memory)`，说明大页不足，需要按上述方法增加预留页数。
 
 ---
 
