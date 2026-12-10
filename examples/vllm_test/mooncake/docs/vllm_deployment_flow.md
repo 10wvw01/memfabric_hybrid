@@ -6,7 +6,7 @@
 
 本文档整理 mooncake 路线 vLLM 测试部署的完整流程，按执行顺序拆解每一步的具体命令、命令作用与关键参数含义。
 
-入口是 `scripts/run.sh` 一键全流程，内部按 7 个 step 串联；vLLM 启动逻辑在 `tests/demo_vllm_pd.py` 和 `tests/demo_vllm_ttft.py` 里。
+入口是 `scripts/run.sh` 一键全流程，内部按 7 个 step 串联；vLLM 启动逻辑在 `cases/python/mooncake/integration/vllm_integration_test.py` 和 `cases/python/mooncake/integration/vllm_ttft_test.py` 里。
 
 ## Step 1 — 拉取三仓源码
 
@@ -157,9 +157,9 @@ export MF_LOG_LEVEL=1
 
 export LD_LIBRARY_PATH="$MEMFABRIC_OUTPUT/aarch64-linux/lib64:$MEMFABRIC_OUTPUT/smem/lib64:$MEMFABRIC_OUTPUT/hybm/lib64:$MEMFABRIC_OUTPUT/acc_links/lib64:$MEMFABRIC_OUTPUT/acc_offload/lib64:$MOONCAKE_BUILD/mooncake-common:$MOONCAKE_BUILD/mooncake-transfer-engine/src/transport/mf_transport:${LD_LIBRARY_PATH:-}"
 
-python3 -u tests/demo_pd_transfer.py            # 全部 10 个
+python3 -u cases/python/mooncake/workload/pd_transfer_test.py            # 全部 10 个
 # 或单个
-python3 -u tests/demo_pd_transfer.py single_write
+python3 -u cases/python/mooncake/workload/pd_transfer_test.py single_write
 ```
 
 - 每个测试启动两个 Python 进程：Sender（`MF_SMEM_TRANS_ROLE=Prefill`, rank 0）+ Receiver（`MF_SMEM_TRANS_ROLE=Decode`, rank 1），通过 `/tmp/mf_pd/` 文件协调握手，`numpy.array_equal` 校验数据。
@@ -179,7 +179,7 @@ python3 -u tests/demo_pd_transfer.py single_write
 
 ## Step 7 — 启动 vLLM（4 种模式，命令各不同）
 
-`demo_vllm_pd.py:62-127` 构造命令，`build_env` 注入 MF 库路径和 bootstrap 端口。4 个测试场景的启动命令分别如下。
+`vllm_integration_test.py:62-127` 构造命令，`build_env` 注入 MF 库路径和 bootstrap 端口。4 个测试场景的启动命令分别如下。
 
 ### 7.1 vllm_baseline（无 KV transfer，验证模型能加载推理）
 
@@ -253,23 +253,14 @@ python3 /vllm-workspace/vllm/examples/disaggregated/mooncake_connector/mooncake_
 LD_LIBRARY_PATH=<MF + mooncake store 路径>:$LD_LIBRARY_PATH \
 $WORK_DIR/mooncake/build/mooncake-store/src/mooncake_master --port=50051 --logtostderr=1 &
 
-# 生成 mooncake 配置 JSON
-cat > /tmp/vllm_test_logs/mooncake_config.json <<'EOF'
-{
-  "mode": "embedded",
-  "metadata_server": "P2PHANDSHAKE",
-  "master_server_address": "127.0.0.1:50051",
-  "global_segment_size": "2GB",
-  "local_buffer_size": "1GB",
-  "protocol": "mf",
-  "device_name": "",
-  "enable_offload": false
-}
-EOF
+# 静态 mooncake 配置（cases/config/mooncake_config.json，内容如下）
+#   "mode": "embedded", "metadata_server": "P2PHANDSHAKE",
+#   "master_server_address": "127.0.0.1:50051", "protocol": "mf",
+#   "global_segment_size": "2GB", "local_buffer_size": "1GB"
 
 # 起 vLLM（关键：LD_PRELOAD libub_allocator.so，否则 store.so 有 undefined symbol）
 ASCEND_RT_VISIBLE_DEVICES=0 \
-MOONCAKE_CONFIG_PATH=/tmp/vllm_test_logs/mooncake_config.json \
+MOONCAKE_CONFIG_PATH=cases/config/mooncake_config.json \
 MF_SMEM_TYPE=bm MF_SMEM_TRANS_ROLE=Prefill \
 VLLM_SERVER_DEV_MODE=1 \
 VLLM_LOGGING_LEVEL=DEBUG \
@@ -285,7 +276,7 @@ python3 -m vllm.entrypoints.openai.api_server \
 关键参数答疑：
 
 - `MooncakeStoreConnector`（不是 `MooncakeConnector`）：走 store 模式，KV cache offload 到分布式存储池，不是 P2P 直传。
-- `MOONCAKE_CONFIG_PATH`：指向上面写的 JSON，`protocol=mf` + `master_server_address` 指向刚起的 master。
+- `MOONCAKE_CONFIG_PATH`：指向静态配置 `cases/config/mooncake_config.json`，`protocol=mf` + `master_server_address` 指向刚起的 master。
 - `MF_SMEM_TYPE=bm`：让 HYBM 用 SMEM_BM 模式分配 DRAM 段，store 才能用 HYBM 管理的 CPU 内存池做 KV offload。
 - `LD_PRELOAD libub_allocator.so`：store.so 引用了 `ub_allocate_memory` / `ub_free_memory` 符号但没链接，必须 preload 这个 .so。
 - `VLLM_SERVER_DEV_MODE=1`：启用 `POST /reset_prefix_cache` dev API，第二次请求前清 vLLM 本地缓存（不清 store），强制走 store hit。
@@ -297,11 +288,11 @@ python3 -m vllm.entrypoints.openai.api_server \
 由 `run.sh:390-449`（`step_ttft_test`）：
 
 ```bash
-python3 -u tests/demo_vllm_ttft.py
+python3 -u cases/python/mooncake/integration/vllm_ttft_test.py
 # 或单场景
-python3 -u tests/demo_vllm_ttft.py ttft_baseline
-python3 -u tests/demo_vllm_ttft.py ttft_store_hit
-python3 -u tests/demo_vllm_ttft.py ttft_offload
+python3 -u cases/python/mooncake/integration/vllm_ttft_test.py ttft_baseline
+python3 -u cases/python/mooncake/integration/vllm_ttft_test.py ttft_store_hit
+python3 -u cases/python/mooncake/integration/vllm_ttft_test.py ttft_offload
 ```
 
 三个场景的 vLLM 启动命令复用 Step 7 的模式，区别在请求侧：
