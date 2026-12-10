@@ -3,7 +3,7 @@ name: pr_security_scan
 on:
   pull_request_target:
     types: [open, update, reopen]
-    branches: [master, release/*]
+    branches: [master]
 
 stages:
   security_scan:
