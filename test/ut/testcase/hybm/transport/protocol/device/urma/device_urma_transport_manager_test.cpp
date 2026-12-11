@@ -1665,8 +1665,8 @@ TEST(DeviceUrmaTransportManagerTest, PrepareCreatesThreadChannelAndImportsMemKey
     EXPECT_EQ(manager.Prepare(options), BM_OK);
     EXPECT_EQ(g_lastHcommChannelQos, 0U);
     auto &state = manager.remoteRanks_[1];
-    EXPECT_EQ(state.thread, MOCK_THREAD);
-    EXPECT_EQ(state.channel, MOCK_CHANNEL);
+    EXPECT_EQ(state.channels.front().thread, MOCK_THREAD);
+    EXPECT_EQ(state.channels.front().channel, MOCK_CHANNEL);
     ASSERT_EQ(state.imports.size(), 1U);
     EXPECT_EQ(state.imports.front().memTag, MOCK_MEM_TAG);
     EXPECT_EQ(state.imports.front().addr, MOCK_REMOTE_ADDR);
@@ -2346,8 +2346,8 @@ TEST(DeviceUrmaTransportManagerTest, PrepareFailsWhenCreatingThreadOrChannel)
 
     DlHcommApi::gHcommChannelCreate = MockHcommChannelCreateZero;
     EXPECT_EQ(manager.Prepare(options), BM_DL_FUNCTION_FAILED);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, 0U);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, 0U);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, 0U);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, 0U);
 }
 
 TEST(DeviceUrmaTransportManagerTest, ConnectRankPollsInProgressUntilReady)
@@ -2380,8 +2380,8 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankPollsInProgressUntilReady)
     EXPECT_EQ(g_getStatusCallCount, 0UL);
     EXPECT_EQ(manager.ConnectRank(1U), BM_OK);
     EXPECT_EQ(g_getStatusCallCount, 3UL); // 两次 IN_PROGRESS + 一次 READY
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(manager.RemoveRanks({1U}), BM_OK);
 }
 
@@ -2411,14 +2411,14 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankUsesRdmaTimeoutAndKeepsResources
     manager.opened_ = true;
     manager.rankId_ = 0U;
     manager.rankCount_ = 2U;
-    manager.remoteRanks_[1].channel = MOCK_CHANNEL;
-    manager.remoteRanks_[1].thread = MOCK_THREAD;
+    manager.remoteRanks_[1].channels.front().channel = MOCK_CHANNEL;
+    manager.remoteRanks_[1].channels.front().thread = MOCK_THREAD;
     g_channelDestroyCallCount = 0;
     g_threadFreeCallCount = 0;
 
     EXPECT_EQ(manager.ConnectRank(1U), BM_TIMEOUT);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(g_channelDestroyCallCount, 0);
     EXPECT_EQ(g_threadFreeCallCount, 0);
     GlobalMockObject::reset();
@@ -2472,8 +2472,8 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankGetStatusApiFailureKeepsChannelA
     EXPECT_EQ(manager.ConnectRank(1U), BM_DL_FUNCTION_FAILED);
     EXPECT_EQ(g_channelDestroyCallCount, 0);
     EXPECT_EQ(g_threadFreeCallCount, 0);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(manager.RemoveRanks({1U}), BM_OK);
 }
 
@@ -2507,8 +2507,8 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankGetStatusFailedKeepsChannelAndTh
     EXPECT_EQ(manager.ConnectRank(1U), BM_NOT_CONNECTED);
     EXPECT_EQ(g_channelDestroyCallCount, 0);
     EXPECT_EQ(g_threadFreeCallCount, 0);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(manager.RemoveRanks({1U}), BM_OK);
 }
 
@@ -2542,8 +2542,8 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankGetStatusTimeoutKeepsChannelAndT
     EXPECT_EQ(manager.ConnectRank(1U), BM_TIMEOUT);
     EXPECT_EQ(g_channelDestroyCallCount, 0);
     EXPECT_EQ(g_threadFreeCallCount, 0);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(manager.RemoveRanks({1U}), BM_OK);
 }
 
@@ -2577,8 +2577,8 @@ TEST(DeviceUrmaTransportManagerTest, ConnectRankGetStatusUnknownKeepsChannelAndT
     EXPECT_EQ(manager.ConnectRank(1U), BM_DL_FUNCTION_FAILED);
     EXPECT_EQ(g_channelDestroyCallCount, 0);
     EXPECT_EQ(g_threadFreeCallCount, 0);
-    EXPECT_EQ(manager.remoteRanks_[1].channel, MOCK_CHANNEL);
-    EXPECT_EQ(manager.remoteRanks_[1].thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[1].channels.front().thread, MOCK_THREAD);
     EXPECT_EQ(manager.RemoveRanks({1U}), BM_OK);
 }
 
@@ -2619,13 +2619,13 @@ TEST(DeviceUrmaTransportManagerTest, UpdateRankOptionsFallsBackForNewRankAndChec
     fallbackOptions.options.emplace(2, std::move(fallbackInfo));
     EXPECT_EQ(manager.UpdateRankOptions(fallbackOptions), BM_OK);
     ASSERT_TRUE(manager.remoteRanks_.count(2) != 0);
-    EXPECT_EQ(manager.remoteRanks_[2].thread, MOCK_THREAD);
-    EXPECT_EQ(manager.remoteRanks_[2].channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[2].channels.front().thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[2].channels.front().channel, MOCK_CHANNEL);
 
-    manager.remoteRanks_[2].channel = 0;
+    manager.remoteRanks_[2].channels.front().channel = 0;
     EXPECT_EQ(manager.UpdateRankOptions(fallbackOptions), BM_OK);
-    EXPECT_EQ(manager.remoteRanks_[2].thread, MOCK_THREAD);
-    EXPECT_EQ(manager.remoteRanks_[2].channel, MOCK_CHANNEL);
+    EXPECT_EQ(manager.remoteRanks_[2].channels.front().thread, MOCK_THREAD);
+    EXPECT_EQ(manager.remoteRanks_[2].channels.front().channel, MOCK_CHANNEL);
 }
 
 TEST(DeviceUrmaTransportManagerTest, CloseDeviceReleasesRemoteLocalAndDeviceResources)
@@ -2675,8 +2675,8 @@ TEST(DeviceUrmaTransportManagerTest, CloseDeviceReleasesRemoteLocalAndDeviceReso
     notifyResource.notifyHcommHandle.push_back(notifyHandle);
 
     auto &state = manager.remoteRanks_[1];
-    state.channel = MOCK_CHANNEL;
-    state.thread = MOCK_THREAD;
+    state.channels.front().channel = MOCK_CHANNEL;
+    state.channels.front().thread = MOCK_THREAD;
     DeviceUrmaTransportManager::RemoteRegistration remote{};
     remote.addr = MOCK_REMOTE_ADDR;
     remote.size = MOCK_SIZE;
@@ -2845,8 +2845,8 @@ TEST(DeviceUrmaTransportManagerTest, SynchronizeNoOpsSucceeds)
     DeviceUrmaTransportManager manager;
     manager.opened_ = true;
     auto &state = manager.remoteRanks_[0];
-    state.channel = MOCK_CHANNEL;
-    state.thread = MOCK_THREAD;
+    state.channels.front().channel = MOCK_CHANNEL;
+    state.channels.front().thread = MOCK_THREAD;
     EXPECT_EQ(manager.Synchronize(0), BM_OK);
 }
 
@@ -4350,8 +4350,8 @@ TEST_F(DeviceUrmaDescriptorTest, SingleRankTransfersStorageAndPreservesMixedDesc
 {
     constexpr uint32_t REMOTE_RANK = 1U;
     auto &state = manager.remoteRanks_[REMOTE_RANK];
-    state.thread = MOCK_THREAD;
-    state.channel = MOCK_CHANNEL;
+    state.channels.front().thread = MOCK_THREAD;
+    state.channels.front().channel = MOCK_CHANNEL;
     descriptors[REMOTE_RANK] = {MakeTransferDescriptor(false), MakeTransferDescriptor(true)};
     const auto original = descriptors.at(REMOTE_RANK);
     const auto *originalData = descriptors.at(REMOTE_RANK).data();
@@ -4373,8 +4373,8 @@ TEST_F(DeviceUrmaDescriptorTest, MultipleRanksKeepStorageAndFlattenInRankOrder)
     constexpr uint32_t SECOND_RANK = 2U;
     for (uint32_t rank : {SECOND_RANK, FIRST_RANK}) {
         auto &state = manager.remoteRanks_[rank];
-        state.thread = MOCK_THREAD;
-        state.channel = MOCK_CHANNEL;
+        state.channels.front().thread = MOCK_THREAD;
+        state.channels.front().channel = MOCK_CHANNEL;
     }
     descriptors[SECOND_RANK] = {MakeTransferDescriptor(true, MOCK_LOCAL_ADDR + MOCK_SIZE)};
     descriptors[FIRST_RANK] = {MakeTransferDescriptor(false), MakeTransferDescriptor(true)};
@@ -5321,8 +5321,8 @@ TEST(DeviceUrmaTransportManagerTest, ChannelNamesMatchPeersAndSeparateEngineInst
         HybmTransPrepareOptions options{};
         options.options[1].privateData = MakePrivateData(peer);
         EXPECT_EQ(manager.Prepare(options), BM_OK);
-        const auto name = manager.remoteRanks_[1].channelName;
-        EXPECT_STREQ(manager.remoteRanks_[1].channelDesc.channelName, name.c_str());
+        const auto name = manager.remoteRanks_[1].channels.front().name;
+        EXPECT_STREQ(manager.remoteRanks_[1].channels.front().desc.channelName, name.c_str());
         EXPECT_FALSE(name.empty());
         EXPECT_LT(name.size(), 192U);
         return name;
@@ -5362,7 +5362,7 @@ TEST(DeviceUrmaTransportManagerTest, StandaloneChannelRoleAndPortIgnoreRankOrder
             manager.EnableStandaloneLifecycle(provider);
             const auto peerRank = 1U - localRank;
             ASSERT_EQ(manager.Prepare(MakeSingleRankPrepareOptions(peerRank), channelPort), BM_OK);
-            const auto &desc = manager.remoteRanks_.at(peerRank).channelDesc;
+            const auto &desc = manager.remoteRanks_.at(peerRank).channels.front().desc;
             EXPECT_EQ(desc.role, provider ? HCOMM_SOCKET_ROLE_SERVER : HCOMM_SOCKET_ROLE_CLIENT);
             EXPECT_EQ(desc.port, channelPort);
         }
@@ -5379,7 +5379,7 @@ TEST(DeviceUrmaTransportManagerTest, FusedChannelKeepsRankBasedRoleAndDefaultPor
         manager.rankId_ = localRank;
         const auto peerRank = 1U - localRank;
         ASSERT_EQ(manager.Prepare(MakeSingleRankPrepareOptions(peerRank)), BM_OK);
-        const auto &desc = manager.remoteRanks_.at(peerRank).channelDesc;
+        const auto &desc = manager.remoteRanks_.at(peerRank).channels.front().desc;
         EXPECT_EQ(desc.role, localRank > peerRank ? HCOMM_SOCKET_ROLE_CLIENT : HCOMM_SOCKET_ROLE_SERVER);
         EXPECT_EQ(desc.port, 0U);
     }
@@ -5513,15 +5513,16 @@ TEST(DeviceUrmaTransportManagerTest, OffloadPrepareConsumesHostEndpointMetadata)
 
     const auto &peer = device.remoteRanks_.at(0U);
     EXPECT_EQ(peer.remoteHostId, 0U);
-    EXPECT_EQ(peer.channelDesc.remoteEndpoint.loc.locType, ENDPOINT_LOC_TYPE_HOST);
-    EXPECT_EQ(peer.channelDesc.remoteEndpoint.loc.host.id, 0U);
-    EXPECT_EQ(peer.channelDesc.role, HCOMM_SOCKET_ROLE_CLIENT);
-    EXPECT_EQ(peer.channelDesc.port, host.localListenPort_);
+    EXPECT_EQ(peer.channels.front().desc.remoteEndpoint.loc.locType, ENDPOINT_LOC_TYPE_HOST);
+    EXPECT_EQ(peer.channels.front().desc.remoteEndpoint.loc.host.id, 0U);
+    EXPECT_EQ(peer.channels.front().desc.role, HCOMM_SOCKET_ROLE_CLIENT);
+    EXPECT_EQ(peer.channels.front().desc.port, host.localListenPort_);
     EXPECT_EQ(peer.remoteEndpointDesc.processId, 123U);
     EXPECT_EQ(peer.remoteEndpointDesc.instanceId, 456U);
-    EXPECT_EQ(peer.channelName, UrmaChannelSessionName(host.localEndpointDesc_, device.localEndpointDesc_[0]));
-    EXPECT_EQ(peer.thread, MOCK_THREAD);
-    EXPECT_EQ(peer.channel, MOCK_CHANNEL);
+    EXPECT_EQ(peer.channels.front().name,
+              UrmaChannelSessionName(host.localEndpointDesc_, device.localEndpointDesc_[0]));
+    EXPECT_EQ(peer.channels.front().thread, MOCK_THREAD);
+    EXPECT_EQ(peer.channels.front().channel, MOCK_CHANNEL);
 }
 
 TEST(DeviceUrmaTransportManagerTest, PrepareDeviceCopyBindsImportedPoolAndReusesResources)

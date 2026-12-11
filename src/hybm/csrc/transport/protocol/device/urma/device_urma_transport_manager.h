@@ -183,13 +183,7 @@ private:
         UrmaEndpointDesc remoteEndpointDesc{};
         uint32_t remoteHostId{UINT32_MAX};
         bool hasEndpointDesc{false};
-        // 本 rank 侧用于与该 peer 通信的 channel 描述符
-        HcommChannelDesc channelDesc{};
-        std::string channelName; // Keep channelDesc.channelName valid until channel destruction.
-        // 本 rank 侧用于与该 peer 通信的 channel handle
-        HcommChannelHandle channel{0};
-        // 本 rank 侧用于与该 peer 通信的 thread
-        HcommThreadHandle thread{0};
+        std::vector<UrmaPeerChannel> channels{1};
         std::vector<RemoteRegistration> imports{};
         // Remote peer's notify record address (from TransportMemoryKey header during
         // ImportRemoteMemKeysLocked). Used as remote_flag_addr in kernel launch args.
@@ -297,14 +291,19 @@ private:
     std::unique_ptr<UrmaGatherResources> gather_;
 
     struct UrmaDeviceCopyResources {
-        HybmUrmaDeviceCopyContext hostContext{};
+        uint32_t rankId{};
+        uint64_t poolBase{};
+        uint64_t poolSize{};
+        std::vector<NotifyResource *> notifies;
         void *deviceAllocation{nullptr};
         HybmUrmaDeviceCopyContext *deviceContext{nullptr};
-        NotifyResource *notify{nullptr};
         aclrtFuncHandle function{nullptr};
         bool submissionFailed{false};
     };
 
+    Result BindDeviceCopyPoolLocked(const RemoteRankState &peer, uint32_t rankId, uint64_t poolBase, uint64_t poolSize);
+    Result AllocateDeviceCopyStorage(UrmaDeviceCopyResources &resources, size_t bytes, size_t counterBytes);
+    Result InitDeviceCopyLanes(const RemoteRankState &peer, uint64_t importedBase, UrmaDeviceCopyResources &resources);
     void ReleaseDeviceCopyResources(UrmaDeviceCopyResources &resources);
     void CleanupDeviceCopyResourcesLocked();
     std::unique_ptr<UrmaDeviceCopyResources> deviceCopy_;
@@ -336,6 +335,12 @@ private:
                                      const std::vector<TransportMemoryKey> &memKeys);
 
     // Prepare/rank/connection/private data
+    Result PreparePeerChannelsLocked(uint32_t peerRank, const TransportPrivateData &privateData, uint16_t channelPort,
+                                     std::set<uint32_t> &pendingRanks);
+    HcommChannelDesc BuildPeerChannelDesc(uint32_t peerRank, const UrmaHostEndpointDesc &peer,
+                                          uint16_t channelPort) const;
+    Result CreatePeerChannelsLocked(RemoteRankState &state, uint32_t peerRank, const UrmaHostEndpointDesc &peer,
+                                    uint16_t channelPort, std::set<uint32_t> &pendingRanks);
     void RollbackPendingPrepareResourcesLocked(const std::set<uint32_t> &peerRanks);
     Result RemoveRankLocked(uint32_t rankId);
 
@@ -458,6 +463,7 @@ private:
     UrmaProtocol protocol_{UrmaProtocol::RESERVED};
     UrmaProtocol protocolOverride_{UrmaProtocol::RESERVED};
     TransportOptions options_{};
+    uint32_t peerChannelCount_{1};
     uint64_t instanceId_{0};
     bool cleanupFailed_{false};
     HcommApiWrapper hcommApi_;

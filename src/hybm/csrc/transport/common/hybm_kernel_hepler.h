@@ -44,7 +44,8 @@ Result LoadDeviceKernelAndGetHandles(DeviceKernelNames &names, aclrtBinHandle &b
 // Common AICPU kernel launch sequence: ArgsInit/Append/Finalize + LaunchKernelWithConfig.
 // Shared by the HCOMM/URMA batch path (device_kernel_helper.h) and the native RDMA path
 // (rdma_aicpu_helper.h). Returns the first non-OK ret without logging; callers log with context.
-Result LaunchAicpuKernel(aclrtFuncHandle funcHandle, void *stream, const void *args, size_t argsBytes);
+Result LaunchAicpuKernel(aclrtFuncHandle funcHandle, void *stream, const void *args, size_t argsBytes,
+                         uint32_t blockDim = 1);
 
 } // namespace device
 } // namespace transport

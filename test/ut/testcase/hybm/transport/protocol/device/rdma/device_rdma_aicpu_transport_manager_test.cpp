@@ -967,7 +967,8 @@ TEST_F(RdmaAicpuMockTest, DeviceCopyLaunchesOneTaskForMultiplePeers)
         .will(returnValue(BM_OK));
     MOCKER(&LaunchAicpuKernel)
         .expects(once())
-        .will(invoke(+[](aclrtFuncHandle, void *, const void *parameters, size_t bytes) -> int32_t {
+        .will(invoke(+[](aclrtFuncHandle, void *, const void *parameters, size_t bytes, uint32_t blockDim) -> int32_t {
+            EXPECT_EQ(blockDim, 1U);
             EXPECT_EQ(bytes, sizeof(aicpu::RdmaSparseCopyArgs));
             const auto &args = *static_cast<const aicpu::RdmaSparseCopyArgs *>(parameters);
             EXPECT_EQ(args.peerCount, 2U);

@@ -114,7 +114,8 @@ Result LoadDeviceKernelAndGetHandles(DeviceKernelNames &names, aclrtBinHandle &b
     return BM_OK;
 }
 
-Result LaunchAicpuKernel(aclrtFuncHandle funcHandle, void *stream, const void *args, size_t argsBytes)
+Result LaunchAicpuKernel(aclrtFuncHandle funcHandle, void *stream, const void *args, size_t argsBytes,
+                         uint32_t blockDim)
 {
     if (funcHandle == nullptr || stream == nullptr) {
         return BM_INVALID_PARAM;
@@ -140,7 +141,7 @@ Result LaunchAicpuKernel(aclrtFuncHandle funcHandle, void *stream, const void *a
     aclrtLaunchKernelCfg cfg{};
     cfg.attrs = &attr;
     cfg.numAttrs = 1;
-    return VendorApi::Api()->LaunchKernelWithConfig(funcHandle, 1U, stream, &cfg, argsHandle, nullptr);
+    return VendorApi::Api()->LaunchKernelWithConfig(funcHandle, blockDim, stream, &cfg, argsHandle, nullptr);
 }
 
 } // namespace device

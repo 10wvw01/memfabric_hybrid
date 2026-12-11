@@ -83,13 +83,11 @@ private:
 
     struct RemoteRankState {
         UrmaEndpointDesc endpointDesc{};
-        HcommChannelDesc channelDesc{};
-        ChannelHandle channel{0};
-        std::string channelName;
+        std::vector<UrmaPeerChannel> channels{1};
     };
 
     Result BuildLocalHostEndpointDescLocked(UrmaEndpointDesc &endpoint) const;
-    Result ResolvePhysicalDeviceIdLocked();
+    Result InitLocalDeviceInfoLocked(const TransportOptions &options);
     Result InitHostTransferFlagLocked();
 
     Result ResolveExportedGvaLocked(const TransportMemoryRegion &mr, uint64_t &exportedGva) const;
@@ -105,6 +103,7 @@ private:
     uint32_t phyDeviceId_{0};
     UrmaProtocol protocol_{UrmaProtocol::UBC_CTP};
     TransportOptions options_{};
+    uint32_t peerChannelCount_{1};
     HcommApiWrapper hcommApi_{};
     HcommEndpointHandle localEndpoint_{nullptr};
     UrmaEndpointDesc localEndpointDesc_{};

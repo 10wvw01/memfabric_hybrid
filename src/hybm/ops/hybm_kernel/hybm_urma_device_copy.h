@@ -38,11 +38,21 @@ struct HybmUrmaDeviceCopyArgs {
     const uint32_t *count;
 };
 
+struct HybmUrmaDeviceCopyMultiLaneArgs {
+    HybmUrmaDeviceCopyArgs copy;
+    uint32_t *nextLane;
+    uint32_t laneCount;
+};
+
 static_assert(std::is_trivially_copyable<HybmUrmaDeviceCopyContext>::value,
               "device context must be a flat copyable ABI");
 static_assert(std::is_trivially_copyable<HybmUrmaDeviceCopyArgs>::value,
               "kernel arguments must be a flat copyable ABI");
 
+static_assert(std::is_trivially_copyable<HybmUrmaDeviceCopyMultiLaneArgs>::value,
+              "multi-lane kernel arguments must be a flat copyable ABI");
+
 extern "C" int32_t HybmUrmaDeviceCopy(HybmUrmaDeviceCopyArgs *args);
+extern "C" int32_t HybmUrmaDeviceCopyMultiLane(HybmUrmaDeviceCopyMultiLaneArgs *args);
 
 #endif // MF_HYBM_URMA_DEVICE_COPY_H

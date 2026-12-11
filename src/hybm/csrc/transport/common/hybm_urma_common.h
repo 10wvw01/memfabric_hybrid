@@ -34,6 +34,13 @@ constexpr uint32_t DEVICE_URMA_EXPORT_KEY_DATA_BYTES =
     (DEVICE_URMA_MAX_EXPORT_KEY_LENGTH - DEVICE_URMA_EXPORT_KEY_HEADER_SLOTS + DEVICE_URMA_EXPORT_KEY_INFO) *
     sizeof(uint64_t);
 
+struct UrmaPeerChannel {
+    HcommChannelDesc desc{};
+    std::string name;
+    ChannelHandle channel{0};
+    ThreadHandle thread{0};
+};
+
 using UrmaMemTag = uint64_t;
 
 enum UrmaProtocol {
@@ -107,8 +114,9 @@ struct UrmaPrivateDataDesc {
 };
 
 std::ostream &operator<<(std::ostream &stream, UrmaProtocol protocol);
+Result ReadUrmaChannelCount(uint32_t &channelCount);
 std::string UrmaEndpointSessionName(const UrmaEndpointDesc &desc);
-std::string UrmaChannelSessionName(const UrmaEndpointDesc &local, const UrmaEndpointDesc &remote);
+std::string UrmaChannelSessionName(const UrmaEndpointDesc &local, const UrmaEndpointDesc &remote, uint32_t lane = 0);
 CommProtocol ToHcommProtocol(UrmaProtocol protocol);
 EndpointDesc ToHcommEndpointDesc(const UrmaEndpointDesc &desc);
 HcommCommMem ToHcommMem(const UrmaCommMem &mem);

@@ -78,28 +78,28 @@ int32_t CheckUrmaDeviceCopyContext(const HybmUrmaDeviceCopyContext &ctx)
     }
     return BM_OK;
 }
-} // namespace
 
-extern "C" int32_t HybmUrmaDeviceCopy(HybmUrmaDeviceCopyArgs *args)
+int32_t SubmitUrmaDeviceCopyRange(const HybmUrmaDeviceCopyArgs &args, uint32_t lane, uint32_t lanes)
 {
-    if (args == nullptr || args->context == nullptr || args->srcPtrs == nullptr || args->dstPtrs == nullptr ||
-        args->lengths == nullptr || args->count == nullptr) {
+    if (args.context == nullptr || args.srcPtrs == nullptr || args.dstPtrs == nullptr || args.lengths == nullptr ||
+        args.count == nullptr) {
         HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid sparse copy context or device metadata pointers");
         return BM_INVALID_PARAM;
     }
-    HybmDeviceCopyCacheRange(args->context, sizeof(*args->context), true);
-    auto ctx = *args->context;
+    HybmDeviceCopyCacheRange(&args.context[lane], sizeof(*args.context), true);
+    auto ctx = args.context[lane];
     auto ret = CheckUrmaDeviceCopyContext(ctx);
     if (ret != BM_OK) {
         return ret;
     }
-    HybmDeviceCopyCacheRange(args->count, sizeof(*args->count), true);
-    const uint32_t count = *args->count;
-    uint32_t startIndex = 0;
+    HybmDeviceCopyCacheRange(args.count, sizeof(*args.count), true);
+    const uint32_t count = *args.count;
+    uint32_t startIndex = static_cast<uint64_t>(count) * lane / lanes;
+    const uint32_t endIndex = static_cast<uint64_t>(count) * (lane + 1U) / lanes;
     do {
-        const uint32_t tileCount = std::min(ctx.capacity, count - startIndex);
+        const uint32_t tileCount = std::min(ctx.capacity, endIndex - startIndex);
         uint32_t used = 0;
-        ret = BuildUrmaDeviceCopyTile(*args, ctx, startIndex, tileCount, used);
+        ret = BuildUrmaDeviceCopyTile(args, ctx, startIndex, tileCount, used);
         if (ret != BM_OK) {
             return ret;
         }
@@ -107,11 +107,35 @@ extern "C" int32_t HybmUrmaDeviceCopy(HybmUrmaDeviceCopyArgs *args)
         HybmBatchTransferParam batch{1,    &ctx.rankId,     &start,     &used, &ctx.thread, &ctx.channel,
                                      used, ctx.descriptors, &ctx.marker};
         // Flush uncached batches for queue progress; only the last tile signals the captured wait.
-        ret = HybmSubmitBatchTransfer(&batch, "", tileCount == count - startIndex);
+        ret = HybmSubmitBatchTransfer(&batch, "", tileCount == endIndex - startIndex);
         if (ret != BM_OK) {
             return ret;
         }
         startIndex += tileCount;
-    } while (startIndex < count);
+    } while (startIndex < endIndex);
     return BM_OK;
+}
+} // namespace
+
+extern "C" int32_t HybmUrmaDeviceCopy(HybmUrmaDeviceCopyArgs *args)
+{
+    if (args == nullptr) {
+        HYBM_LOGE(BM_INVALID_PARAM, "[hybm] null URMA device copy arguments");
+        return BM_INVALID_PARAM;
+    }
+    return SubmitUrmaDeviceCopyRange(*args, 0, 1);
+}
+
+extern "C" int32_t HybmUrmaDeviceCopyMultiLane(HybmUrmaDeviceCopyMultiLaneArgs *args)
+{
+    if (args == nullptr || args->nextLane == nullptr || args->laneCount == 0) {
+        HYBM_LOGE(BM_INVALID_PARAM, "[hybm] invalid multi-lane sparse copy arguments");
+        return BM_INVALID_PARAM;
+    }
+    const auto lane = __atomic_fetch_add(args->nextLane, 1U, __ATOMIC_RELAXED);
+    if (lane + 1 == args->laneCount) {
+        // All blocks have claimed an ID. The next serialized replay starts at zero.
+        __atomic_store_n(args->nextLane, 0U, __ATOMIC_RELAXED);
+    }
+    return SubmitUrmaDeviceCopyRange(args->copy, lane, args->laneCount);
 }

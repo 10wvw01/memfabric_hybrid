@@ -27,6 +27,13 @@
             "opKernelLib": "AICPUKernel"
         }
     },
+    "HybmUrmaDeviceCopyMultiLane": {
+        "opInfo": {
+            "functionName": "HybmUrmaDeviceCopyMultiLane",
+            "kernelSo": "libcann_hybm_kernel.so",
+            "opKernelLib": "AICPUKernel"
+        }
+    },
     "HybmSdmaAicpuCopy": {
         "opInfo": {
             "functionName": "HybmSdmaAicpuCopy",

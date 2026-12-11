@@ -11,6 +11,9 @@
  */
 
 #include "hybm_urma_common.h"
+#include "hybm_logger.h"
+#include "mf_env_define.h"
+#include "mf_env_util.h"
 
 #include <algorithm>
 #include <cstring>
@@ -49,6 +52,23 @@ std::ostream &operator<<(std::ostream &stream, UrmaProtocol protocol)
     }
 }
 
+Result ReadUrmaChannelCount(uint32_t &channelCount)
+{
+    const auto &configured = env::MF_HYBM_URMA_CHANNEL_NUM;
+    if (configured.empty()) {
+        channelCount = 1;
+        return BM_OK;
+    }
+    uint32_t count = 0;
+    uint32_t channelLimits = 6;
+    if (!MfEnvUtil::GetUint(configured, count) || count > channelLimits) {
+        BM_LOG_ERROR("Invalid MF_HYBM_URMA_CHANNEL_NUM=" << configured << ", expected 1.." << channelLimits);
+        return BM_INVALID_PARAM;
+    }
+    channelCount = count;
+    return BM_OK;
+}
+
 std::string UrmaEndpointSessionName(const UrmaEndpointDesc &desc)
 {
     return std::to_string(desc.superPodIdx) + ":" + std::to_string(desc.serverIdx) + ":" +
@@ -56,11 +76,12 @@ std::string UrmaEndpointSessionName(const UrmaEndpointDesc &desc)
            std::to_string(desc.processId) + ":" + std::to_string(desc.instanceId);
 }
 
-std::string UrmaChannelSessionName(const UrmaEndpointDesc &local, const UrmaEndpointDesc &remote)
+std::string UrmaChannelSessionName(const UrmaEndpointDesc &local, const UrmaEndpointDesc &remote, uint32_t lane)
 {
     const auto localName = UrmaEndpointSessionName(local);
     const auto remoteName = UrmaEndpointSessionName(remote);
-    return "mf-" + std::min(localName, remoteName) + "-" + std::max(localName, remoteName);
+    auto name = "mf-" + std::min(localName, remoteName) + "-" + std::max(localName, remoteName);
+    return lane == 0 ? name : name + "-" + std::to_string(lane);
 }
 
 CommProtocol ToHcommProtocol(UrmaProtocol protocol)

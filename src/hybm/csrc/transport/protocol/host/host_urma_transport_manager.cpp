@@ -184,9 +184,7 @@ Result HostUrmaTransportManager::OpenDevice(const TransportOptions &options)
         BM_LOG_INFO("HostUrmaTransportManager already opened, rankId: " << options.rankId);
         return BM_OK;
     }
-    rankId_ = options.rankId;
-    options_ = options;
-    auto ret = ResolvePhysicalDeviceIdLocked();
+    auto ret = InitLocalDeviceInfoLocked(options);
     if (ret != BM_OK) {
         return ret;
     }
@@ -225,10 +223,16 @@ Result HostUrmaTransportManager::OpenDevice(const TransportOptions &options)
     return BM_OK;
 }
 
-Result HostUrmaTransportManager::ResolvePhysicalDeviceIdLocked()
+Result HostUrmaTransportManager::InitLocalDeviceInfoLocked(const TransportOptions &options)
 {
+    auto ret = ReadUrmaChannelCount(peerChannelCount_);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    rankId_ = options.rankId;
+    options_ = options;
     int32_t userId = -1;
-    auto ret = VendorApi::Api()->GetDevice(&userId);
+    ret = VendorApi::Api()->GetDevice(&userId);
     if (ret != BM_OK || userId < 0) {
         BM_LOG_ERROR("host_urma AclrtGetDevice failed, ret=" << ret << ", deviceId=" << userId
                                                              << ", rankId=" << rankId_);
@@ -542,7 +546,7 @@ Result HostUrmaTransportManager::Prepare(const HybmTransPrepareOptions &options)
             return ret;
         }
         auto &state = remoteRanks_[peerRank];
-        if (state.channel == 0) {
+        if (state.channels.front().channel == 0) {
             state.endpointDesc = peerEndpoint;
             ret = PreparePeerLocked(peerRank, state);
             if (ret != BM_OK) {
@@ -571,22 +575,23 @@ Result HostUrmaTransportManager::PreparePeerLocked(uint32_t peerRank, RemoteRank
         return BM_ERROR;
     }
     channelDesc.remoteEndpoint = hcommRemoteEndpoint;
-    state.channelName = UrmaChannelSessionName(localEndpointDesc_, state.endpointDesc);
-    channelDesc.channelName = state.channelName.c_str();
     channelDesc.exchangeAllMems = true;
     channelDesc.port = localListenPort_;
     channelDesc.role = (rankId_ > peerRank) ? HCOMM_SOCKET_ROLE_CLIENT : HCOMM_SOCKET_ROLE_SERVER;
-    ChannelHandle channel = 0;
-    ret = HcommApiWrapper::CreateChannel(localEndpoint_, COMM_ENGINE_CPU, channelDesc, channel);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("Failed to create channel with peer " << peerRank << " ret: " << ret);
-        return ret;
+    state.channels.resize(peerChannelCount_);
+    for (uint32_t i = 0; i < state.channels.size(); ++i) {
+        auto &lane = state.channels[i];
+        lane.name = UrmaChannelSessionName(localEndpointDesc_, state.endpointDesc, i);
+        lane.desc = channelDesc;
+        lane.desc.channelName = lane.name.c_str();
+        ret = HcommApiWrapper::CreateChannel(localEndpoint_, COMM_ENGINE_CPU, lane.desc, lane.channel);
+        if (ret != BM_OK || lane.channel == 0) {
+            BM_LOG_ERROR("Failed to create host URMA channel, peer=" << peerRank << " lane=" << i << " ret=" << ret);
+            (void)DestroyRemoteChannelLocked(peerRank, state);
+            return ret != BM_OK ? ret : BM_DL_FUNCTION_FAILED;
+        }
     }
-    state.channelDesc = channelDesc;
-    state.channel = channel;
-    BM_LOG_INFO("Host URMA channel created with peer "
-                << peerRank << " channel: " << channel << " port: " << channelDesc.port
-                << " role: " << (channelDesc.role == HCOMM_SOCKET_ROLE_CLIENT ? "CLIENT" : "SERVER"));
+    BM_LOG_INFO("Host URMA channels created, peer=" << peerRank << " channels=" << state.channels.size());
     return BM_OK;
 }
 
@@ -616,18 +621,19 @@ HostUrmaTransportManager::ValidateDevicePeerMemoryKeysLocked(uint32_t peerRank,
 
 Result HostUrmaTransportManager::DestroyRemoteChannelLocked(uint32_t peerRank, RemoteRankState &state)
 {
-    if (state.channel == 0) {
-        return BM_OK;
+    Result result = BM_OK;
+    for (auto &lane : state.channels) {
+        if (lane.channel != 0) {
+            const auto ret = HcommApiWrapper::DestroyChannel(lane.channel);
+            if (ret != BM_OK) {
+                BM_LOG_ERROR("DestroyChannel failed, peer=" << peerRank << " channel=" << lane.channel
+                                                            << " ret=" << ret);
+                result = BM_ERROR;
+            }
+            lane.channel = 0;
+        }
     }
-    const auto channel = state.channel;
-    auto ret = HcommApiWrapper::DestroyChannel(state.channel);
-    state.channel = 0; // ensure cleared even on failure
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("DestroyChannel failed, rankId: " << rankId_ << " peerRank: " << peerRank
-                                                       << " channel: " << channel << " ret: " << ret);
-        return BM_ERROR;
-    }
-    return BM_OK;
+    return result;
 }
 
 Result HostUrmaTransportManager::RemoveRankLocked(uint32_t peerRank)
@@ -666,15 +672,17 @@ Result HostUrmaTransportManager::ConnectRank(uint32_t rankId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = remoteRanks_.find(rankId);
-    if (!opened_ || it == remoteRanks_.end() || it->second.channel == 0) {
+    if (!opened_ || it == remoteRanks_.end() || it->second.channels.front().channel == 0) {
         BM_LOG_ERROR("host_urma peer not prepared, rankId: " << rankId_ << " peerRank: " << rankId);
         return BM_NOT_CONNECTED;
     }
     std::vector<device::HcommChannelReadyPeer> peers;
     peers.reserve(remoteRanks_.size());
     for (const auto &peer : remoteRanks_) {
-        if (peer.second.channel != 0) {
-            peers.push_back({peer.second.channel, peer.first});
+        for (const auto &lane : peer.second.channels) {
+            if (lane.channel != 0) {
+                peers.push_back({lane.channel, peer.first});
+            }
         }
     }
 
