@@ -659,3 +659,95 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310POneAndTwoRanksAllowDdrFallback)
         EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
     }
 }
+
+
+TEST_F(HybmVmmBasedSegmentTest, TrimRejectsPartialExtentWithoutReleasing)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.maxSize = 4 * HYBM_LARGE_PAGE_SIZE;
+    opt.rankCnt = 1;
+    HybmVmmBasedSegment segment(opt, 0);
+    segment.globalVirtualAddress_ = reinterpret_cast<uint8_t *>(0x10000000);
+    segment.allocatedSize_ = 2 * HYBM_LARGE_PAGE_SIZE;
+    auto slice = std::make_shared<MemSlice>(0, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM,
+                                           0x10000000, 0x20000000, 2 * HYBM_LARGE_PAGE_SIZE);
+    segment.slices_.emplace(0, MemSliceStatus(slice, reinterpret_cast<void *>(1)));
+    EXPECT_EQ(segment.TrimLocalMemory(HYBM_LARGE_PAGE_SIZE), BM_INVALID_PARAM);
+    EXPECT_EQ(segment.allocatedSize_, 2 * HYBM_LARGE_PAGE_SIZE);
+    segment.slices_.clear();
+    segment.globalVirtualAddress_ = nullptr;
+}
+
+TEST_F(HybmVmmBasedSegmentTest, TrimReleaseFailureRetainsHandleAndRetriesWithoutUnmap)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.maxSize = 4 * HYBM_LARGE_PAGE_SIZE;
+    opt.rankCnt = 1;
+    HybmVmmBasedSegment segment(opt, 0);
+    segment.globalVirtualAddress_ = reinterpret_cast<uint8_t *>(0x10000000);
+    segment.allocatedSize_ = HYBM_LARGE_PAGE_SIZE;
+    auto slice = std::make_shared<MemSlice>(0, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM,
+                                           0x10000000, 0x20000000, HYBM_LARGE_PAGE_SIZE);
+    segment.slices_.emplace(0, MemSliceStatus(slice, reinterpret_cast<void *>(1)));
+    MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&DlHalApi::HalMemRelease, int (*)(drv_mem_handle_t *)).expects(exactly(2))
+        .will(returnValue(BM_ERROR)).then(returnValue(BM_OK));
+    EXPECT_EQ(segment.TrimLocalMemory(0), BM_ERROR);
+    EXPECT_EQ(segment.slices_.size(), 1U);
+    EXPECT_EQ(segment.allocatedSize_, HYBM_LARGE_PAGE_SIZE);
+    EXPECT_EQ(segment.TrimLocalMemory(0), BM_OK);
+    EXPECT_EQ(segment.allocatedSize_, 0U);
+    EXPECT_TRUE(segment.slices_.empty());
+    segment.globalVirtualAddress_ = nullptr;
+}
+
+TEST_F(HybmVmmBasedSegmentTest, TrimUnmapFailureDoesNotReleasePhysicalHandle)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.maxSize = 4 * HYBM_LARGE_PAGE_SIZE;
+    opt.rankCnt = 1;
+    HybmVmmBasedSegment segment(opt, 0);
+    segment.globalVirtualAddress_ = reinterpret_cast<uint8_t *>(0x10000000);
+    segment.allocatedSize_ = HYBM_LARGE_PAGE_SIZE;
+    auto slice = std::make_shared<MemSlice>(0, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM,
+                                           0x10000000, 0x20000000, HYBM_LARGE_PAGE_SIZE);
+    segment.slices_.emplace(0, MemSliceStatus(slice, reinterpret_cast<void *>(1)));
+    MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).expects(once()).will(returnValue(BM_ERROR));
+    MOCKER_CPP(&DlHalApi::HalMemRelease, int (*)(drv_mem_handle_t *)).expects(never());
+    EXPECT_EQ(segment.TrimLocalMemory(0), BM_ERROR);
+    EXPECT_EQ(segment.slices_.size(), 1U);
+    segment.slices_.clear();
+    segment.globalVirtualAddress_ = nullptr;
+}
+
+
+TEST_F(HybmVmmBasedSegmentTest, QueryExtentsReportsOnlyPhysicalSlicesInAddressOrder)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.maxSize = 4 * HYBM_LARGE_PAGE_SIZE;
+    opt.rankCnt = 2;
+    opt.rankId = 1;
+    HybmVmmBasedSegment segment(opt, 0);
+    segment.globalVirtualAddress_ = reinterpret_cast<uint8_t *>(0x10000000);
+    const auto base = 0x10000000 + opt.maxSize;
+    auto tail = std::make_shared<MemSlice>(1, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM,
+        base + HYBM_LARGE_PAGE_SIZE, 0x30000000, HYBM_LARGE_PAGE_SIZE);
+    auto head = std::make_shared<MemSlice>(2, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM,
+        base, 0x20000000, HYBM_LARGE_PAGE_SIZE);
+    auto empty = std::make_shared<MemSlice>(0, HYBM_MEM_TYPE_DEVICE, MEM_PT_TYPE_GVM, base, 0x20000000, 0);
+    segment.slices_.emplace(0, MemSliceStatus(empty));
+    segment.slices_.emplace(1, MemSliceStatus(tail));
+    segment.slices_.emplace(2, MemSliceStatus(head));
+    std::vector<hybm_local_mem_extent_t> extents;
+    ASSERT_EQ(segment.QueryLocalExtents(extents), BM_OK);
+    ASSERT_EQ(extents.size(), 2U);
+    EXPECT_EQ(extents[0].offset, 0U);
+    EXPECT_EQ(extents[1].offset, HYBM_LARGE_PAGE_SIZE);
+    EXPECT_EQ(extents[1].local_device_addr, 0x30000000U);
+    segment.slices_.clear();
+    segment.globalVirtualAddress_ = nullptr;
+}

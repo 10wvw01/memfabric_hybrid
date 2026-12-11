@@ -640,3 +640,23 @@ int32_t smem_bm_unregister_user_mem(smem_bm_t handle, uint64_t addr)
 
     return entry->UnRegisterMem(addr);
 }
+
+SMEM_API int32_t smem_bm_get_local_mem_extents(smem_bm_t handle, smem_bm_mem_type memType,
+    smem_bm_local_mem_extent_t *extents, uint32_t capacity, uint32_t *count)
+{
+    SM_VALIDATE_RETURN(g_smemBmInited && handle != nullptr && count != nullptr,
+                       "invalid BM extent query", SM_INVALID_PARAM);
+    SmemBmEntryPtr entry;
+    auto ret = SmemBmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
+    SM_VALIDATE_RETURN(ret == SM_OK && entry != nullptr, "invalid BM handle", SM_INVALID_PARAM);
+    return entry->GetLocalExtents(memType, extents, capacity, count);
+}
+
+SMEM_API int32_t smem_bm_resize_local_mem(smem_bm_t handle, smem_bm_mem_type memType, uint64_t targetSize)
+{
+    SM_VALIDATE_RETURN(g_smemBmInited && handle != nullptr, "invalid BM resize", SM_INVALID_PARAM);
+    SmemBmEntryPtr entry;
+    auto ret = SmemBmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
+    SM_VALIDATE_RETURN(ret == SM_OK && entry != nullptr, "invalid BM handle", SM_INVALID_PARAM);
+    return entry->ResizeLocalMem(memType, targetSize);
+}

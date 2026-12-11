@@ -127,6 +127,28 @@ public:
         }
     }
 
+    int32_t ResizeLocalMem(smem_bm_mem_type type, uint64_t size)
+    {
+        return smem_bm_resize_local_mem(handle_, type, size);
+    }
+
+    std::vector<std::map<std::string, uint64_t>> GetLocalExtents(smem_bm_mem_type type)
+    {
+        uint32_t count = 0;
+        auto ret = smem_bm_get_local_mem_extents(handle_, type, nullptr, 0, &count);
+        if (ret != 0) { throw std::runtime_error("BM extent query failed: " + std::to_string(ret)); }
+        std::vector<smem_bm_local_mem_extent_t> extents(count);
+        ret = smem_bm_get_local_mem_extents(handle_, type, extents.data(), count, &count);
+        if (ret != 0) { throw std::runtime_error("BM extent query failed: " + std::to_string(ret)); }
+        extents.resize(count);
+        std::vector<std::map<std::string, uint64_t>> result;
+        for (const auto &extent : extents) {
+            result.push_back({{"offset", extent.offset}, {"size", extent.size},
+                              {"local_device_addr", extent.local_device_addr}});
+        }
+        return result;
+    }
+
     int32_t Join(uint32_t flags)
     {
         return smem_bm_join(handle_, flags);
@@ -818,6 +840,10 @@ Arguments:
     mem_type(BmMemType): memory type, DEVICE or HOST, default is DEVICE
 Returns:
     ptr of peer gva)")
+        .def("resize_local_mem", &BigMemory::ResizeLocalMem, py::call_guard<py::gil_scoped_release>(),
+             py::arg("mem_type"), py::arg("target_size"))
+        .def("get_local_mem_extents", &BigMemory::GetLocalExtents, py::call_guard<py::gil_scoped_release>(),
+             py::arg("mem_type"))
         .def("gva_to_va", &BigMemory::GvaToVa, py::call_guard<py::gil_scoped_release>(), py::arg("gva"),
              py::arg("mem_type") = SMEM_MEM_TYPE_LOCAL_HOST,
              R"(

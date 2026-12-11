@@ -13,9 +13,11 @@
 #define MEMFABRIC_HYBRID_SMEM_BM_ENTRY_H
 
 #include <string>
+#include <atomic>
 #include <unordered_map>
 
 #include "hybm_def.h"
+#include "hybm_big_mem.h"
 #include "smem_thread_pool.h"
 #include "smem_common_includes.h"
 #include "smem_config_store.h"
@@ -73,6 +75,10 @@ public:
 
     Result ExtendLocalMem(smem_bm_mem_type memType, uint64_t size);
 
+    Result GetLocalExtents(smem_bm_mem_type memType, smem_bm_local_mem_extent_t *extents,
+                           uint32_t capacity, uint32_t *count);
+    Result ResizeLocalMem(smem_bm_mem_type memType, uint64_t targetSize);
+
     Result SetEventListener(smem_bm_group_event_cb cb, void *context);
 
     Result DataCopy(const void *src, void *dest, uint64_t size, smem_bm_copy_type t, void *stream, uint32_t flags);
@@ -118,11 +124,28 @@ private:
     Result UpdateHandle(uint32_t rk);
     Result GroupOpBarrier(int32_t input, std::string logTag);
     Result LeaveHandle(uint32_t rk);
+    Result ResizeBarrier(const std::string &key, int result);
+    Result BeginResize();
+    bool RemoveResizeHistory(int64_t epoch);
+    void CleanupResizeHistory();
+    Result PrepareResize(uint64_t targetSize, std::vector<hybm_local_mem_extent_t> &extents);
+    Result ExchangeResizeGrowth(uint64_t targetSize, hybm_mem_slice_t &newSlice);
+    Result RevokeResizePeers(uint64_t targetSize);
+    Result CommitResizeLocal(uint64_t targetSize, const std::vector<hybm_local_mem_extent_t> &extents,
+                             hybm_mem_slice_t newSlice);
     Result TopologyPreflight();
     void InvokeEventCb(uint32_t rankId, smem_bm_group_event_t event);
 
 private:
     /* hot used variables */
+    std::atomic<bool> resizeManaged_{false};
+    std::atomic<bool> resizeActive_{false};
+    std::atomic<bool> resizeFaulted_{false};
+    std::atomic<int64_t> resizeEpoch_{0};
+    int64_t lastResizeEpoch_{0};
+    std::vector<int64_t> retiredResizeEpochs_;
+    std::atomic<int64_t> resizeBegin_{0};
+    std::string resizeKey_;
     bool inited_ = false;
     std::mutex mutex_;
     SmemGroupEnginePtr globalGroup_ = nullptr;

@@ -27,6 +27,7 @@
 #include "hybm_va_manager.h"
 #include "hybm_compose_data_op.h"
 #include "hybm_entity_default.h"
+#include "hybm_vmm_based_segment.h"
 
 namespace ock {
 namespace mf {
@@ -186,10 +187,12 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
         SdmaOrchestrator::GetInstance().StopEpoch();
     }
     if (hbmSegment_ != nullptr) {
-        hbmSegment_->UnReserveMemorySpace();
+        auto ret = hbmSegment_->UnReserveMemorySpace();
+        if (ret != BM_OK) { return ret; }
     }
     if (dramSegment_ != nullptr) {
-        dramSegment_->UnReserveMemorySpace();
+        auto ret = dramSegment_->UnReserveMemorySpace();
+        if (ret != BM_OK) { return ret; }
     }
     return BM_OK;
 }
@@ -374,7 +377,7 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
     if (relRet != BM_OK) {
         BM_LOG_ERROR("ReleaseSliceMemory failed, ret:" << relRet);
     }
-    return BM_OK;
+    return relRet;
 }
 
 void *MemEntityDefault::GetSliceVa(hybm_mem_slice_t slice)
@@ -1485,5 +1488,37 @@ void MemEntityDefault::ReleaseResources()
     transportPrepared_ = false;
     initialized_ = false;
 }
+
+int32_t MemEntityDefault::QueryLocalExtents(hybm_local_mem_extent_t *extents, uint32_t capacity,
+                                           uint32_t *count) noexcept
+{
+    auto segment = std::dynamic_pointer_cast<HybmVmmBasedSegment>(hbmSegment_);
+    BM_ASSERT_LOG_AND_RETURN(segment != nullptr && count != nullptr, "extent query requires VMM", BM_INVALID_PARAM);
+    std::vector<hybm_local_mem_extent_t> result;
+    auto ret = segment->QueryLocalExtents(result);
+    if (ret != BM_OK) { return ret; }
+    *count = static_cast<uint32_t>(result.size());
+    if (extents == nullptr && capacity == 0) { return BM_OK; }
+    BM_ASSERT_LOG_AND_RETURN(extents != nullptr && capacity >= result.size(), "extent buffer too small", BM_INVALID_PARAM);
+    std::copy(result.begin(), result.end(), extents);
+    return BM_OK;
+}
+
+int32_t MemEntityDefault::TrimLocalMemory(uint64_t targetSize) noexcept
+{
+    auto segment = std::dynamic_pointer_cast<HybmVmmBasedSegment>(hbmSegment_);
+    BM_ASSERT_LOG_AND_RETURN(segment != nullptr && !transportManager_ && !orchAcquired_,
+                            "trim requires plain VMM SDMA entity", BM_INVALID_PARAM);
+    return segment->TrimLocalMemory(targetSize);
+}
+
+int32_t MemEntityDefault::TrimImportedMemory(uint32_t rank, uint64_t targetSize) noexcept
+{
+    auto segment = std::dynamic_pointer_cast<HybmVmmBasedSegment>(hbmSegment_);
+    BM_ASSERT_LOG_AND_RETURN(segment != nullptr && !transportManager_ && !orchAcquired_,
+                            "import trim requires plain VMM SDMA entity", BM_INVALID_PARAM);
+    return segment->TrimImportedMemory(rank, targetSize);
+}
+
 } // namespace mf
 } // namespace ock

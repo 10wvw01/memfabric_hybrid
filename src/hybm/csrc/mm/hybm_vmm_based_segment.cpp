@@ -126,7 +126,8 @@ Result HybmVmmBasedSegment::UnReserveMemorySpace() noexcept
         auto slice = slices_.begin()->second.slice;
         auto ret = ReleaseSliceMemory(slice);
         if (ret != BM_OK) {
-            BM_LOG_WARN("Unable to ReleaseSliceMemory during unreserve, ret:" << ret << " slice:" << slice);
+            BM_LOG_ERROR("Unable to ReleaseSliceMemory during unreserve, ret:" << ret << " slice:" << slice);
+            return ret;
         }
     }
     while (!registerSlices_.empty()) {
@@ -314,6 +315,9 @@ Result HybmVmmBasedSegment::AllocLocalMemory(uint64_t size, MemSlicePtr &slice) 
     if (ret != 0) {
         BM_LOG_ERROR("AddVaInfo failed, size: " << size << " ret: " << ret);
         ReleaseHandle(handle);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(allocAddr, HVM_DVA);
+        exportMap_.erase(slice->index_);
+        allocatedSize_ -= size;
         slices_.erase(slice->index_);
         return ret;
     }
@@ -322,6 +326,9 @@ Result HybmVmmBasedSegment::AllocLocalMemory(uint64_t size, MemSlicePtr &slice) 
     if (ret != BM_OK) {
         BM_LOG_ERROR("export failed: " << ret);
         ReleaseHandle(handle);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(allocAddr, HVM_DVA);
+        exportMap_.erase(slice->index_);
+        allocatedSize_ -= size;
         slices_.erase(slice->index_);
         return BM_ERROR;
     }
@@ -342,6 +349,9 @@ Result HybmVmmBasedSegment::AllocLocalMemory(uint64_t size, MemSlicePtr &slice) 
         BM_LOG_ERROR("MapMem failed, ret: " << ret << " addr: 0x" << std::hex << allocAddr << " size: " << size
                                             << " segType: " << options_.segType);
         ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(mapHandle));
+        HybmVaManager::GetInstance().RemoveOneVaInfo(allocAddr, HVM_DVA);
+        exportMap_.erase(slice->index_);
+        allocatedSize_ -= size;
         slices_.erase(slice->index_);
         return BM_DL_FUNCTION_FAILED;
     }
@@ -389,6 +399,29 @@ Result HybmVmmBasedSegment::RegisterMemory(const void *addr, uint64_t size, MemS
     return BM_OK;
 }
 
+Result HybmVmmBasedSegment::ReleaseAllocatedSlice(const MemSlicePtr &slice) noexcept
+{
+    auto pos = slices_.find(slice->index_);
+    if (slice->size_ > 0 && unmappedLocal_.count(slice->gva_) == 0) {
+        auto ret = DlHalApi::HalMemUnmap(reinterpret_cast<void *>(slice->vAddress_));
+        BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "unmap local extent failed ret:" << ret, ret);
+        unmappedLocal_.insert(slice->gva_);
+    }
+    if (pos->second.handle != nullptr) {
+        auto ret = DlHalApi::HalMemRelease(reinterpret_cast<drv_mem_handle_t *>(pos->second.handle));
+        BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "release local extent failed ret:" << ret, ret);
+    }
+    const uint64_t base = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * options_.rankId;
+    if (slice->gva_ >= base && slice->gva_ - base + slice->size_ == allocatedSize_) {
+        allocatedSize_ -= slice->size_;
+    }
+    if (slice->size_ > 0) { HybmVaManager::GetInstance().RemoveOneVaInfo(slice->vAddress_, HVM_DVA); }
+    exportMap_.erase(slice->index_);
+    unmappedLocal_.erase(slice->gva_);
+    slices_.erase(pos);
+    return BM_OK;
+}
+
 Result HybmVmmBasedSegment::ReleaseSliceMemory(const MemSlicePtr &slice) noexcept
 {
     BM_VALIDATE_RETURN(slice != nullptr, "input slice is nullptr", BM_INVALID_PARAM);
@@ -399,15 +432,7 @@ Result HybmVmmBasedSegment::ReleaseSliceMemory(const MemSlicePtr &slice) noexcep
             BM_LOG_ERROR("input slice(magic:" << std::hex << slice->magic_ << ") not match.");
             return BM_INVALID_PARAM;
         }
-        auto res = DlHalApi::HalMemUnmap(reinterpret_cast<void *>(slice->vAddress_));
-        BM_LOG_INFO("unmap slice(idx:" << slice->index_ << "), size: " << slice->size_ << " return:" << res);
-
-        ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(pos->second.handle));
-        BM_LOG_INFO("release slice(idx:" << slice->index_ << "), size: " << slice->size_);
-        HybmVaManager::GetInstance().RemoveOneVaInfo(slice->vAddress_, HVM_DVA);
-
-        slices_.erase(pos);
-        return BM_OK;
+        return ReleaseAllocatedSlice(slice);
     }
     auto registerPos = registerSlices_.find(slice->index_);
     if (registerPos != registerSlices_.end()) {
@@ -1099,4 +1124,69 @@ void HybmVmmBasedSegment::ReleaseHandle(drv_mem_handle_t *handle) noexcept
         return;
     }
     DlHalApi::HalMemRelease(handle);
+}
+Result HybmVmmBasedSegment::QueryLocalExtents(std::vector<hybm_local_mem_extent_t> &extents) const noexcept
+{
+    const uint64_t base = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * options_.rankId;
+    for (const auto &item : slices_) {
+        const auto &slice = item.second.slice;
+        if (slice->size_ == 0) { continue; }
+        BM_ASSERT_LOG_AND_RETURN(unmappedLocal_.count(slice->gva_) == 0,
+                                "extent is pending release", BM_ERROR);
+        extents.push_back({slice->gva_ - base, slice->size_, slice->vAddress_, slice->ConvertToId()});
+    }
+    std::sort(extents.begin(), extents.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
+    return BM_OK;
+}
+
+Result HybmVmmBasedSegment::TrimLocalMemory(uint64_t targetSize) noexcept
+{
+    BM_ASSERT_LOG_AND_RETURN(targetSize <= allocatedSize_ && targetSize % HYBM_LARGE_PAGE_SIZE == 0,
+                            "invalid trim target:" << targetSize << " size:" << allocatedSize_, BM_INVALID_PARAM);
+    const uint64_t base = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * options_.rankId;
+    std::vector<MemSlicePtr> tail;
+    for (const auto &item : slices_) {
+        const auto &slice = item.second.slice;
+        auto offset = slice->gva_ - base;
+        BM_ASSERT_LOG_AND_RETURN(offset >= targetSize || slice->size_ <= targetSize - offset,
+                                "trim target splits extent", BM_INVALID_PARAM);
+        if (offset >= targetSize && slice->size_ > 0) { tail.push_back(slice); }
+    }
+    std::sort(tail.begin(), tail.end(), [](const auto &a, const auto &b) { return a->gva_ > b->gva_; });
+    for (const auto &slice : tail) {
+        auto ret = ReleaseSliceMemory(slice);
+        if (ret != BM_OK) { return ret; }
+    }
+    return BM_OK;
+}
+
+Result HybmVmmBasedSegment::TrimImportedMemory(uint32_t rank, uint64_t targetSize) noexcept
+{
+    BM_ASSERT_LOG_AND_RETURN(rank < options_.rankCnt && rank != options_.rankId && targetSize <= options_.maxSize,
+                            "invalid imported trim rank:" << rank << " size:" << targetSize, BM_INVALID_PARAM);
+    const uint64_t base = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rank;
+    for (const auto &info : imports_) {
+        if (info.rankId != rank) { continue; }
+        auto offset = info.gva - base;
+        BM_ASSERT_LOG_AND_RETURN(offset >= targetSize || info.size <= targetSize - offset,
+                                "imported trim splits extent", BM_INVALID_PARAM);
+    }
+    auto it = mappedGvaMem_.lower_bound(base + targetSize);
+    while (it != mappedGvaMem_.end() && it->first < base + options_.maxSize) {
+        if (unmappedImports_.count(it->first) == 0) {
+            auto va = HybmVaManager::GetInstance().TransformVa(it->first, HVM_GVA, HVM_DVA);
+            auto ret = DlHalApi::HalMemUnmap(reinterpret_cast<void *>(va));
+            BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "unmap imported extent failed ret:" << ret, ret);
+            unmappedImports_.insert(it->first);
+        }
+        auto ret = DlHalApi::HalMemRelease(reinterpret_cast<drv_mem_handle_t *>(it->second));
+        BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "release imported extent failed ret:" << ret, ret);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(it->first);
+        unmappedImports_.erase(it->first);
+        it = mappedGvaMem_.erase(it);
+    }
+    imports_.erase(std::remove_if(imports_.begin(), imports_.end(), [=](const auto &info) {
+        return info.rankId == rank && info.gva >= base + targetSize;
+    }), imports_.end());
+    return BM_OK;
 }

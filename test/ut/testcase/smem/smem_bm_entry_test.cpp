@@ -49,9 +49,12 @@ public:
     {
         return ock::smem::SM_OK;
     }
-    ock::smem::Result Remove(const std::string &, bool) noexcept override
+    std::vector<std::string> removedKeys;
+    ock::smem::Result removeResult = SM_OK;
+    ock::smem::Result Remove(const std::string &key, bool) noexcept override
     {
-        return ock::smem::SM_OK;
+        removedKeys.push_back(key);
+        return removeResult;
     }
     ock::smem::Result QueryAlive(uint32_t, uint32_t &alive) noexcept override
     {
@@ -1181,3 +1184,33 @@ TEST_F(SmemBmEntryTest, ExtendLocalMem_ExportFail_NoSizeUpdate)
 }
 
 // ======================== Leave Validation ========================
+
+TEST_F(SmemBmEntryTest, ResizeHistoryRetainsCurrentEpochAndRetriesFailedCleanup)
+{
+    auto store = SmMakeRef<TestConfigStoreManager>();
+    entry_->_configStore = Convert<TestConfigStoreManager, ConfigStore>(store);
+    entry_->lastResizeEpoch_ = 8;
+    entry_->retiredResizeEpochs_ = {7, 8, 9};
+    store->removeResult = SM_ERROR;
+    entry_->CleanupResizeHistory();
+    EXPECT_EQ(entry_->retiredResizeEpochs_, (std::vector<int64_t>{7, 8, 9}));
+    ASSERT_FALSE(store->removedKeys.empty());
+    for (const auto &key : store->removedKeys) { EXPECT_EQ(key.find("bm_resize/7/"), 0U); }
+    store->removedKeys.clear();
+    store->removeResult = SM_OK;
+    entry_->CleanupResizeHistory();
+    EXPECT_EQ(entry_->retiredResizeEpochs_, (std::vector<int64_t>{8, 9}));
+    EXPECT_EQ(store->removedKeys.size(), TEST_RANK_COUNT * 8U + 1U);
+}
+
+TEST_F(SmemBmEntryTest, ResizeHistoryCleanupOnlyRunsOnCoordinator)
+{
+    auto store = SmMakeRef<TestConfigStoreManager>();
+    entry_->_configStore = Convert<TestConfigStoreManager, ConfigStore>(store);
+    entry_->options_.rank = 1;
+    entry_->lastResizeEpoch_ = 8;
+    entry_->retiredResizeEpochs_ = {7};
+    entry_->CleanupResizeHistory();
+    EXPECT_TRUE(store->removedKeys.empty());
+    EXPECT_EQ(entry_->retiredResizeEpochs_, (std::vector<int64_t>{7}));
+}

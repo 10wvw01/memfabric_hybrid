@@ -123,6 +123,25 @@ int32_t smem_bm_leave(smem_bm_t handle, uint32_t flags);
  */
 int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, uint64_t size);
 
+/** A complete, committed local-rank device mapping. */
+typedef struct {
+    uint64_t offset;
+    uint64_t size;
+    uint64_t local_device_addr;
+} smem_bm_local_mem_extent_t;
+
+/** Query count with extents=NULL, capacity=0; otherwise capacity must cover all extents. */
+int32_t smem_bm_get_local_mem_extents(smem_bm_t handle, smem_bm_mem_type_t memType,
+                                    smem_bm_local_mem_extent_t *extents, uint32_t capacity, uint32_t *count);
+
+/** Collective over all configured ranks, after all external kernels, graphs and transfers stop using the pool.
+ *  Supports 310P plain DEVICE SDMA pools. Target is local-rank bytes and must end at a complete extent.
+ *  Membership stays fixed after the first call; subsequent capacity changes must use this API.
+ *  A failure after prepare freezes this entry; close/rebuild after coordinating all members.
+ */
+int32_t smem_bm_resize_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, uint64_t targetSize);
+
+
 /**
  * @brief Set callback function for group member change event (join/leave etc)
  * @param handle           [in] Big Memory object handle created by <i>smem_bm_create</i>

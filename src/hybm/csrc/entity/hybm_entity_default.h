@@ -49,6 +49,10 @@ public:
     explicit MemEntityDefault(int32_t id) noexcept;
     ~MemEntityDefault() override;
 
+    int32_t QueryLocalExtents(hybm_local_mem_extent_t *extents, uint32_t capacity, uint32_t *count) noexcept;
+    int32_t TrimLocalMemory(uint64_t targetSize) noexcept;
+    int32_t TrimImportedMemory(uint32_t rank, uint64_t targetSize) noexcept;
+
     int32_t Initialize(const hybm_options *options) noexcept override;
     void UnInitialize() noexcept override;
 

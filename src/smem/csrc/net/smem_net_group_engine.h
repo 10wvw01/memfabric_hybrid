@@ -129,6 +129,7 @@ public:
     Result GroupAllGather(const char *key, uint32_t rankSize, uint32_t rankId, const char *sendBuf, uint32_t sendSize,
                           char *recvBuf, uint32_t recvSize);
 
+    Result GroupBarrierValue(uint32_t sourceRank, std::string &value);
     Result GroupBarrierPrefixKey(uint32_t dstRank, std::string &update);
 
     Result GroupGatherPrefixKey(uint32_t dstRank, std::string &update,
@@ -200,6 +201,8 @@ private:
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     int32_t groupVersion_ = 0;
     uint32_t allGatherGroupSn_ = 0;
+    std::string lastValueKey_;
+    std::vector<std::string> valueCleanupKeys_;
     uint32_t barrierGroupSn_ = 0;
     std::function<void(int)> globalExitHandler_;
     std::unordered_map<std::string, uint32_t> userGroupGatherSn_;

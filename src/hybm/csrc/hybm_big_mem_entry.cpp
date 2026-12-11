@@ -213,3 +213,25 @@ HYBM_API void hybm_unmap(hybm_entity_t e, uint32_t flags)
     BM_ASSERT_RET_VOID(entity != nullptr, "entity is nullptr");
     entity->Unmap();
 }
+
+HYBM_API int32_t hybm_query_local_extents(hybm_entity_t e, hybm_local_mem_extent_t *extents,
+                                          uint32_t capacity, uint32_t *count)
+{
+    auto entity = MemEntityFactory::Instance().FindEngineByPtr(e);
+    BM_ASSERT_LOG_AND_RETURN(entity != nullptr && count != nullptr, "invalid extent query", BM_INVALID_PARAM);
+    return entity->QueryLocalExtents(extents, capacity, count);
+}
+
+HYBM_API int32_t hybm_trim_local_memory(hybm_entity_t e, uint64_t targetSize)
+{
+    auto entity = MemEntityFactory::Instance().FindEngineByPtr(e);
+    BM_ASSERT_LOG_AND_RETURN(entity != nullptr, "invalid trim entity", BM_INVALID_PARAM);
+    return entity->TrimLocalMemory(targetSize);
+}
+
+HYBM_API int32_t hybm_trim_imported_memory(hybm_entity_t e, uint32_t rank, uint64_t targetSize)
+{
+    auto entity = MemEntityFactory::Instance().FindEngineByPtr(e);
+    BM_ASSERT_LOG_AND_RETURN(entity != nullptr, "invalid imported trim entity", BM_INVALID_PARAM);
+    return entity->TrimImportedMemory(rank, targetSize);
+}

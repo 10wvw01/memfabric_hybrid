@@ -20,6 +20,18 @@
 extern "C" {
 #endif
 
+/* A committed local mapping. offset is relative to this rank's reserved segment. */
+typedef struct {
+    uint64_t offset;
+    uint64_t size;
+    uint64_t local_device_addr;
+    hybm_mem_slice_t slice;
+} hybm_local_mem_extent_t;
+int32_t hybm_query_local_extents(hybm_entity_t e, hybm_local_mem_extent_t *extents,
+                                uint32_t capacity, uint32_t *count);
+int32_t hybm_trim_local_memory(hybm_entity_t e, uint64_t targetSize);
+int32_t hybm_trim_imported_memory(hybm_entity_t e, uint32_t rank, uint64_t targetSize);
+
 /**
  * @brief Create Hybrid Big Memory(HyBM) entity at local side
  *

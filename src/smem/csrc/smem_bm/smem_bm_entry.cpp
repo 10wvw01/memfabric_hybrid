@@ -273,6 +273,7 @@ Result SmemBmEntry::GroupOpBarrier(int32_t input, std::string logTag)
 
 Result SmemBmEntry::JoinHandle(uint32_t rk)
 {
+    SM_VALIDATE_RETURN(!resizeManaged_.load(), "resize-managed pool has fixed membership", SM_ERROR);
     SM_ASSERT_RETURN(inited_, SM_NOT_INITIALIZED);
     SM_LOG_INFO("do join func, local_rk: " << options_.rank << " receive_rk: " << rk
                                            << ", rank size is: " << globalGroup_->GetRankSize());
@@ -368,13 +369,25 @@ Result SmemBmEntry::UpdateHandle(uint32_t rk)
     SM_LOG_INFO("do update func, local_rk: " << options_.rank << " receive_rk: " << rk
                                              << ", rank size is: " << globalGroup_->GetRankSize());
 
+    std::string control;
+    if (rk == options_.rank && resizeBegin_.load() != 0) {
+        control = std::to_string(resizeBegin_.load());
+    }
+    auto ret = globalGroup_->GroupBarrierValue(rk, control);
+    SM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "BM update control broadcast failed");
+    if (!control.empty()) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(options_.controlOperationTimeout);
+        while (!resizeActive_.load() && std::chrono::steady_clock::now() < deadline) { usleep(1000); }
+        int64_t epoch = 0;
+        std::istringstream(control) >> epoch;
+        ret = resizeActive_.load() && epoch > 0 ? SM_OK : SM_INVALID_PARAM;
+        if (ret == SM_OK) { resizeEpoch_.store(epoch); }
+        return GroupOpBarrier(ret, "resize begin");
+    }
     uint32_t unitSize = sizeof(hybm_exchange_info);
     std::string xinfo;
-    if (rk == options_.rank) {
-        xinfo = std::string((char *)&sliceInfos_.back(), sizeof(hybm_exchange_info));
-    }
-
-    int32_t ret = globalGroup_->GroupBarrierPrefixKey(rk, xinfo);
+    if (rk == options_.rank) { xinfo.assign(reinterpret_cast<char *>(&sliceInfos_.back()), sizeof(hybm_exchange_info)); }
+    ret = globalGroup_->GroupBarrierPrefixKey(rk, xinfo);
     SM_VALIDATE_RETURN(ret == SM_OK, "barrier prefix info failed, ret:" << ret, ret);
     if (rk != options_.rank) {
         hybm_exchange_info info;
@@ -542,6 +555,7 @@ Result SmemBmEntry::Leave(uint32_t flags)
 
 Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)
 {
+    SM_VALIDATE_RETURN(!resizeManaged_.load() && !resizeFaulted_.load(), "use collective resize for this pool", SM_ERROR);
     SM_ASSERT_RETURN(inited_, SM_NOT_INITIALIZED);
     SM_ASSERT_RETURN(memType == SMEM_MEM_TYPE_DEVICE || memType == SMEM_MEM_TYPE_HOST, SM_INVALID_PARAM);
     SM_ASSERT_RETURN(size > 0, SM_INVALID_PARAM);
@@ -630,6 +644,7 @@ smem_bm_mem_type SmemBmEntry::GetHybmMemTypeFromGva(const void *addr, uint64_t s
 
 Result SmemBmEntry::CheckJoined() const
 {
+    SM_VALIDATE_RETURN(!resizeActive_.load() && !resizeFaulted_.load(), "BM resize active or faulted", SM_ERROR);
     SM_VALIDATE_RETURN(globalGroup_ != nullptr && globalGroup_->IsJoined(), "not joined the net group yet",
                        SM_NOT_STARTED);
     return SM_OK;

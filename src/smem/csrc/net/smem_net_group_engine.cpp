@@ -736,6 +736,34 @@ uint32_t SmemNetGroupEngine::TryRemoveAllLeavedPrefixKey()
     return count;
 }
 
+Result SmemNetGroupEngine::GroupBarrierValue(uint32_t sourceRank, std::string &value)
+{
+    SM_VALIDATE_RETURN(store_ != nullptr && option_.dynamic, "invalid group value broadcast", SM_INVALID_PARAM);
+    auto key = std::to_string(groupVersion_) + "_value_" + std::to_string(++barrierGroupSn_);
+    if (sourceRank == option_.rank) {
+        auto ret = store_->Set(key, value);
+        SM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "group value publish failed");
+        // Previous callbacks read their value before acknowledging the preceding group operation.
+        if (!lastValueKey_.empty()) { valueCleanupKeys_.push_back(lastValueKey_); }
+        auto it = valueCleanupKeys_.begin();
+        while (it != valueCleanupKeys_.end()) {
+            ret = store_->Remove(*it, false);
+            if (ret == SM_OK || ret == StoreErrorCode::NOT_EXIST) {
+                it = valueCleanupKeys_.erase(it);
+            } else {
+                SM_LOG_WARN("group value cleanup will retry key:" << *it << " ret:" << ret);
+                ++it;
+            }
+        }
+        lastValueKey_ = key;
+        return SM_OK;
+    }
+    auto ret = StoreGetCanInterrupt(key, value, option_.timeoutMs);
+    SM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "group value receive failed");
+    lastValueKey_ = key;
+    return SM_OK;
+}
+
 Result SmemNetGroupEngine::GroupBarrierPrefixKey(uint32_t dstRank, std::string &update)
 {
     SM_ASSERT_RETURN(store_ != nullptr, SM_INVALID_PARAM);

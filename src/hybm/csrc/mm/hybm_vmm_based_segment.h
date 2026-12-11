@@ -57,6 +57,10 @@ public:
 
     ~HybmVmmBasedSegment() override;
 
+    Result QueryLocalExtents(std::vector<hybm_local_mem_extent_t> &extents) const noexcept;
+    Result TrimLocalMemory(uint64_t targetSize) noexcept;
+    Result TrimImportedMemory(uint32_t rank, uint64_t targetSize) noexcept;
+
     Result ValidateOptions() noexcept override;
     Result ReserveMemorySpace(void **address) noexcept override;
     Result UnReserveMemorySpace() noexcept override;
@@ -80,6 +84,7 @@ public:
     }
 
 private:
+    Result ReleaseAllocatedSlice(const MemSlicePtr &slice) noexcept;
     Result ExportInner(const MemSlicePtr &slice, MemShareHandle &sHandle) noexcept;
     Result MallocEmptySlice(MemSlicePtr &slice) noexcept;
     Result MallocFromHost(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept;
@@ -97,6 +102,8 @@ private:
     bool Is310PPath() const noexcept;
     void ReleaseHandle(drv_mem_handle_t *handle) noexcept;
 
+    std::set<uint64_t> unmappedLocal_;
+    std::set<uint64_t> unmappedImports_;
     std::vector<HostSdmaExportInfo> imports_;
     uint8_t *globalVirtualAddress_{nullptr}; // gva, if total size < 128t, it equal lva
     uint8_t *localVirtualAddress_{nullptr};  // lva, the address in 910C pod for sdma
