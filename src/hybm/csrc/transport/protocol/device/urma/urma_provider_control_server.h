@@ -68,6 +68,19 @@ private:
     void HandleClient(std::shared_ptr<Session> session, uint64_t removalGeneration);
     void RemoveEndedSession(uint32_t rank);
     Result ReleaseSession(const std::shared_ptr<Session> &session);
+    bool AcceptPeerSession(const std::shared_ptr<Session> &session, const UrmaProviderMessage &hello,
+                           uint64_t removalGeneration);
+    bool ValidHelloMessage(const UrmaProviderMessage &hello) const;
+    bool PeerSessionRejected(uint32_t rank, uint64_t removalGeneration);
+    std::vector<std::shared_ptr<UrmaProviderDevice>> CollectConnectableCards(const TransportPrivateData &privateData);
+    std::shared_ptr<UrmaProviderDevice> SelectCard(const std::vector<std::shared_ptr<UrmaProviderDevice>> &candidates,
+                                                   uint32_t phyId, uint32_t rank);
+    Result PrepareOffer(const std::shared_ptr<Session> &session, const UrmaProviderMessage &hello,
+                        UrmaProviderMessage &offer, ProviderDeadline deadline);
+    bool FinalizeHandshake(const std::shared_ptr<Session> &session, const UrmaProviderMessage &hello, Result ret,
+                           ProviderDeadline deadline);
+    void ServeQuiesceLoop(const std::shared_ptr<Session> &session);
+    void DrainPeerSession(const std::shared_ptr<Session> &session, uint32_t rank);
     Result Send(const std::shared_ptr<Session> &session, const UrmaProviderMessage &message, ProviderDeadline deadline);
     Result CheckCopyOptions(hybm_data_copy_direction direction, const UrmaProviderCopyOptions &options) const noexcept;
     Result RegisterPeerPool(UrmaProxyTransportManager &client) const;

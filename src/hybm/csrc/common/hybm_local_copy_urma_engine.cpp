@@ -122,11 +122,34 @@ bool HybmLocalCopyUrmaEngine::CanUseLocalCopyEngine(uint32_t direction, void **d
 
 Result HybmLocalCopyUrmaEngine::OpenTransports()
 {
-    hostTransport_ = std::make_shared<transport::host::HostUrmaTransportManager>();
-    if (hostTransport_ == nullptr) {
+    auto deviceTransport = std::make_shared<transport::device::DeviceUrmaTransportManager>();
+    if (deviceTransport == nullptr) {
+        BM_LOG_WARN("create device transport failed, deviceId: " << config_.deviceId);
+        return BM_ERROR;
+    }
+    // Prefer UBC CTP for the local host-device link; the manager falls back when the board does not support it.
+    deviceTransport->SetProtocolOverride(transport::urma::UrmaProtocol::UBC_CTP);
+    deviceTransport_ = deviceTransport;
+    transport::TransportOptions deviceOptions{};
+    deviceOptions.rankId = 1;
+    deviceOptions.rankCount = 2;
+    deviceOptions.deviceId = config_.deviceId;
+    deviceOptions.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
+    deviceOptions.initialType = HYBM_TYPE_HOST_INITIATE;
+    deviceOptions.scene = HYBM_SCENE_LOCAL_COPY;
+    auto ret = deviceTransport_->OpenDevice(deviceOptions);
+    if (ret != BM_OK) {
+        BM_LOG_WARN("open device transport failed, deviceId: " << config_.deviceId << " ret: " << ret);
+        return ret;
+    }
+
+    auto hostTransport = std::make_shared<transport::host::HostUrmaTransportManager>();
+    if (hostTransport == nullptr) {
         BM_LOG_WARN("create host transport failed, deviceId: " << config_.deviceId);
         return BM_ERROR;
     }
+    hostTransport->SetProtocol(deviceTransport->GetSelectedProtocol());
+    hostTransport_ = hostTransport;
     transport::TransportOptions hostOptions{};
     hostOptions.rankId = 0;
     hostOptions.rankCount = 2;
@@ -134,27 +157,9 @@ Result HybmLocalCopyUrmaEngine::OpenTransports()
     hostOptions.protocol = HYBM_DOP_TYPE_HOST_URMA;
     hostOptions.initialType = HYBM_TYPE_HOST_INITIATE;
     hostOptions.scene = HYBM_SCENE_OFFLOAD;
-    auto ret = hostTransport_->OpenDevice(hostOptions);
+    ret = hostTransport_->OpenDevice(hostOptions);
     if (ret != BM_OK) {
         BM_LOG_WARN("open host transport failed, deviceId: " << config_.deviceId << " ret: " << ret);
-        return ret;
-    }
-
-    deviceTransport_ = std::make_shared<transport::device::DeviceUrmaTransportManager>();
-    if (deviceTransport_ == nullptr) {
-        BM_LOG_WARN("create device transport failed, deviceId: " << config_.deviceId);
-        return BM_ERROR;
-    }
-    transport::TransportOptions deviceOptions{};
-    deviceOptions.rankId = 1;
-    deviceOptions.rankCount = 2;
-    deviceOptions.deviceId = config_.deviceId;
-    deviceOptions.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
-    deviceOptions.initialType = HYBM_TYPE_HOST_INITIATE;
-    deviceOptions.scene = HYBM_SCENE_OFFLOAD;
-    ret = deviceTransport_->OpenDevice(deviceOptions);
-    if (ret != BM_OK) {
-        BM_LOG_WARN("open device transport failed, deviceId: " << config_.deviceId << " ret: " << ret);
         return ret;
     }
 

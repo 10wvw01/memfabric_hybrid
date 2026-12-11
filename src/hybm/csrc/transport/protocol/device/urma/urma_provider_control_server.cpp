@@ -48,7 +48,6 @@ bool UrmaProviderControlServer::Init(const ProviderServiceOptions &options)
         return false;
     }
     options_ = options;
-    options_.transport.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
     for (auto userId : options.userDeviceIds) {
         auto device = std::make_shared<UrmaProviderDevice>();
         cards_.push_back(device);
@@ -153,126 +152,185 @@ void UrmaProviderControlServer::HandleClient(std::shared_ptr<Session> session, u
     Result ret = ReceiveUrmaProviderMessage(session->fd, hello, deadline);
     UrmaProviderMessage offer;
     offer.type = UrmaProviderMessageType::OFFER;
-    if (ret == BM_OK && hello.type == UrmaProviderMessageType::HELLO && hello.status == BM_OK &&
-        hello.protocols == HYBM_DOP_TYPE_DEVICE_URMA && hello.rank < options_.transport.rankCount &&
-        hello.rank != rank_) {
-        RemoveEndedSession(hello.rank);
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto removed = rankRemovalGenerations_.find(hello.rank);
-        const bool expired = removed != rankRemovalGenerations_.end() && removalGeneration < removed->second;
-        if (expired) {
-            BM_LOG_ERROR("URMA provider stale handshake, rank=" << hello.rank
-                                                                << " handshakeGeneration=" << removalGeneration
-                                                                << " removedGeneration=" << removed->second);
+    if (ret == BM_OK && AcceptPeerSession(session, hello, removalGeneration)) {
+        ret = PrepareOffer(session, hello, offer, deadline);
+        const bool linked = FinalizeHandshake(session, hello, ret, deadline);
+        if (linked && session->ready) {
+            BM_LOG_INFO("URMA provider link established, providerRank=" << offer.rank << " proxyRank=" << hello.rank
+                                                                        << " selectedPhy=" << offer.phyId);
         }
-        if (accepting_ && !expired && sessions_.count(hello.rank) == 0) {
-            std::vector<std::shared_ptr<UrmaProviderDevice>> candidates;
-            for (auto &card : cards_) {
-                if (card->Transport().CanConnectPeer(hello.privateData))
-                    candidates.push_back(card);
-            }
-            if (!candidates.empty()) {
-                session->rank = hello.rank;
-                session->card = candidates[hello.rank % candidates.size()];
-                for (auto &card : candidates)
-                    if (card->GetPhysicalId() == hello.phyId)
-                        session->card = card;
-                sessions_[hello.rank] = session;
-            }
-        }
-    }
-    if (session->card == nullptr) {
+        if (linked)
+            ServeQuiesceLoop(session);
+        if (!session->exposed)
+            DrainPeerSession(session, hello.rank);
+    } else {
         offer.status = BM_NOT_CONNECTED;
         Send(session, offer, deadline);
-    } else {
-        auto &manager = session->card->Transport();
-        ret = UrmaProviderContext::SetCurrentContext(session->card->GetContext());
-        offer.rank = rank_;
-        offer.phyId = session->card->GetPhysicalId();
-        offer.gvaBase = gvaBase_;
-        offer.poolSize = size_;
-        offer.privateData = manager.GetPrivateData();
-        if (ret == BM_OK)
-            ret = manager.QueryMemoryKey(reinterpret_cast<uint64_t>(hostAddr_), offer.memoryKey);
-        HybmTransPrepareOptions prepare;
-        prepare.options[hello.rank].privateData = hello.privateData;
-        if (ret == BM_OK)
-            ret = manager.Prepare(prepare);
-        offer.status = ret;
-        if (Send(session, offer, deadline) != BM_OK)
-            ret = BM_ERROR;
-        if (ret == BM_OK) {
-            auto remaining =
-                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-            ret = manager.WaitRankReady(hello.rank, remaining);
-        }
-        UrmaProviderMessage ready;
-        if (ret == BM_OK)
-            ret = ReceiveUrmaProviderMessage(session->fd, ready, deadline);
-        if (ret == BM_OK && (ready.type != UrmaProviderMessageType::READY || ready.status != BM_OK)) {
-            BM_LOG_ERROR("URMA provider READY failed, proxyRank=" << hello.rank
-                                                                  << " type=" << static_cast<uint16_t>(ready.type)
-                                                                  << " peerStatus=" << ready.status);
-            ret = BM_ERROR;
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (session->closing || !running_)
-                ret = BM_NOT_CONNECTED;
-            if (ret == BM_OK)
-                session->exposed = true;
-        }
-        UrmaProviderMessage ack;
-        ack.type = UrmaProviderMessageType::ACK;
-        ack.status = ret;
-        auto ackRet = Send(session, ack, deadline);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            session->ready = ret == BM_OK && ackRet == BM_OK && !session->closing;
-        }
-        if (ret == BM_OK && ackRet == BM_OK) {
-            if (session->ready) {
-                BM_LOG_INFO("URMA provider link established, providerRank=" << offer.rank << " proxyRank=" << hello.rank
-                                                                            << " selectedPhy=" << offer.phyId);
-            }
-            while (running_) {
-                pollfd item{session->fd, POLLIN, 0};
-                if (poll(&item, 1, 100) <= 0)
-                    continue;
-                UrmaProviderMessage message;
-                auto receiveRet = ReceiveUrmaProviderMessage(session->fd, message, UrmaProviderDeadline());
-                if (receiveRet != BM_OK) {
-                    BM_LOG_INFO("URMA provider peer control session ended, proxyRank=" << session->rank
-                                                                                       << " ret=" << receiveRet);
-                    break;
-                }
-                if (message.type != UrmaProviderMessageType::QUIESCED || message.status != BM_OK) {
-                    BM_LOG_ERROR("URMA provider unexpected active control frame, rank=" << session->rank);
-                    break;
-                }
-                std::lock_guard<std::mutex> lock(mutex_);
-                session->ready = false;
-                session->closing = true;
-                session->quiesced = true;
-                changed_.notify_all();
-                // QUIESCED is the final peer frame; RemoveRanks owns resource cleanup.
-                break;
-            }
-        }
-        if (!session->exposed) {
-            manager.BeginRankDrain(hello.rank);
-            auto cleanup = manager.RemoveRanks({hello.rank});
-            std::lock_guard<std::mutex> lock(mutex_);
-            session->quiesced = cleanup == BM_OK;
-            auto current = sessions_.find(hello.rank);
-            if (cleanup == BM_OK && !session->closing && current != sessions_.end() && current->second == session)
-                sessions_.erase(current);
-        }
     }
     std::lock_guard<std::mutex> lock(mutex_);
     session->ready = false;
     session->ended = true;
     changed_.notify_all();
+}
+
+bool UrmaProviderControlServer::AcceptPeerSession(const std::shared_ptr<Session> &session,
+                                                  const UrmaProviderMessage &hello, uint64_t removalGeneration)
+{
+    if (!ValidHelloMessage(hello))
+        return false;
+    RemoveEndedSession(hello.rank);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (PeerSessionRejected(hello.rank, removalGeneration))
+        return false;
+    auto candidates = CollectConnectableCards(hello.privateData);
+    if (candidates.empty())
+        return false;
+    session->rank = hello.rank;
+    session->card = SelectCard(candidates, hello.phyId, hello.rank);
+    sessions_[hello.rank] = session;
+    return true;
+}
+
+bool UrmaProviderControlServer::ValidHelloMessage(const UrmaProviderMessage &hello) const
+{
+    return hello.type == UrmaProviderMessageType::HELLO && hello.status == BM_OK &&
+           (hello.protocols & HYBM_DOP_TYPE_DEVICE_URMA) != 0U && hello.rank < options_.transport.rankCount &&
+           hello.rank != rank_;
+}
+
+bool UrmaProviderControlServer::PeerSessionRejected(uint32_t rank, uint64_t removalGeneration)
+{
+    auto removed = rankRemovalGenerations_.find(rank);
+    const bool expired = removed != rankRemovalGenerations_.end() && removalGeneration < removed->second;
+    if (expired) {
+        BM_LOG_ERROR("URMA provider stale handshake, rank=" << rank << " handshakeGeneration=" << removalGeneration
+                                                            << " removedGeneration=" << removed->second);
+    }
+    return !accepting_ || expired || sessions_.count(rank) != 0;
+}
+
+std::vector<std::shared_ptr<UrmaProviderDevice>>
+UrmaProviderControlServer::CollectConnectableCards(const TransportPrivateData &privateData)
+{
+    std::vector<std::shared_ptr<UrmaProviderDevice>> candidates;
+    for (auto &card : cards_) {
+        if (card->Transport().CanConnectPeer(privateData))
+            candidates.push_back(card);
+    }
+    return candidates;
+}
+
+std::shared_ptr<UrmaProviderDevice>
+UrmaProviderControlServer::SelectCard(const std::vector<std::shared_ptr<UrmaProviderDevice>> &candidates,
+                                      uint32_t phyId, uint32_t rank)
+{
+    std::shared_ptr<UrmaProviderDevice> selected;
+    for (auto &card : candidates) {
+        if (card->GetPhysicalId() == phyId)
+            selected = card;
+    }
+    if (selected == nullptr)
+        selected = candidates[rank % candidates.size()];
+    return selected;
+}
+
+Result UrmaProviderControlServer::PrepareOffer(const std::shared_ptr<Session> &session,
+                                               const UrmaProviderMessage &hello, UrmaProviderMessage &offer,
+                                               ProviderDeadline deadline)
+{
+    auto &manager = session->card->Transport();
+    Result ret = UrmaProviderContext::SetCurrentContext(session->card->GetContext());
+    offer.rank = rank_;
+    offer.phyId = session->card->GetPhysicalId();
+    offer.protocols = options_.transport.protocol & HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
+    offer.gvaBase = gvaBase_;
+    offer.poolSize = size_;
+    offer.privateData = manager.GetPrivateData();
+    if (ret == BM_OK)
+        ret = manager.QueryMemoryKey(reinterpret_cast<uint64_t>(hostAddr_), offer.memoryKey);
+    HybmTransPrepareOptions prepare;
+    prepare.options[hello.rank].privateData = hello.privateData;
+    if (ret == BM_OK)
+        ret = manager.Prepare(prepare);
+    offer.status = ret;
+    if (Send(session, offer, deadline) != BM_OK)
+        ret = BM_ERROR;
+    if (ret == BM_OK) {
+        auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        ret = manager.WaitRankReady(hello.rank, remaining);
+    }
+    return ret;
+}
+
+bool UrmaProviderControlServer::FinalizeHandshake(const std::shared_ptr<Session> &session,
+                                                  const UrmaProviderMessage &hello, Result ret,
+                                                  ProviderDeadline deadline)
+{
+    UrmaProviderMessage ready;
+    if (ret == BM_OK)
+        ret = ReceiveUrmaProviderMessage(session->fd, ready, deadline);
+    if (ret == BM_OK && (ready.type != UrmaProviderMessageType::READY || ready.status != BM_OK)) {
+        BM_LOG_ERROR("URMA provider READY failed, proxyRank="
+                     << hello.rank << " type=" << static_cast<uint16_t>(ready.type) << " peerStatus=" << ready.status);
+        ret = BM_ERROR;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (session->closing || !running_)
+            ret = BM_NOT_CONNECTED;
+        if (ret == BM_OK)
+            session->exposed = true;
+    }
+    UrmaProviderMessage ack;
+    ack.type = UrmaProviderMessageType::ACK;
+    ack.status = ret;
+    auto ackRet = Send(session, ack, deadline);
+    const bool ok = ret == BM_OK && ackRet == BM_OK;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session->ready = ok && !session->closing;
+    }
+    return ok;
+}
+
+void UrmaProviderControlServer::ServeQuiesceLoop(const std::shared_ptr<Session> &session)
+{
+    while (running_) {
+        pollfd item{session->fd, POLLIN, 0};
+        if (poll(&item, 1, 100) <= 0)
+            continue;
+        UrmaProviderMessage message;
+        auto receiveRet = ReceiveUrmaProviderMessage(session->fd, message, UrmaProviderDeadline());
+        if (receiveRet != BM_OK) {
+            BM_LOG_INFO("URMA provider peer control session ended, proxyRank=" << session->rank
+                                                                               << " ret=" << receiveRet);
+            break;
+        }
+        if (message.type != UrmaProviderMessageType::QUIESCED || message.status != BM_OK) {
+            BM_LOG_ERROR("URMA provider unexpected active control frame, rank=" << session->rank);
+            break;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        session->ready = false;
+        session->closing = true;
+        session->quiesced = true;
+        changed_.notify_all();
+        // QUIESCED is the final peer frame; RemoveRanks owns resource cleanup.
+        break;
+    }
+}
+
+void UrmaProviderControlServer::DrainPeerSession(const std::shared_ptr<Session> &session, uint32_t rank)
+{
+    auto &manager = session->card->Transport();
+    manager.BeginRankDrain(rank);
+    auto cleanup = manager.RemoveRanks({rank});
+    std::lock_guard<std::mutex> lock(mutex_);
+    session->quiesced = cleanup == BM_OK;
+    auto current = sessions_.find(rank);
+    if (cleanup == BM_OK && !session->closing && current != sessions_.end() && current->second == session)
+        sessions_.erase(current);
 }
 Result UrmaProviderControlServer::RemoveRanks(const std::vector<uint32_t> &ranks)
 {

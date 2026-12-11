@@ -227,67 +227,89 @@ Result UrmaProxyTransportManager::ConnectRank(uint32_t rank)
     link->fd = provider_control::ConnectToHost(ip, port, deadline);
     Result ret = BM_ERROR;
     bool prepared = false;
-    if (link->fd >= 0) {
-        UrmaProviderMessage hello;
-        hello.rank = options_.rankId;
-        hello.phyId = device_->GetPhysicalId();
-        hello.privateData = device_->Transport().GetPrivateData();
-        ret = SendUrmaProviderMessage(link->fd, hello, deadline);
-        UrmaProviderMessage offer;
-        if (ret == BM_OK)
-            ret = ReceiveUrmaProviderMessage(link->fd, offer, deadline);
-        auto localBase = info.providerGvaBase;
-        if (ret == BM_OK) {
-            const bool matchesRequest = offer.type == UrmaProviderMessageType::OFFER && offer.status == BM_OK &&
-                                        offer.rank == rank && offer.protocols == HYBM_DOP_TYPE_DEVICE_URMA;
-            const bool hasUsablePool = matchesRequest && offer.poolSize != 0 &&
-                                       offer.gvaBase <= UINT64_MAX - offer.poolSize &&
-                                       localBase <= UINT64_MAX - offer.poolSize;
-            if (!hasUsablePool || !ValidPoolOffer(offer)) {
-                BM_LOG_ERROR("URMA proxy OFFER validation failed, providerRank=" << rank << " type="
-                                                                                 << static_cast<uint16_t>(offer.type)
-                                                                                 << " peerStatus=" << offer.status);
-                ret = BM_INVALID_PARAM;
-            }
-        }
-        if (ret == BM_OK) {
-            device_->Transport().UpdateMemoryKey(offer.memoryKey, reinterpret_cast<void *>(localBase));
-            HybmTransPrepareOptions prepare;
-            prepare.options[rank].privateData = offer.privateData;
-            prepare.options[rank].memKeys.push_back(offer.memoryKey);
-            prepared = true;
-            ret = device_->Transport().Prepare(prepare, offer.channelPort);
-        }
-        if (ret == BM_OK)
-            ret = device_->Transport().WaitRankReady(rank, std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                               deadline - std::chrono::steady_clock::now()));
-        UrmaProviderMessage ready;
-        ready.type = UrmaProviderMessageType::READY;
-        ready.status = ret;
-        auto sent = SendUrmaProviderMessage(link->fd, ready, deadline);
-        if (ret == BM_OK)
-            ret = sent;
-        UrmaProviderMessage ack;
-        if (ret == BM_OK)
-            ret = ReceiveUrmaProviderMessage(link->fd, ack, deadline);
-        if (ret == BM_OK && (ack.type != UrmaProviderMessageType::ACK || ack.status != BM_OK)) {
-            BM_LOG_ERROR("URMA proxy ACK failed, providerRank=" << rank << " type=" << static_cast<uint16_t>(ack.type)
-                                                                << " peerStatus=" << ack.status);
-            ret = BM_ERROR;
-        }
-        if (ret == BM_OK) {
-            BM_LOG_INFO("URMA proxy link established, providerRank=" << rank << " proxyRank=" << hello.rank
-                                                                     << " selectedPhy=" << offer.phyId);
-        }
-    }
+    if (link->fd >= 0)
+        ret = RunHandshake(info, link, rank, deadline, prepared);
     if (ret == BM_OK) {
         std::lock_guard<std::mutex> lock(mutex_);
         link->ready = true;
         return BM_OK;
     }
+    return AbortRankConnect(link, rank, info.providerControlUrl, prepared, ret);
+}
+
+Result UrmaProxyTransportManager::RunHandshake(const TransportRankPrepareInfo &info, const std::shared_ptr<Link> &link,
+                                               uint32_t rank, ProviderDeadline deadline, bool &prepared)
+{
+    UrmaProviderMessage hello;
+    hello.rank = options_.rankId;
+    hello.phyId = device_->GetPhysicalId();
+    hello.protocols = options_.protocol & HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK;
+    hello.privateData = device_->Transport().GetPrivateData();
+    Result ret = SendUrmaProviderMessage(link->fd, hello, deadline);
+    UrmaProviderMessage offer;
+    if (ret == BM_OK)
+        ret = ReceiveUrmaProviderMessage(link->fd, offer, deadline);
+    if (ret == BM_OK)
+        ret = AcceptProviderOffer(offer, info, rank, prepared);
+    if (ret == BM_OK)
+        ret = CompleteReadyAck(link, hello, offer, rank, deadline);
+    return ret;
+}
+
+Result UrmaProxyTransportManager::AcceptProviderOffer(UrmaProviderMessage &offer, const TransportRankPrepareInfo &info,
+                                                      uint32_t rank, bool &prepared)
+{
+    auto localBase = info.providerGvaBase;
+    const bool matchesRequest = offer.type == UrmaProviderMessageType::OFFER && offer.status == BM_OK &&
+                                offer.rank == rank && (offer.protocols & HYBM_DOP_TYPE_DEVICE_URMA) != 0U;
+    const bool hasUsablePool = matchesRequest && offer.poolSize != 0 && offer.gvaBase <= UINT64_MAX - offer.poolSize &&
+                               localBase <= UINT64_MAX - offer.poolSize;
+    if (!hasUsablePool || !ValidPoolOffer(offer)) {
+        BM_LOG_ERROR("URMA proxy OFFER validation failed, providerRank="
+                     << rank << " type=" << static_cast<uint16_t>(offer.type) << " peerStatus=" << offer.status);
+        return BM_INVALID_PARAM;
+    }
+    device_->Transport().UpdateMemoryKey(offer.memoryKey, reinterpret_cast<void *>(localBase));
+    HybmTransPrepareOptions prepare;
+    prepare.options[rank].privateData = offer.privateData;
+    prepare.options[rank].memKeys.push_back(offer.memoryKey);
+    prepared = true;
+    return device_->Transport().Prepare(prepare, offer.channelPort);
+}
+
+Result UrmaProxyTransportManager::CompleteReadyAck(const std::shared_ptr<Link> &link, const UrmaProviderMessage &hello,
+                                                   const UrmaProviderMessage &offer, uint32_t rank,
+                                                   ProviderDeadline deadline)
+{
+    Result ret = device_->Transport().WaitRankReady(
+        rank, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()));
+    UrmaProviderMessage ready;
+    ready.type = UrmaProviderMessageType::READY;
+    ready.status = ret;
+    auto sent = SendUrmaProviderMessage(link->fd, ready, deadline);
+    if (ret == BM_OK)
+        ret = sent;
+    UrmaProviderMessage ack;
+    if (ret == BM_OK)
+        ret = ReceiveUrmaProviderMessage(link->fd, ack, deadline);
+    if (ret == BM_OK && (ack.type != UrmaProviderMessageType::ACK || ack.status != BM_OK)) {
+        BM_LOG_ERROR("URMA proxy ACK failed, providerRank=" << rank << " type=" << static_cast<uint16_t>(ack.type)
+                                                            << " peerStatus=" << ack.status);
+        ret = BM_ERROR;
+    }
+    if (ret == BM_OK) {
+        BM_LOG_INFO("URMA proxy link established, providerRank=" << rank << " proxyRank=" << hello.rank
+                                                                 << " selectedPhy=" << offer.phyId);
+    }
+    return ret;
+}
+
+Result UrmaProxyTransportManager::AbortRankConnect(const std::shared_ptr<Link> &link, uint32_t rank,
+                                                   const std::string &url, bool prepared, Result ret)
+{
     BM_LOG_ERROR("URMA proxy connection failed, stage=" << (link->fd < 0 ? "TCP connect" : "handshake")
-                                                        << " providerRank=" << rank
-                                                        << " url=" << info.providerControlUrl << " ret=" << ret);
+                                                        << " providerRank=" << rank << " url=" << url
+                                                        << " ret=" << ret);
     if (prepared) {
         device_->Transport().BeginRankDrain(rank);
         if (device_->Transport().IsRankDrained(rank) && link->fd >= 0) {

@@ -220,6 +220,7 @@ protected:
         ProviderServiceOptions options{};
         options.userDeviceIds = {0, 1};
         options.transport.rankCount = 4;
+        options.transport.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
         ASSERT_TRUE(server.Init(options));
         ASSERT_TRUE(server.RegisterMemory(reinterpret_cast<void *>(0x3000000UL), URMA_POOL_SIZE, URMA_POOL_GVA, 0));
         ASSERT_TRUE(server.Start());
@@ -230,6 +231,7 @@ protected:
         TransportOptions options{};
         options.rankId = rank;
         options.rankCount = 4;
+        options.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
         ASSERT_EQ(proxy.OpenDevice(options), BM_OK);
         HybmTransPrepareOptions prepare;
         prepare.options[0].isProvider = true;

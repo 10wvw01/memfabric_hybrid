@@ -43,6 +43,10 @@ public:
     HostUrmaTransportManager() = default;
     ~HostUrmaTransportManager() override;
 
+    void SetProtocol(UrmaProtocol protocol)
+    {
+        protocol_ = protocol;
+    }
     Result OpenDevice(const TransportOptions &options) override;
     Result CloseDevice() override;
 
@@ -99,6 +103,7 @@ private:
     bool opened_{false};
     uint32_t rankId_{0};
     uint32_t phyDeviceId_{0};
+    UrmaProtocol protocol_{UrmaProtocol::UBC_CTP};
     TransportOptions options_{};
     HcommApiWrapper hcommApi_{};
     HcommEndpointHandle localEndpoint_{nullptr};

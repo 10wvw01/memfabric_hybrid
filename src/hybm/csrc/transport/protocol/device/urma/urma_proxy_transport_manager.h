@@ -66,6 +66,14 @@ private:
         std::atomic<bool> failed{false};
     };
     Result Drain(uint32_t rank, const std::shared_ptr<Link> &link, ProviderDeadline deadline);
+    Result RunHandshake(const TransportRankPrepareInfo &info, const std::shared_ptr<Link> &link, uint32_t rank,
+                        ProviderDeadline deadline, bool &prepared);
+    Result AcceptProviderOffer(UrmaProviderMessage &offer, const TransportRankPrepareInfo &info, uint32_t rank,
+                               bool &prepared);
+    Result CompleteReadyAck(const std::shared_ptr<Link> &link, const UrmaProviderMessage &hello,
+                            const UrmaProviderMessage &offer, uint32_t rank, ProviderDeadline deadline);
+    Result AbortRankConnect(const std::shared_ptr<Link> &link, uint32_t rank, const std::string &url, bool prepared,
+                            Result ret);
     std::vector<uint32_t> QueryConnectedProtocols(uint32_t rank, const UrmaProviderContext *activeContext) const;
     void ControlLoop();
     std::shared_ptr<UrmaProviderDevice> device_{std::make_shared<UrmaProviderDevice>()};

@@ -62,6 +62,8 @@ constexpr uint32_t SUPER_POD_FIRST_MESH_DIE_LAST_NPU = 3U;
 constexpr uint32_t SUPER_POD_MAINBOARD_1 = 0x3U;
 constexpr uint32_t SUPER_POD_MAINBOARD_2 = 0x5U;
 constexpr uint32_t SUPER_POD_MAINBOARD_3 = 0x7U;
+constexpr uint32_t POD_FLEX_MAINBOARD_ID = 0x2DU;
+constexpr uint32_t POD_FLEX_RTP_MAINBOARD_ID = 0x2FU;
 constexpr uint32_t SERVER_MAINBOARD_MIN_1 = 0x21U;
 constexpr uint32_t SERVER_MAINBOARD_MAX_1 = 0x2BU;
 constexpr uint32_t SERVER_MAINBOARD_MIN_2 = 0x40U;
@@ -576,37 +578,96 @@ bool FindHostEid(uint32_t phyDeviceId, int32_t logicalDeviceId, const std::vecto
     return true;
 }
 
-bool FindDeviceEid(uint32_t phyDeviceId, int32_t logicalDeviceId, uint32_t mainboardId,
-                   const std::vector<UrmaDevice> &devices, std::string &deviceEid, Result &error)
+enum class MainboardTopology {
+    POD_FLEX,
+    SUPER_POD,
+    SERVER,
+    UNSUPPORTED,
+};
+
+bool IsServerMainboard(uint32_t mainboardId)
 {
-    const bool isSuperPod = mainboardId == SUPER_POD_MAINBOARD_1 || mainboardId == SUPER_POD_MAINBOARD_2 ||
-                            mainboardId == SUPER_POD_MAINBOARD_3;
-    const bool isServer =
-        (mainboardId >= SERVER_MAINBOARD_MIN_1 && mainboardId <= SERVER_MAINBOARD_MAX_1 && mainboardId % 2U == 1U) ||
-        (mainboardId >= SERVER_MAINBOARD_MIN_2 && mainboardId <= SERVER_MAINBOARD_MAX_2 && mainboardId % 2U == 0U);
-    if (!isSuperPod && !isServer) {
-        return Fail(phyDeviceId, logicalDeviceId, error, "topology", BM_ERROR, 0,
-                    "unsupported mainboard id=" + std::to_string(mainboardId));
+    const bool inFirstRange =
+        mainboardId >= SERVER_MAINBOARD_MIN_1 && mainboardId <= SERVER_MAINBOARD_MAX_1 && mainboardId % 2U == 1U;
+    const bool inSecondRange =
+        mainboardId >= SERVER_MAINBOARD_MIN_2 && mainboardId <= SERVER_MAINBOARD_MAX_2 && mainboardId % 2U == 0U;
+    return inFirstRange || inSecondRange;
+}
+
+MainboardTopology ClassifyMainboard(uint32_t mainboardId)
+{
+    if (mainboardId == POD_FLEX_MAINBOARD_ID || mainboardId == POD_FLEX_RTP_MAINBOARD_ID) {
+        return MainboardTopology::POD_FLEX;
     }
-    const uint8_t nonMeshDie =
-        isSuperPod && phyDeviceId % SUPER_POD_NPU_GROUP_SIZE <= SUPER_POD_FIRST_MESH_DIE_LAST_NPU ? 1U : 0U;
-    const size_t expectedEidCount = isSuperPod ? 3U : 1U;
-    std::vector<std::string> candidates;
+    if (mainboardId == SUPER_POD_MAINBOARD_1 || mainboardId == SUPER_POD_MAINBOARD_2 ||
+        mainboardId == SUPER_POD_MAINBOARD_3) {
+        return MainboardTopology::SUPER_POD;
+    }
+    if (IsServerMainboard(mainboardId)) {
+        return MainboardTopology::SERVER;
+    }
+    return MainboardTopology::UNSUPPORTED;
+}
+
+uint8_t SelectNonMeshDie(MainboardTopology topology, uint32_t phyDeviceId)
+{
+    if (topology == MainboardTopology::POD_FLEX) {
+        return 1U;
+    }
+    if (topology == MainboardTopology::SUPER_POD &&
+        phyDeviceId % SUPER_POD_NPU_GROUP_SIZE <= SUPER_POD_FIRST_MESH_DIE_LAST_NPU) {
+        return 1U;
+    }
+    return 0U;
+}
+
+bool IsDeviceEidCandidate(bool podFlex, bool isSuperPod, uint8_t nonMeshDie, const EidByteInfo &info)
+{
+    if (podFlex) {
+        // PC16 本地链路固定取 die0 的 0 号口 EID；host 侧 EID 的 die/portId 随卡变化，不能用来对齐。
+        return info.dieId == 0U && info.port == 0U;
+    }
+    return info.isPg == isSuperPod && info.dieId == nonMeshDie;
+}
+
+void CollectDeviceEidCandidates(const std::vector<UrmaDevice> &devices, bool podFlex, bool isSuperPod,
+                                uint8_t nonMeshDie, size_t expectedEidCount, std::vector<std::string> &candidates)
+{
     for (const auto &device : devices) {
-        if (device.eids.size() != expectedEidCount) {
+        if (!podFlex && device.eids.size() != expectedEidCount) {
             continue;
         }
         for (const auto &eid : device.eids) {
             EidByteInfo info;
-            if (ParseEidByte(eid, info) && info.isPg == isSuperPod && info.dieId == nonMeshDie) {
+            if (!ParseEidByte(eid, info)) {
+                continue;
+            }
+            if (IsDeviceEidCandidate(podFlex, isSuperPod, nonMeshDie, info)) {
                 candidates.push_back(eid);
             }
         }
     }
+}
+
+bool FindDeviceEid(uint32_t phyDeviceId, int32_t logicalDeviceId, uint32_t mainboardId,
+                   const std::vector<UrmaDevice> &devices, std::string &deviceEid, Result &error)
+{
+    const MainboardTopology topology = ClassifyMainboard(mainboardId);
+    if (topology == MainboardTopology::UNSUPPORTED) {
+        return Fail(phyDeviceId, logicalDeviceId, error, "topology", BM_ERROR, 0,
+                    "unsupported mainboard id=" + std::to_string(mainboardId));
+    }
+    const bool podFlex = topology == MainboardTopology::POD_FLEX;
+    const bool isSuperPod = topology == MainboardTopology::SUPER_POD;
+    const uint8_t nonMeshDie = SelectNonMeshDie(topology, phyDeviceId);
+    const size_t expectedEidCount = isSuperPod ? 3U : 1U;
+    std::vector<std::string> candidates;
+    CollectDeviceEidCandidates(devices, podFlex, isSuperPod, nonMeshDie, expectedEidCount, candidates);
     if (candidates.size() != 1U) {
         return Fail(phyDeviceId, logicalDeviceId, error, "device_eid_select", BM_ERROR, 0,
-                    "expected one Device EID for mainboard id=" + std::to_string(mainboardId) + ", non_mesh_die=" +
-                        std::to_string(nonMeshDie) + ", candidate_count=" + std::to_string(candidates.size()));
+                    "expected one Device EID for mainboard id=" + std::to_string(mainboardId) +
+                        ", non_mesh_die=" + std::to_string(nonMeshDie) + ", pod_flex=" + (podFlex ? "1" : "0") +
+                        ", candidate_count=" + std::to_string(candidates.size()));
     }
     deviceEid = candidates.front();
     return true;

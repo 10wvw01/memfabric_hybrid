@@ -67,8 +67,8 @@ constexpr UrmaProtocolTableEntry URMA_PROTOCOL_TABLE[] = {
     {MAIN_BOARD_ID_SERVER_8PMESH_UBOE, {UBC_CTP, UBOE}, 2},
     {MAIN_BOARD_ID_SERVER_8PMESH_NOSP, {UBC_CTP, UBOE}, 2},
     {MAIN_BOARD_ID_SERVER_8PMESH_NOSP_UBOE, {UBC_CTP, UBOE}, 2},
-    {MAIN_BOARD_ID_POD_FLEX, {UB_RTP}, 1},     // 950 SuperPod PC16
-    {MAIN_BOARD_ID_POD_FLEX_RTP, {UB_RTP}, 1}, // 950 SuperPod PC16
+    {MAIN_BOARD_ID_POD_FLEX, {UB_RTP, UBC_CTP}, 2},     // 950 SuperPod PC16
+    {MAIN_BOARD_ID_POD_FLEX_RTP, {UB_RTP, UBC_CTP}, 2}, // 950 SuperPod PC16
 };
 
 class DeviceUrmaTransportManager final : public transport::TransportManager {
@@ -93,6 +93,14 @@ public:
         return phyDeviceId_;
     }
     void EnableStandaloneLifecycle(bool passive = false);
+    void SetProtocolOverride(UrmaProtocol protocol)
+    {
+        protocolOverride_ = protocol;
+    }
+    UrmaProtocol GetSelectedProtocol() const
+    {
+        return protocol_;
+    }
     void BeginRankDrain(uint32_t rankId);
     bool IsRankDrained(uint32_t rankId) const;
 
@@ -306,6 +314,8 @@ private:
     Result InitLocalDeviceInfoLocked(const TransportOptions &options);
     Result OpenEndpointResourcesLocked(const TransportOptions &options);
     Result BuildLocalEndpointDescLocked(UrmaProtocol protocol, UrmaEndpointDesc &localDesc);
+    Result BuildLocalEidEndpointDescLocked(UrmaProtocol protocol, UrmaEndpointDesc &localDesc);
+    Result BuildLocalUboeEndpointDescLocked(UrmaEndpointDesc &localDesc);
     Result BuildLocalEndpointsDescLocked(UrmaProtocol protocol, std::vector<UrmaEndpointDesc> &localDesc);
     Result CreateEndpointAndInitResourcesLocked(const UrmaEndpointDesc &localDesc);
     Result CreateEndpointsAndInitResourcesLocked(const std::vector<UrmaEndpointDesc> &descs);
@@ -446,6 +456,7 @@ private:
     uint32_t superPodId_{0};
     uint32_t mainboardId_{0};
     UrmaProtocol protocol_{UrmaProtocol::RESERVED};
+    UrmaProtocol protocolOverride_{UrmaProtocol::RESERVED};
     TransportOptions options_{};
     uint64_t instanceId_{0};
     bool cleanupFailed_{false};

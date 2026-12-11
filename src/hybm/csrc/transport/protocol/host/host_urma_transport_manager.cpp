@@ -39,6 +39,18 @@ namespace {
 
 constexpr uint64_t HOST_TRANSFER_FLAG_SIZE = sizeof(uint64_t);
 
+std::string FormatEidHex(const std::array<uint8_t, COMM_ADDR_EID_LEN> &eid)
+{
+    constexpr char HEX_DIGITS[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(COMM_ADDR_EID_LEN * 2U);
+    for (const auto byte : eid) {
+        text.push_back(HEX_DIGITS[(byte >> 4U) & 0x0FU]);
+        text.push_back(HEX_DIGITS[byte & 0x0FU]);
+    }
+    return text;
+}
+
 Result SerializeUrmaPrivateData(const UrmaEndpointDesc &desc, uint32_t hostId, uint16_t listenPort,
                                 TransportPrivateData &data)
 {
@@ -151,6 +163,10 @@ Result ParseHostUrmaEid(uint32_t phyDeviceId, uint32_t rankId, std::array<uint8_
         auto byteStr = val.substr(i * 2, 2);
         eid[i] = static_cast<uint8_t>(std::strtoul(byteStr.c_str(), nullptr, 16) & 0xFF);
     }
+    BM_LOG_INFO("host_urma parsed EID, phyDeviceId="
+                << phyDeviceId << " rankId=" << rankId << " eid=" << FormatEidHex(eid)
+                << " die=" << static_cast<uint32_t>(eid[5] >> 6U) << " port=" << static_cast<uint32_t>(eid[5] & 0x3FU)
+                << " portId=" << static_cast<uint32_t>(eid[6]) << " flag=" << static_cast<uint32_t>(eid[7]));
     return BM_OK;
 }
 
@@ -239,7 +255,7 @@ Result HostUrmaTransportManager::BuildLocalHostEndpointDescLocked(UrmaEndpointDe
         return ret;
     }
     endpoint = {};
-    endpoint.protocol = UrmaProtocol::UBC_CTP;
+    endpoint.protocol = protocol_;
     endpoint.type = COMM_ADDR_TYPE_EID;
     std::memcpy(endpoint.raws, eid.data(), COMM_ADDR_EID_LEN);
     endpoint.devPhyId = phyDeviceId_;
@@ -248,6 +264,8 @@ Result HostUrmaTransportManager::BuildLocalHostEndpointDescLocked(UrmaEndpointDe
     endpoint.instanceId = nextHostInstance.fetch_add(1, std::memory_order_relaxed);
     // Separate host and device session names; HCOMM ignores device location fields for HOST endpoints.
     endpoint.superDevId = UINT32_MAX;
+    BM_LOG_INFO("host_urma local endpoint address protocol=" << protocol_ << " phyDeviceId=" << phyDeviceId_
+                                                             << " rankId=" << rankId_ << " eid=" << FormatEidHex(eid));
     return BM_OK;
 }
 

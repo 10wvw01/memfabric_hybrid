@@ -36,10 +36,8 @@ Result UrmaProviderDevice::Open(uint32_t userDeviceId, const TransportOptions &o
         return BM_ERROR;
     }
     UrmaProviderContext restore;
-    auto deviceOptions = options;
-    deviceOptions.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
     manager_->EnableStandaloneLifecycle(passive);
-    auto ret = manager_->OpenDeviceOnUserDevice(deviceOptions, userDeviceId);
+    auto ret = manager_->OpenDeviceOnUserDevice(options, userDeviceId);
     auto contextRet = VendorApi::Api()->GetCurrentContext(&context_);
     if (ret != BM_OK) {
         return ret;

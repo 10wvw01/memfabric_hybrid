@@ -2060,6 +2060,26 @@ TEST(DeviceUrmaTransportManagerTest, OpenDeviceSelectsUboeFromEnv)
     EXPECT_EQ(manager.CloseDevice(), BM_OK);
 }
 
+TEST(DeviceUrmaTransportManagerTest, OpenDeviceHonorsProtocolOverride)
+{
+    EnvVarGuard uboeEnvGuard("MF_DEVICE_URMA_ENABLE_UBOE");
+    (void)setenv("MF_DEVICE_URMA_ENABLE_UBOE", "1", 1);
+    DeviceTestFixture fixture;
+    fixture.InstallAll();
+
+    DeviceUrmaTransportManager manager;
+    manager.SetProtocolOverride(UrmaProtocol::UBC_CTP);
+    TransportOptions options{};
+    options.rankId = 0;
+    options.rankCount = 2;
+    options.protocol = HYBM_DOP_TYPE_DEVICE_URMA;
+    ASSERT_EQ(manager.OpenDevice(options), BM_OK);
+    EXPECT_EQ(manager.protocol_, UrmaProtocol::UBC_CTP);
+    ASSERT_FALSE(manager.localEndpointDesc_.empty());
+    EXPECT_EQ(manager.localEndpointDesc_[0].protocol, UrmaProtocol::UBC_CTP);
+    EXPECT_EQ(manager.CloseDevice(), BM_OK);
+}
+
 TEST(DeviceUrmaTransportManagerTest, OpenDeviceFm16UboeUsesSingleEndpoint)
 {
     Fm16TopologyGuard topologyGuard;

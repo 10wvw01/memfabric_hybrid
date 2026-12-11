@@ -312,6 +312,11 @@ bool ProtocolMatchesRequestedBits(UrmaProtocol protocol, uint32_t protocolBits)
     return false;
 }
 
+bool IsHostPeerScene(hybm_scene scene)
+{
+    return scene == HYBM_SCENE_OFFLOAD || scene == HYBM_SCENE_LOCAL_COPY;
+}
+
 const UrmaProtocolTableEntry *FindUrmaProtocolTableEntry(uint32_t mainboardId)
 {
     for (const auto &entry : URMA_PROTOCOL_TABLE) {
@@ -322,13 +327,25 @@ const UrmaProtocolTableEntry *FindUrmaProtocolTableEntry(uint32_t mainboardId)
     return nullptr;
 }
 
-Result SelectUrmaProtocol(uint32_t mainboardId, uint32_t protocolBits, UrmaProtocol &protocol)
+Result SelectUrmaProtocol(uint32_t mainboardId, uint32_t protocolBits, UrmaProtocol override, UrmaProtocol &protocol)
 {
     const UrmaProtocolTableEntry *entry = FindUrmaProtocolTableEntry(mainboardId);
     if (entry == nullptr) {
         BM_LOG_ERROR("device_urma unsupported mainboardId, mainboardId=" << mainboardId
                                                                          << " protocolBits=" << protocolBits);
         return BM_NOT_SUPPORTED;
+    }
+    if (override != UrmaProtocol::RESERVED) {
+        const bool supported = std::any_of(entry->protocols, entry->protocols + entry->protocolCount,
+                                           [override](UrmaProtocol p) { return p == override; });
+        if (supported) {
+            BM_LOG_INFO("device_urma protocol overridden by caller, mainboardId=" << mainboardId
+                                                                                  << " protocol=" << override);
+            protocol = override;
+            return BM_OK;
+        }
+        BM_LOG_WARN("device_urma protocol override unsupported on this mainboard, ignore, mainboardId="
+                    << mainboardId << " override=" << override);
     }
     /* UBoE is a URMA sub-protocol enabled by MF_DEVICE_URMA_ENABLE_UBOE; it takes priority when enabled. */
     const bool hasUboe = std::any_of(entry->protocols, entry->protocols + entry->protocolCount,
@@ -507,7 +524,7 @@ Result DeviceUrmaTransportManager::InitLocalDeviceInfoLocked(const TransportOpti
         return ret;
     }
     mainboardId_ = topoManager_.GetMainboardId();
-    ret = SelectUrmaProtocol(mainboardId_, options.protocol, protocol_);
+    ret = SelectUrmaProtocol(mainboardId_, options.protocol, protocolOverride_, protocol_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("device_urma SelectUrmaProtocol failed, deviceId="
                      << userId << " rankId=" << options_.rankId << " mainboardId=" << mainboardId_
@@ -581,48 +598,61 @@ Result DeviceUrmaTransportManager::BuildLocalEndpointDescLocked(UrmaProtocol pro
     localDesc.superPodIdx = superPodId_;
     localDesc.processId = static_cast<uint32_t>(getpid());
     localDesc.instanceId = instanceId_;
-
     if (protocol == UrmaProtocol::UBC_CTP || protocol == UrmaProtocol::UB_RTP) {
-        std::array<uint8_t, COMM_ADDR_EID_LEN> eidData{};
-        Result ret;
-        if (options_.scene == HYBM_SCENE_OFFLOAD) {
-            std::string deviceEid;
-            ret = QueryDeviceUrmaEid(phyDeviceId_, deviceEid);
-            HexStrToEid(deviceEid, eidData);
-        } else {
-            ret = topoManager_.GetPeer2NetEid(ToHcommProtocol(protocol), eidData);
-        }
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("device_urma get local EID failed, protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
-                                                                       << " rankId=" << rankId_ << " ret=" << ret);
-            return ret;
-        }
-        localDesc.type = COMM_ADDR_TYPE_EID;
-        std::memcpy(localDesc.raws, eidData.data(), COMM_ADDR_EID_LEN);
-        BM_LOG_INFO("device_urma local endpoint address protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
-                                                                   << " rankId=" << rankId_
-                                                                   << " eid=" << FormatEid(eidData));
-        return BM_OK;
+        return BuildLocalEidEndpointDescLocked(protocol, localDesc);
     }
     if (protocol == UrmaProtocol::UBOE) {
-        CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
-        std::array<uint8_t, sizeof(localDesc.raws)> addrData{};
-        const auto ret = GetDeviceUBoEIpAddr(phyDeviceId_, rankId_, addrType, addrData);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("device_urma get UBoE IP addr failed, protocol=UBOE phyDeviceId="
-                         << phyDeviceId_ << " rankId=" << rankId_ << " ret=" << ret);
-            return ret;
-        }
-        localDesc.type = addrType;
-        const size_t copyLen = (addrType == COMM_ADDR_TYPE_IP_V4) ? sizeof(struct in_addr) : sizeof(struct in6_addr);
-        std::memcpy(localDesc.raws, addrData.data(), copyLen);
-        BM_LOG_INFO("device_urma local endpoint address protocol=UBOE phyDeviceId="
-                    << phyDeviceId_ << " rankId=" << rankId_ << " ip=" << FormatIpAddress(addrType, addrData.data()));
-        return BM_OK;
+        return BuildLocalUboeEndpointDescLocked(localDesc);
     }
     BM_LOG_ERROR("device_urma unexpected protocol=" << protocol << "(" << static_cast<int>(protocol)
                                                     << ") phyDeviceId=" << phyDeviceId_ << " rankId=" << rankId_);
     return BM_INVALID_PARAM;
+}
+
+Result DeviceUrmaTransportManager::BuildLocalEidEndpointDescLocked(UrmaProtocol protocol, UrmaEndpointDesc &localDesc)
+{
+    std::array<uint8_t, COMM_ADDR_EID_LEN> eidData{};
+    Result ret;
+    const bool podFlex = mainboardId_ == MAIN_BOARD_ID_POD_FLEX || mainboardId_ == MAIN_BOARD_ID_POD_FLEX_RTP;
+    BM_LOG_INFO("device_urma EID address mode, protocol="
+                << protocol << " localCopy=" << (options_.scene == HYBM_SCENE_LOCAL_COPY) << " podFlex=" << podFlex
+                << " phyDeviceId=" << phyDeviceId_ << " rankId=" << rankId_);
+    if (options_.scene == HYBM_SCENE_LOCAL_COPY || options_.scene == HYBM_SCENE_OFFLOAD) {
+        std::string deviceEid;
+        ret = QueryDeviceUrmaEid(phyDeviceId_, deviceEid);
+        HexStrToEid(deviceEid, eidData);
+    } else {
+        ret = topoManager_.GetPeer2NetEid(ToHcommProtocol(protocol), eidData);
+    }
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("device_urma get local EID failed, protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
+                                                                   << " rankId=" << rankId_ << " ret=" << ret);
+        return ret;
+    }
+    localDesc.type = COMM_ADDR_TYPE_EID;
+    std::memcpy(localDesc.raws, eidData.data(), COMM_ADDR_EID_LEN);
+    BM_LOG_INFO("device_urma local endpoint address protocol=" << protocol << " phyDeviceId=" << phyDeviceId_
+                                                               << " rankId=" << rankId_
+                                                               << " eid=" << FormatEid(eidData));
+    return BM_OK;
+}
+
+Result DeviceUrmaTransportManager::BuildLocalUboeEndpointDescLocked(UrmaEndpointDesc &localDesc)
+{
+    CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
+    std::array<uint8_t, sizeof(localDesc.raws)> addrData{};
+    const auto ret = GetDeviceUBoEIpAddr(phyDeviceId_, rankId_, addrType, addrData);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("device_urma get UBoE IP addr failed, protocol=UBOE phyDeviceId=" << phyDeviceId_ << " rankId="
+                                                                                       << rankId_ << " ret=" << ret);
+        return ret;
+    }
+    localDesc.type = addrType;
+    const size_t copyLen = (addrType == COMM_ADDR_TYPE_IP_V4) ? sizeof(struct in_addr) : sizeof(struct in6_addr);
+    std::memcpy(localDesc.raws, addrData.data(), copyLen);
+    BM_LOG_INFO("device_urma local endpoint address protocol=UBOE phyDeviceId="
+                << phyDeviceId_ << " rankId=" << rankId_ << " ip=" << FormatIpAddress(addrType, addrData.data()));
+    return BM_OK;
 }
 
 Result DeviceUrmaTransportManager::BuildLocalEndpointsDescLocked(UrmaProtocol protocol,
@@ -741,7 +771,7 @@ Result DeviceUrmaTransportManager::OpenEndpointResourcesLocked(const TransportOp
     BM_LOG_INFO("device_urma OpenDevice protocol=" << protocol_ << ", rankId=" << rankId_ << ", phyDeviceId="
                                                    << phyDeviceId_ << ", mainboardId=" << mainboardId_);
     static const bool fullMesh = MfEnvUtil::GetOptionalUintOrDefault(env::TEST_MF_TRANSPORT_FULL_MESH, 0u) != 0u;
-    const bool useMultiEndpoints = options.scene != HYBM_SCENE_OFFLOAD && (fullMesh || IsFM16Product(topoManager_)) &&
+    const bool useMultiEndpoints = !IsHostPeerScene(options.scene) && (fullMesh || IsFM16Product(topoManager_)) &&
                                    protocol_ == UrmaProtocol::UBC_CTP;
     if (useMultiEndpoints) {
         std::vector<UrmaEndpointDesc> localDescs;
@@ -2025,9 +2055,8 @@ Result DeviceUrmaTransportManager::Prepare(const HybmTransPrepareOptions &option
         int32_t localId = -1;
         topoManager_.GetLocalId(localId);
         UrmaHostEndpointDesc host{};
-        auto ret =
-            ParsePrivateDataToEndpointDesc(item.second.privateData, localId, peerDesc, standalone_,
-                                           !standalone_ && options_.scene == HYBM_SCENE_OFFLOAD ? &host : nullptr);
+        auto ret = ParsePrivateDataToEndpointDesc(item.second.privateData, localId, peerDesc, standalone_,
+                                                  !standalone_ && IsHostPeerScene(options_.scene) ? &host : nullptr);
         if (ret != BM_OK) {
             BM_LOG_ERROR("device_urma Prepare failed to parse peer endpoint desc, peer: " << peerRank);
             RollbackPendingPrepareResourcesLocked(pendingCreatedPeerRanks);
