@@ -38,6 +38,7 @@ _BENCHMARK_PROTOCOLS = (
     "host_rdma",
     "host_urma",
     "host_tcp",
+    "host_shm",
 )
 
 

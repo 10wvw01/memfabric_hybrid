@@ -53,6 +53,8 @@ class Phase:
 
 
 ALL_PHASES = tuple(Phase(op, local, peer) for op in ("write", "read") for local, peer in _WRITE_PAIRS)
+_STANDALONE_PHASES = tuple(phase for phase in ALL_PHASES if phase.name in ("D2rH", "rH2D"))
+_HOST_SHM_PHASES = tuple(phase for phase in ALL_PHASES if phase.peer_mem == "host")
 
 
 @dataclass(frozen=True)
@@ -302,7 +304,9 @@ def _resolve_phases(args, standalone, backend):
     if standalone:
         if backend != "bm":
             raise ValueError("standalone deployment requires --backend bm")
-        return parse_directions(args.direction or "all", tuple(p for p in ALL_PHASES if p.name in ("D2rH", "rH2D")))
+        return parse_directions(args.direction or "all", _STANDALONE_PHASES)
+    if args.protocol == "host_shm":
+        return parse_directions(args.direction or "all", _HOST_SHM_PHASES)
     return parse_directions(args.direction or ("D2rD,D2rH,rD2D,rH2D" if backend == "trans" else "all"))
 
 
@@ -388,8 +392,18 @@ def _validate_standalone_dram(params):
         )
 
 
+def _validate_host_shm(params):
+    if params.protocol != "host_shm":
+        return
+    if params.group >= 0:
+        raise ValueError("host_shm only supports single-machine runs; use a loopback --ip")
+    if params.is_standalone:
+        raise ValueError("host_shm cannot be used with --deployment-mode standalone")
+
+
 def _validate(params):
     _validate_standalone_dram(params)
+    _validate_host_shm(params)
     if params.copy_count <= 0 or params.warmup_count < 0:
         raise ValueError("--copy-count must be positive and --warmup-count must be nonnegative")
     limit = _MAX_PAYLOAD_SIZE

@@ -414,7 +414,7 @@ Result HybmHostShmSegment::MapLocalShm() noexcept
         BM_LOG_INFO("MapLocalShm success: rankId=" << options_.rankId << " size=" << options_.size << " skip it");
         return BM_OK;
     }
-    if (MfEnvUtil::GetOptionalUintOrDefault(env::MF_HOST_SHM_USE_MEMFD, 0u) == 1u && TryMapLocalMemfdHuge()) {
+    if (MfEnvUtil::GetOptionalUintOrDefault(env::MF_HOST_SHM_USE_MEMFD, 1u) == 1u && TryMapLocalMemfdHuge()) {
         useMemfd_ = true;
         useHugetlbfs_ = true;
         return BM_OK;

@@ -29,6 +29,7 @@ _PROTOCOL_TO_DATA_OP = {
     "host_rdma": bm.BmDataOpType.HOST_RDMA,
     "host_urma": bm.BmDataOpType.HOST_URMA,
     "host_tcp": bm.BmDataOpType.HOST_TCP,
+    "host_shm": bm.BmDataOpType.HOST_SHM,
 }
 _POOL_MEM = {"device": bm.BmMemType.DEVICE, "host": bm.BmMemType.HOST}
 # smem_bm_def.h：bit 7 打开 NUMA 性能模式，bit 0~6 为策略值，127 表示 AUTO 亲和
