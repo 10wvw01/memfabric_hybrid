@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from multiprocessing.connection import Connection, wait
 
-from config import PROTOCOL_DATA_OP_TYPE, validate_config
+from config import PROTOCOL_DATA_OP_TYPE, COPY_FLAGS, validate_config
 
 LOG = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ class NativeRank:
         from memfabric_hybrid import bm
 
         protocol = self.config["protocol"]
+        self.copy_flag = COPY_FLAGS[self.config["copy_flag"]]
         enum_name = PROTOCOL_DATA_OP_TYPE[protocol]
         data_op_type = getattr(bm.BmDataOpType, enum_name)
 

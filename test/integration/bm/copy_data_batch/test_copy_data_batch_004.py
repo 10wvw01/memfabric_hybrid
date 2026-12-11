@@ -59,7 +59,7 @@ class TestCopyDataBatch004:
                 sizes=[self.BLOCK_BYTES] * self.COUNT,
                 count=self.COUNT,
                 type=ctx.bm.BmCopyType.L2G,
-                flags=0,
+                flags=ctx.copy_flag,
             )
             assert ret == 0, f"copy_data_batch failed, ret={ret}"
             ctx.npu.synchronize()

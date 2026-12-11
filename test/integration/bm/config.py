@@ -30,6 +30,12 @@ SUPPORTED = [
     {"protocol": "device_sdma", "pool": "hbm", "chips": ["A3"], "implemented": True},
     {"protocol": "device_urma", "pool": "hbm", "chips": ["A5"], "implemented": True},
 ]
+COPY_FLAGS = {
+    "AICPU": 0,
+    "ASYNC": 1,  # 异步拷贝
+    "MTE": 2,
+    "AIV": 8,
+}
 COMMON = {
     "protocol": "",
     "chips": [],
@@ -41,6 +47,7 @@ COMMON = {
     "setup_timeout": 180.0,
     "case_timeout": 120.0,
     "cleanup_timeout": 60.0,
+    "copy_flag": "AICPU",
 }
 DRAM_POOL = {
     "pool": "dram",

@@ -2,7 +2,7 @@
 
 ## 目录职责
 
-- `config.py` 保存 DRAM 池和纯 HBM 池的配置，校验容量、设备和超时。
+- `config.py` 保存 DRAM 池、HBM 池和混合池的配置，校验容量、设备和超时。
 - `conftest.py` 解析命令行参数，只在 BM 用例执行时选择设备，并维护全运行失败状态。
 - `bm_runtime.py` 管理延迟启动的双 worker BM 池。切换池类型前释放上一组 worker，运行结束或首次失败时释放当前 worker。
 - `helpers.py` 提供 buffer 分配、注册清理、数据生成和校验。
@@ -13,6 +13,7 @@
 
 在 Linux Ascend 环境中，从仓库根目录运行。环境需要安装当前源码、CANN、torch、torch_npu 和 pytest。
 `--bm-devices` 的行为见[设备选择](../README.md#设备选择)。
+`--bm-copy-flag` 默认参数为 "AICPU"，可选参数为 "ASYNC"、"MTE" 和 "AIV"
 
 ```bash
 pytest test/integration/bm -v -s
@@ -38,5 +39,5 @@ pytest test/integration/bm -v -s --bm-protocol device_rdma \
 ## 添加用例
 
 在对应目录中新增测试文件，并在普通 pytest `Test...` class 中实现 `setup(ctx)`、`run(ctx)` 和
-`teardown(ctx)`。DRAM 用例调用 `dram_pool.run(type(self))`，纯 HBM 用例调用 `hbm_pool.run(type(self))`。
+`teardown(ctx)`。DRAM 用例调用 `dram_pool.run(type(self))`，纯 HBM 用例调用 `hbm_pool.run(type(self))`，混合池用例调用 `mix_pool.run(type(self))`。
 每个 class 的 setup、run 和 teardown 会在各自 worker 中执行。

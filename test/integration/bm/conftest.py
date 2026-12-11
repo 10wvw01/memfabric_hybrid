@@ -103,6 +103,7 @@ def pytest_addoption(parser):
     group.addoption("--bm-setup-timeout", type=float, default=COMMON["setup_timeout"])
     group.addoption("--bm-case-timeout", type=float, default=COMMON["case_timeout"])
     group.addoption("--bm-cleanup-timeout", type=float, default=COMMON["cleanup_timeout"])
+    group.addoption("--bm-copy-flag", type=str, default=COMMON["copy_flag"])
 
 
 def _dram_pool_config(config):
