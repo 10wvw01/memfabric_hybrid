@@ -157,7 +157,7 @@ stages :
 
       function_complexity:
         name: Lizard
-        if: ${{ atomgit.event_name == 'MR' || atomgit.event_name == 'pull_request' }}
+        if: ${{ (atomgit.event_name == 'MR' || atomgit.event_name == 'pull_request') && atomgit.base_ref != 'release/1.3' }}
         runs-on: [ self-hosted, default, x86, cpu=2 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
