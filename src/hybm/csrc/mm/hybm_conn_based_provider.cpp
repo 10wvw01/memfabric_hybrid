@@ -300,7 +300,7 @@ Result HybmConnBasedSegment::PreOpenLocalProviderShm(const std::vector<HostExpor
                                                      ProviderShmFile &file) noexcept
 {
     for (const auto &info : infos) {
-        if (info.memSegType != HYBM_DRAM_PROVIDER || !IsSameNode(info.identity)) {
+        if (info.memSegType != HYBM_DRAM_PROVIDER || !IsSameNodeShmPath(info.identity)) {
             continue;
         }
         auto ret = OpenLocalProviderShm(file, info.rankId);
@@ -339,7 +339,7 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
                          << " size:" << info.size);
             return BM_INVALID_PARAM;
         }
-        if (IsSameNode(info.identity)) {
+        if (IsSameNodeShmPath(info.identity)) {
             bool needRemap = !LocalProviderMapped();
             if (!needRemap) {
                 auto ret = VerifyMappedProviderShm(info, file);
@@ -367,7 +367,7 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
         }
     } else {
         importedProviders_.emplace(info.rankId, info);
-        if (IsSameNode(info.identity)) {
+        if (IsSameNodeShmPath(info.identity)) {
             auto ret = MapLocalProviderShmInternal(info, file);
             if (ret != BM_OK) {
                 // 典型场景：proxy 早于 provider 启动，等待文件超时。摘掉登记后重试可重新走映射。

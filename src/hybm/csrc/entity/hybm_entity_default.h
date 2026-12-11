@@ -126,6 +126,10 @@ private:
     Result LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo,
                              const HybmConnBasedSegment *connSegment) noexcept;
     bool IsLocalCopyAddress(void *addr, const HybmConnBasedSegment &segment) noexcept;
+    // 仅“独立部署 + RDMA-only（无 HOST_SHM/URMA 位）”这一种新配置为 true；
+    // 老配置（HOST_SHM 组合、融合部署）恒为 false，便于把新增逻辑与存量行为隔离开。
+    bool IsStandaloneRdmaOnly() const noexcept;
+    bool IsStandaloneTransportPath() const noexcept;
 
     Result InitSegment();
     Result InitHbmSegment();

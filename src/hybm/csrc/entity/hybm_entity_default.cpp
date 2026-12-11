@@ -1379,6 +1379,29 @@ bool MemEntityDefault::IsLocalCopyAddress(void *addr, const HybmConnBasedSegment
     return IsLocalAddressScope(segment.GetAddressScope(va));
 }
 
+bool MemEntityDefault::IsStandaloneRdmaOnly() const noexcept
+{
+    return options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
+           (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) != 0U &&
+           (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) == 0U &&
+           (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) == 0U;
+}
+
+bool MemEntityDefault::IsStandaloneTransportPath() const noexcept
+{
+    return (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U || IsStandaloneRdmaOnly();
+}
+
+static HostShmPolicy ResolveHostShmPolicy(bool sameNodeRdma, bool local) noexcept
+{
+    return (sameNodeRdma || !local) ? HostShmPolicy::EXCLUDE : HostShmPolicy::PREFER;
+}
+
+static HostShmPolicy ResolveBatchHostShmPolicy(const HybmConnBasedSegment *segment) noexcept
+{
+    return (segment != nullptr && segment->IsSameNodeRdmaPath()) ? HostShmPolicy::EXCLUDE : HostShmPolicy::PREFER;
+}
+
 int32_t MemEntityDefault::RemoveAllImported() noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(initialized_, "the object is not initialized", BM_NOT_INITIALIZED);
@@ -1451,7 +1474,7 @@ int32_t MemEntityDefault::CopyData(hybm_copy_params &params, hybm_data_copy_dire
     if (connSegment != nullptr && connSegment->IsHostCombo()) {
         const bool local =
             IsLocalCopyAddress(params.src, *connSegment) && IsLocalCopyAddress(params.dest, *connSegment);
-        options.hostShmPolicy = local ? HostShmPolicy::PREFER : HostShmPolicy::EXCLUDE;
+        options.hostShmPolicy = ResolveHostShmPolicy(connSegment->IsSameNodeRdmaPath(), local);
     }
 
     if (dataOperator_ == nullptr) {
@@ -1488,15 +1511,15 @@ int32_t MemEntityDefault::BatchCopyData(hybm_batch_copy_params &params, hybm_dat
         return ret;
     }
 
+    auto connSegment = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
     ExtOptions localOptions{};
     localOptions.stream = stream;
     localOptions.flags = flags;
-    localOptions.hostShmPolicy = HostShmPolicy::PREFER;
+    localOptions.hostShmPolicy = ResolveBatchHostShmPolicy(connSegment.get());
     ExtOptions remoteOptions{};
     remoteOptions.hostShmPolicy = HostShmPolicy::EXCLUDE;
     remoteOptions.stream = stream;
     remoteOptions.flags = flags;
-    auto connSegment = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
     localOptions.registeredHostShm = localShmUrmaEnabled_ && connSegment != nullptr && connSegment->IsHostProxy();
     localOptions.localShmSegment = localShmUrmaEnabled_ ? connSegment.get() : nullptr;
     const bool hostCombo = connSegment != nullptr && connSegment->IsHostCombo();
@@ -2033,9 +2056,9 @@ Result MemEntityDefault::InitProviderService(const transport::TransportOptions &
 
 Result MemEntityDefault::InitTransManager()
 {
-    if ((options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0) {
+    if (IsStandaloneTransportPath()) {
         if ((options_.bmDataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK) == 0U) {
-            BM_LOG_DEBUG("HOST_SHM-only data operator selected, skip transport manager initialization.");
+            BM_LOG_DEBUG("standalone without transport selected, skip transport manager initialization.");
             return BM_OK;
         }
         transport::TransportOptions transportOptions{};
@@ -2333,7 +2356,7 @@ void MemEntityDefault::ReleaseResources()
 {
     const bool standalone = options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE;
     const bool standaloneTransportStarted =
-        standalone && (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U;
+        standalone && (options_.bmDataOpType & HYBM_DOP_TYPE_STANDALONE_TRANSPORT_MASK) != 0U;
     if (!initialized_ && !standaloneTransportStarted) {
         return;
     }

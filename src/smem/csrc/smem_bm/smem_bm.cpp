@@ -288,12 +288,22 @@ static void SmemBmFillDramFdInOptions(const smem_bm_create_option_t &smemOpts, h
     }
 }
 
+static bool SmemBmRoleMemoryValid(const smem_bm_create_option_t &option, hybm_cluster_role_type role)
+{
+    return role != HYBM_CLUSTER_ROLE_PROXY || (option.localDRAMSize == 0U && option.localHBMSize == 0U);
+}
+
 static int32_t SmemBmResolveClusterRole(const smem_bm_create_option_t &option, bool isStandalone,
                                         hybm_cluster_role_type &role)
 {
     role = HYBM_CLUSTER_ROLE_DEFAULT;
     if (isStandalone) {
         role = option.localDRAMSize > 0U ? HYBM_CLUSTER_ROLE_PROVIDER : HYBM_CLUSTER_ROLE_PROXY;
+    }
+
+    if (!SmemBmRoleMemoryValid(option, role)) {
+        SM_LOG_AND_SET_LAST_ERROR_CODE(SM_INVALID_PARAM, "proxy role requires zero local DRAM and HBM size");
+        return SM_INVALID_PARAM;
     }
 
     const uint32_t roleFlags = option.flags & (SMEM_BM_FLAG_PROXY | SMEM_BM_FLAG_PROVIDER);
@@ -342,12 +352,20 @@ static int32_t SmemBmFillNodeIdentity(const SmemBmEntryManager &manager, hybm_op
     return SM_OK;
 }
 
+static bool SmemBmNeedsLocalShm(bool isStandalone, uint32_t dataOpType)
+{
+    // 纯 device_rdma 的独立部署表示同机也走 RDMA（A2），不补 host_shm；
+    // URMA/HOST_RDMA/SDMA 仍保留本地 host_shm 数据面（A5 等）。
+    constexpr uint32_t localShmRequiredMask = SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA | SMEMB_DATA_OP_SDMA;
+    return isStandalone && (dataOpType & SMEMB_DATA_OP_HOST_SHM) == 0U && (dataOpType & localShmRequiredMask) != 0U;
+}
+
 static int32_t SmemBmValidateDataOp(const smem_bm_create_option_t *option, smem_bm_data_op_type &dataOpType,
                                     bool &isStandalone)
 {
     isStandalone = option->deploymentMode == SMEM_BM_DEPLOYMENT_MODE_STANDALONE;
     dataOpType = option->dataOpType;
-    if (isStandalone) {
+    if (SmemBmNeedsLocalShm(isStandalone, dataOpType)) {
         dataOpType = static_cast<smem_bm_data_op_type>(dataOpType | SMEMB_DATA_OP_HOST_SHM);
     }
     constexpr uint32_t standaloneTransportMask =
