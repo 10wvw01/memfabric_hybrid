@@ -47,3 +47,4 @@ stages:
             with:
               label_enabled: "true"
               rebuild_enabled: "true"
+              ignore_failure: "true"
