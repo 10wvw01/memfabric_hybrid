@@ -71,7 +71,7 @@ nav:
           - wiki/developer_guide/workflow/index.md
           - 分支策略: wiki/developer_guide/workflow/分支策略.md
           - 开发与发布节奏原则: wiki/developer_guide/workflow/开发与发布节奏原则.md
-          - GitCode 自动 Release: wiki/developer_guide/workflow/gitcode_release_workflow.md
+          - 版本发布与安装: wiki/developer_guide/workflow/gitcode_release_workflow.md
   - FAQ:
       - 常见问题及解决办法: wiki/FAQ/FAQ.md
       - HOST_SHM 内存分配 FAQ: wiki/FAQ/HOST_SHM 内存分配 FAQ.md

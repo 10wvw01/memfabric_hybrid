@@ -3,7 +3,9 @@ name: pr_security_scan
 on:
   pull_request_target:
     types: [open, update, reopen]
-    branches: [master]
+    branches:
+      - master
+      - 'release/*'
 
 stages:
   security_scan:
@@ -35,6 +37,9 @@ stages:
 
       # 黄蓝协同
       Sync:
+        if: ${{ atomgit.base_ref != 'release/1.3' }}
+        select: selected_by_default
+        continue-on-error: true
         permissions:
           repository: read
           pr: write

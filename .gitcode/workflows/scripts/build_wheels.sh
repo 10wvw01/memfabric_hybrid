@@ -11,11 +11,30 @@
 
 set -ex
 
-if [ "${NIGHTLY_EVENT_NAME:-}" = Manual ]; then
-    : "${NIGHTLY_BUILD_DATE:?manual build date is missing}"
+if [ -n "$RELEASE_TAG" ]; then
+    version=$(python3 .gitcode/workflows/scripts/wheel_version.py "$RELEASE_TAG")
+    echo "$version" > VERSION
+else
+    build_date=$(date +%Y%m%d)
+    if [ "$CI_EVENT" = Manual ]; then
+        build_date="$NIGHTLY_BUILD_DATE"
+        if [[ ! "$build_date" =~ ^[0-9]{8}$ ]]; then
+            echo 'Error: build_date must contain eight digits in YYYYMMDD format' >&2
+            exit 1
+        fi
+    fi
+    base_version=$(cat VERSION)
+    version="$base_version.dev$build_date"
 fi
-build_date=${NIGHTLY_BUILD_DATE:-$(date +%Y%m%d)}
-version="$(tr -d '[:space:]' < VERSION).dev${build_date}"
+
+build_wheel() {
+    bash script/build_and_pack_run.sh \
+        --build_test ON \
+        --build_hcom ON \
+        --build_etcd_backend ON \
+        "$@"
+}
+
 wheel_dir="${PWD}/BeiMing_output"
 mkdir -p "${wheel_dir}"
 
@@ -35,13 +54,11 @@ for python_abi in cp310-cp310 cp311-cp311 cp312-cp312 cp313-cp313; do
                 xpu_type=NONE
             fi
 
-            bash script/build_and_pack_run.sh \
-                --xpu_type "${xpu_type}" \
-                --build_test ON \
-                --build_hcom ON \
-                --build_etcd_backend ON \
-                --build_python_whl_type daily \
-                --build_date "${build_date}"
+            if [ -n "$RELEASE_TAG" ]; then
+                build_wheel --xpu_type "$xpu_type" --build_python_whl_type release
+            else
+                build_wheel --xpu_type "$xpu_type" --build_python_whl_type daily --build_date "$build_date"
+            fi
 
             cp output/memfabric_hybrid/wheel/"${distribution}-${version}-${python_abi}-"*.whl "${wheel_dir}/"
         done

@@ -7,8 +7,9 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
-"""Synchronize locally built wheels to the Ascend PyPI repository."""
+"""Sync local wheels to the Ascend community artifact repository using the OBS directory layout."""
 
 import argparse
 import hashlib
@@ -134,86 +135,105 @@ def verify_public(curl, url, expected):
         raise SyncError("公开地址下载内容的 SHA-256 与本地文件不一致。")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="检查并同步当前任务构建的 wheel 到 Ascend PyPI。")
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="本次构建归档到 OBS 的 wheel 所在目录")
-    parser.add_argument("--component", choices=COMPONENTS, required=True, help="当前仓库对应的 PyPI 包名")
-    parser.add_argument("--version", required=True, help="VERSION 文件中的基础版本号，例如 1.5.0")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--build", type=str.lower, help="内测包构建号，例如 b013")
-    mode.add_argument("--nightly", action="store_true", help="同步 daily 构建生成的开发版本包")
-    parser.add_argument("--apply", action="store_true", help="上传缺失文件并从公开地址下载校验，默认只检查")
-    args = parser.parse_args()
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", args.version):
-        raise SyncError(f"无效的基础版本号：{args.version!r}")
-    if args.nightly:
-        destination = Path("nightly") / args.component
-        version_pattern = re.escape(args.version) + r"\.dev[0-9]+"
-    else:
-        if not re.fullmatch(r"b[0-9]+", args.build):
-            raise SyncError(f"无效的内测包构建号：{args.build!r}")
-        destination = Path(args.component) / args.version
-        version_pattern = re.escape(args.version + "+" + args.build)
+def find_wheels(root, component, version, *, nightly=False, build=None):
+    version_format = r"[0-9]+(?:\.[0-9]+)*"
+    if not nightly and build is None:
+        version_format += r"(?:rc[0-9]+)?"
+    if not re.fullmatch(version_format, version):
+        raise SyncError(f"无效的版本号：{version!r}")
 
-    distribution = args.component.replace("-", "_")
+    destination = Path(component) / version
+    version_pattern = re.escape(version)
+    if nightly:
+        destination = Path("nightly") / component
+        version_pattern += r"\.dev[0-9]+"
+    elif build is not None:
+        if not re.fullmatch(r"b[0-9]+", build):
+            raise SyncError(f"无效的内测包构建号：{build!r}")
+        version_pattern += re.escape("+" + build)
+
+    distribution = component.replace("-", "_")
     wheel_prefix = re.compile(rf"{distribution}-{version_pattern}-")
-    root = args.root.resolve()
+    root = root.resolve()
     files = sorted(
         path for path in root.glob(f"{distribution}-*.whl") if path.is_file() and wheel_prefix.match(path.name)
     )
     if not files:
-        raise SyncError(f"在 {root} 中未找到 {args.component} {args.version} 对应的 wheel，目标目录为 {destination}。")
+        raise SyncError(f"在 {root} 中未找到 {component} {version} 对应的 wheel，目标目录为 {destination}。")
+    return {destination / path.name: path for path in files}
 
-    management = management_url()
-    username = os.environ.get(USER_ENV)
-    password = os.environ.get(PASSWORD_ENV)
-    if not username or not password:
-        raise SyncError(f"请配置 GitCode Action 密钥 {USER_ENV} 和 {PASSWORD_ENV}。")
-    curl = shutil.which("curl")
-    if not curl:
-        raise SyncError("找不到 curl，请先安装或将其加入 PATH。")
-    auth = curl_config(username, password)
-    pending = []
-    conflicts = []
-    print(f"检查 {len(files)} 个文件（{'上传模式' if args.apply else '仅检查模式'}）。", flush=True)
-    for path in files:
-        rel = destination / path.name
-        checksum = sha256(path)
-        status, headers = management_request(curl, auth, make_url(management, rel))
-        if status == 404:
-            state = "待上传"
-            pending.append((path, rel, checksum))
-        elif status == 200:
-            remote = remote_checksum(headers)
-            if remote != checksum:
-                conflicts.append(rel)
-                state = "冲突或缺少远端 SHA-256"
+
+class AscendArtifactRepository:
+    def __init__(self):
+        self.management = management_url()
+        username = os.environ.get(USER_ENV)
+        password = os.environ.get(PASSWORD_ENV)
+        if not username or not password:
+            raise SyncError(f"请配置 GitCode Action 密钥 {USER_ENV} 和 {PASSWORD_ENV}。")
+        self.curl = shutil.which("curl")
+        if not self.curl:
+            raise SyncError("找不到 curl，请先安装或将其加入 PATH。")
+        self.auth = curl_config(username, password)
+
+    def check(self, files):
+        pending = []
+        conflicts = []
+        for rel, path in files.items():
+            checksum = sha256(path)
+            status, headers = management_request(self.curl, self.auth, make_url(self.management, rel))
+            if status == 404:
+                state = "待上传"
+                pending.append((path, rel, checksum))
+            elif status == 200:
+                remote = remote_checksum(headers)
+                if remote != checksum:
+                    conflicts.append(rel)
+                    state = "冲突或缺少远端 SHA-256"
+                else:
+                    state = "已存在且校验一致"
             else:
-                state = "已存在且校验一致"
-        else:
-            raise SyncError(f"检查 {rel.as_posix()} 时返回 HTTP {status}，停止操作。")
-        print(f"{state}: {rel.as_posix()}", flush=True)
-    if conflicts:
-        raise SyncError(f"发现 {len(conflicts)} 个同名冲突或无法校验的文件，未上传任何文件。")
-    if not args.apply:
+                raise SyncError(f"检查 {rel.as_posix()} 时返回 HTTP {status}，停止操作。")
+            print(f"{state}: {rel.as_posix()}", flush=True)
+        if conflicts:
+            raise SyncError(f"发现 {len(conflicts)} 个同名冲突或无法校验的文件，未上传任何文件。")
+        return pending
+
+    def upload(self, files, pending):
+        for path, rel, checksum in pending:
+            status, body = management_request(self.curl, self.auth, make_url(self.management, rel), upload=path)
+            if status not in (200, 201):
+                raise SyncError(f"上传 {rel.as_posix()} 返回 HTTP {status}；请重新检查目标状态后再重试。")
+            try:
+                remote = json.loads(body).get("checksums", {}).get("sha256", "").lower()
+            except (ValueError, AttributeError):
+                remote = ""
+            if remote != checksum:
+                raise SyncError(f"上传 {rel.as_posix()} 后管理仓 SHA-256 缺失或不匹配。")
+            print(f"上传并校验成功: {rel.as_posix()}", flush=True)
+        for rel, path in files.items():
+            verify_public(self.curl, make_url(PUBLIC, rel), sha256(path))
+            print(f"公开下载校验成功: {rel.as_posix()}", flush=True)
+        print(f"完成：新上传 {len(pending)} 个，公开下载校验通过 {len(files)} 个。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="按 OBS 相对目录将本地 wheel 同步到 Ascend 社区制品仓。")
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="本次构建归档到 OBS 的 wheel 所在目录")
+    parser.add_argument("--component", choices=COMPONENTS, required=True, help="当前仓库对应的 PyPI 包名")
+    parser.add_argument("--version", required=True, help="基础版本号或正式发布版本号，例如 1.5.0")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--build", type=str.lower, help="内测包构建号，例如 b013")
+    mode.add_argument("--nightly", action="store_true", help="同步 daily 构建生成的开发版本包")
+    mode.add_argument("--release", action="store_true", help="同步 Git tag 对应的发布版本包")
+    parser.add_argument("--apply", action="store_true", help="上传缺失文件并从公开地址下载校验，默认只检查")
+    args = parser.parse_args()
+    files = find_wheels(args.root, args.component, args.version, nightly=args.nightly, build=args.build)
+    repository = AscendArtifactRepository()
+    pending = repository.check(files)
+    if args.apply:
+        repository.upload(files, pending)
+    else:
         print(f"检查完成：{len(pending)} 个待上传。添加 --apply 执行上传和公开下载校验。")
-        return
-    for path, rel, checksum in pending:
-        status, body = management_request(curl, auth, make_url(management, rel), upload=path)
-        if status not in (200, 201):
-            raise SyncError(f"上传 {rel.as_posix()} 返回 HTTP {status}；请重新检查目标状态后再重试。")
-        try:
-            remote = json.loads(body).get("checksums", {}).get("sha256", "").lower()
-        except (ValueError, AttributeError):
-            remote = ""
-        if remote != checksum:
-            raise SyncError(f"上传 {rel.as_posix()} 后管理仓 SHA-256 缺失或不匹配。")
-        print(f"上传并校验成功: {rel.as_posix()}", flush=True)
-    for path in files:
-        rel = destination / path.name
-        verify_public(curl, make_url(PUBLIC, rel), sha256(path))
-        print(f"公开下载校验成功: {rel.as_posix()}", flush=True)
-    print(f"完成：新上传 {len(pending)} 个，公开下载校验通过 {len(files)} 个。")
 
 
 if __name__ == "__main__":

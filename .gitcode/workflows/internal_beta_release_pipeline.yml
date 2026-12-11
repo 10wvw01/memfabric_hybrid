@@ -107,9 +107,9 @@ stages:
               obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
                 obs://ascend-ci-artifacts-staging/pypi/packages/ascend/repos/pypi/memfabric-hybrid/${version}/ -flat
 
-          - name: 同步 wheel 到 Ascend PyPI
+          - name: 同步 wheel 到 Ascend 社区制品仓
             run: |
-              /opt/python/cp310-cp310/bin/python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_pypi.py" \
+              python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_ascend_artifacts.py" \
                 --component memfabric-hybrid \
                 --version "$(tr -d '[:space:]' < "${WORKSPACE}/VERSION")" \
                 --build "${build_type}" --apply
@@ -200,9 +200,9 @@ stages:
               obsutil cp -r -f ${WORKSPACE}/BeiMing_output \
                 obs://ascend-ci-artifacts-staging/pypi/packages/ascend/repos/pypi/memfabric-hybrid/${version}/ -flat
 
-          - name: 同步 wheel 到 Ascend PyPI
+          - name: 同步 wheel 到 Ascend 社区制品仓
             run: |
-              /opt/python/cp310-cp310/bin/python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_pypi.py" \
+              python3 "${WORKSPACE}/.gitcode/workflows/scripts/sync_ascend_artifacts.py" \
                 --component memfabric-hybrid \
                 --version "$(tr -d '[:space:]' < "${WORKSPACE}/VERSION")" \
                 --build "${build_type}" --apply

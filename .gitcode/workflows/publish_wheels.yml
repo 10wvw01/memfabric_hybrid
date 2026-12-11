@@ -1,0 +1,210 @@
+name: Publish MemFabric Wheels
+
+on:
+  schedule:
+    - cron: "41 21 * * *"
+  workflow_dispatch:
+    inputs:
+      build_date:
+        description: "补发版本日期，格式 YYYYMMDD"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+  preemption:
+    enable: false
+
+env:
+  CI_EVENT: ${{ atomgit.event_name }}
+  RELEASE_TAG: ${{ atomgit.event_name == 'CreateTag' && atomgit.ref_name || '' }}
+  ALLOWED_ACTORS: ',${{ vars.RELEASE_ALLOWED_ACTORS }},'
+  RELEASE_ACTOR: ',${{ atomgit.actor }},'
+
+stages:
+  stage_1:
+    name: Build
+    jobs:
+      # GitCode 矩阵任务读不到手动补发的 inputs.build_date，两个架构用独立任务共享步骤。
+      build_wheels_arm:
+        name: Build wheels (arm)
+        if: &can_publish ${{ atomgit.event_name == 'Scheduler' || atomgit.event_name == 'CreateTag' || contains(env.ALLOWED_ACTORS, env.RELEASE_ACTOR) }}
+        runs-on: [self-hosted, default, arm, cpu=32]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          WHEEL_ARCH: arm
+        steps: &build_wheels_steps
+          - name: Checkout source
+            uses: checkout
+
+          - name: Build and sign wheels
+            env:
+              NIGHTLY_BUILD_DATE: ${{ inputs.build_date }}
+            run: |
+              set -ex
+              source /usr/local/Ascend/cann/set_env.sh
+              mkdir -p /opt/signaturst /opt/data
+              cd /opt/signaturst
+              for config in client.key client.pem client.toml; do
+                wget --no-verbose "https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/${config}"
+              done
+              sign_arch=aarch64
+              if [ "$(uname -m)" = x86_64 ]; then
+                sign_arch=x86-64
+              fi
+              sign_client="client-musl-${sign_arch}.tar.gz"
+              wget --no-verbose "https://gitcode.com/openeuler/signatrust/releases/download/v1.0.1.rc0/${sign_client}"
+              tar -xzf "${sign_client}"
+              chmod +x signatrust_client
+              wget --no-verbose -O MF-CRL.crl \
+                https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/cff6dec5-acc3-415b-9957-5d4effd59669.crl
+              cd "${WORKSPACE}"
+              bash .gitcode/workflows/scripts/build_wheels.sh
+
+          - name: Save NPU wheels
+            uses: upload-artifact
+            with:
+              name: memfabric-smoke-pkg-${{ env.WHEEL_ARCH }}
+              path: ./BeiMing_output/memfabric_hybrid-*.whl
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
+
+          - name: Save CPU wheels
+            uses: upload-artifact
+            with:
+              name: memfabric-cpu-pkg-${{ env.WHEEL_ARCH }}
+              path: ./BeiMing_output/memfabric_hybrid_cpu-*.whl
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
+
+      build_wheels_x86:
+        name: Build wheels (x86)
+        if: *can_publish
+        runs-on: [self-hosted, default, x86, cpu=32]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:memfabric_version_v5
+        env:
+          WHEEL_ARCH: x86
+        steps: *build_wheels_steps
+
+  stage_2:
+    name: Archive
+    jobs:
+      archive_wheels_arm:
+        name: Archive wheels (arm)
+        if: *can_publish
+        runs-on: [self-hosted, default, arm, cpu=32]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          WHEEL_ARCH: arm
+        steps: &archive_wheels_steps
+          - name: Checkout source
+            uses: checkout
+
+          - name: Download NPU wheels
+            uses: download-artifact
+            with:
+              name: memfabric-smoke-pkg-${{ env.WHEEL_ARCH }}
+              path: ./BeiMing_output/memfabric-hybrid
+
+          - name: Download CPU wheels
+            uses: download-artifact
+            with:
+              name: memfabric-cpu-pkg-${{ env.WHEEL_ARCH }}
+              path: ./BeiMing_output/memfabric-hybrid-cpu
+
+          - name: Install obsutil
+            run: |
+              set -e
+              arch=arm64
+              if [ "$(uname -m)" = x86_64 ]; then
+                arch=amd64
+              fi
+              url=https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current
+              wget --no-verbose -O obsutil.tar.gz "$url/obsutil_linux_$arch.tar.gz"
+              mkdir -p /opt/obsutil
+              tar -xzf obsutil.tar.gz -C /opt/obsutil --strip-components=1
+              ln -sf /opt/obsutil/obsutil /usr/local/bin/obsutil
+
+          - name: Archive to OBS and sync to the Ascend artifact repository
+            env:
+              AK_ASCEND: ${{ secrets.AK_ASCEND }}
+              SK_ASCEND: ${{ secrets.SK_ASCEND }}
+              AK_MIRRORS: ${{ secrets.AK_MIRRORS }}
+              SK_MIRRORS: ${{ secrets.SK_MIRRORS }}
+              ASCEND_DEVCLOUD_PYPI_MANAGEMENT_URL: ${{ vars.ASCEND_DEVCLOUD_PYPI_MANAGEMENT_URL }}
+              ASCEND_DEVCLOUD_PYPI_USERNAME: ${{ secrets.ASCEND_DEVCLOUD_PYPI_USERNAME }}
+              ASCEND_DEVCLOUD_PYPI_PASSWORD: ${{ secrets.ASCEND_DEVCLOUD_PYPI_PASSWORD }}
+            run: python3 .gitcode/workflows/scripts/archive_wheels.py
+
+      archive_wheels_x86:
+        name: Archive wheels (x86)
+        if: *can_publish
+        runs-on: [self-hosted, default, x86, cpu=32]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:memfabric_version_v5
+        env:
+          WHEEL_ARCH: x86
+        steps: *archive_wheels_steps
+
+  stage_3:
+    name: SmokeTest
+    jobs:
+      Test_memfabric_smoke:
+        name: Test_memfabric_smoke
+        if: *can_publish
+        uses: .gitcode/workflows/.e2e_memfabric.yml
+
+  stage_4:
+    name: Release
+    jobs:
+      release:
+        name: Publish to PyPI and create GitCode Release
+        if: ${{ atomgit.event_name == 'CreateTag' }}
+        runs-on: [self-hosted, default, x86, cpu=16]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:memfabric_version_v5
+        steps:
+          - name: Checkout tag history
+            uses: checkout
+            with:
+              fetch-depth: 0
+
+          - name: Download ARM NPU wheels
+            uses: download-artifact
+            with:
+              name: memfabric-smoke-pkg-arm
+              path: ./BeiMing_output/arm
+
+          - name: Download x86 NPU wheels
+            uses: download-artifact
+            with:
+              name: memfabric-smoke-pkg-x86
+              path: ./BeiMing_output/x86
+
+          - name: Install Twine
+            run: python3 -m pip install 'twine==7.0.0'
+
+          - name: Publish NPU wheels to PyPI
+            env:
+              TWINE_USERNAME: __token__
+              TWINE_PASSWORD: ${{ secrets.MF_PYPI_API_TOKEN }}
+            run: python3 .gitcode/workflows/scripts/publish_pypi.py "$RELEASE_TAG"
+
+          - name: Generate notes and create GitCode Release
+            env:
+              GITCODE_TOKEN: ${{ secrets.MF_RELEASE_TOKEN }}
+            run: |
+              set -e
+              git fetch --tags --force
+              python3 .gitcode/workflows/scripts/gitcode_release.py --repo "$ATOMGIT_REPOSITORY" --tag "$RELEASE_TAG" --publish
+              cat release-notes.md >> "$ATOMGIT_STEP_SUMMARY"
