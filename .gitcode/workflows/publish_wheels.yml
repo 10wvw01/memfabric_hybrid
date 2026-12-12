@@ -2,7 +2,7 @@ name: Publish MemFabric Wheels
 
 on:
   schedule:
-    - cron: "41 21 * * *"
+    - cron: "21 21 * * *"
   workflow_dispatch:
     inputs:
       build_date:
