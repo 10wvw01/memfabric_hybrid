@@ -71,6 +71,10 @@ private:
                             const ExtOptions &options) noexcept;
     Result BatchMergedRead(hybm_batch_copy_params &swapParams, hybm_data_copy_direction direction, void **remote,
                            const ExtOptions &options) noexcept;
+    Result CopySwapStaging(hybm_batch_copy_params &params, hybm_data_copy_direction direction, bool toStaging,
+                           const ExtOptions &options) noexcept;
+    void BuildMergedDescriptor(void **localSide, void **remote, const uint64_t *sizes, uint32_t batchSize,
+                               CopyDescriptor &descriptor) noexcept;
 
     Result BatchCopyLH2GD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept;
     Result BatchCopyGD2LH(hybm_batch_copy_params &params, const ExtOptions &options) noexcept;
@@ -106,7 +110,8 @@ private:
     void ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts, uint32_t batchSize,
                           std::unordered_map<uint32_t, CopyDescriptor> &registered,
                           std::unordered_map<uint32_t, CopyDescriptor> &localed,
-                          std::unordered_map<uint32_t, CopyDescriptor> &notRegistered, uint32_t globalRankId) noexcept;
+                          std::unordered_map<uint32_t, CopyDescriptor> &notRegistered, uint32_t globalRankId,
+                          bool smallReadToSwap) noexcept;
     Result BatchCopyWrite(hybm_batch_copy_params &params, const ExtOptions &options,
                           hybm_data_copy_direction direction) noexcept;
     Result BatchCopyRead(hybm_batch_copy_params &params, const ExtOptions &options,

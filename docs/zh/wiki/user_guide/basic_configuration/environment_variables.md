@@ -28,6 +28,7 @@
 | `HCCL_RDMA_SL` | 4 | device_rdma 的 RoCE Service Level，范围 0-7。与 `HCCL_RDMA_TC` 一起生效/回退；A5 配置了 `MF_DEVICE_RDMA_QOS` 时会被 QoS 的映射结果覆盖。非法值告警并回退 4。 |
 | `MF_DEVICE_URMA_ENABLE_UBOE` | 0                                                  | 控制是否在 `DEVICE_URMA` 初始化时使用 UBoE 协议（UBoE 不再是独立的 dataOp 配置项）。设为 `1` 时，若当前机型协议表包含 UBoE 则优先选择 UBoE，否则记录 WARN 并回退到机型默认协议；未设置或设为 `0` 时，按机型协议表的默认优先级选择协议。其他取值视为未开启。 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | DEVICE_RDMA 传输开关。设为 1 且 ACL ≥ 1.17（CANN ≥ 9.1）时使用 HCOMM，否则使用 native RDMA。非 A5 实际选中 HCOMM 时，原先需要强制中转的路径自动使用预注册的 DRAM，必须同时配置非零的 `MF_HYBM_RDMA_SWAP_SPACE_SIZE`。 |
+| `MF_HYBM_RDMA_CHANNEL_NUM` | 4 | A5(950) host RoCE 每个对端创建的 channel(QP) 数，有效范围 1-8，用于提升小包读的并发；设为 1 即回到单 channel。**两端必须配置相同值**：channel 按序号配对，数量不一致时多出来的一方只会等建链超时。超出范围时初始化直接报错。 |
 | `MF_LOG_LEVEL` | 无                                                  | MemFabric日志级别，取值范围0-4（0:DEBUG, 1:INFO, 2:WARN, 3:ERROR, 4:OFF）。**仅Python接口下生效，bm/shm场景不生效。**                                                                                                                                                                                                                                                                                                                                                                              |
 | `MF_CONFIG_STORE_URL` | 无（必填）                                              | MemFabric Store URL，用于Transfer Engine初始化时连接配置存储。格式如`tcp://ip:port`。                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `MF_CONFIG_STORE_PORT_START` | 9000                                               | Config Store可用端口范围起始值，与`MF_CONFIG_STORE_PORT_END`配合使用。Transfer Engine在`session_id`未指定端口（如`ip`/`ip:0`）时自动选端口亦使用此范围。                                                                                                                                                                                                                                                                                                                                                         |
@@ -121,7 +122,7 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 
 ### A5 的 DEVICE_RDMA 中转策略
 
-有远端传输的 A5 实例必须设置非零的 `MF_HYBM_RDMA_SWAP_SPACE_SIZE`，初始化时分别注册 HBM 和 Host DRAM 中转池。`D2rD`、`rD2D`、`D2rH`、`rH2D` 的远端批量复制自动走中转。同 Rank、其他方向和单次复制沿用原有选路。旧的强制中转环境变量已移除。
+有远端传输的 A5 实例必须显式设置非零的 `MF_HYBM_RDMA_SWAP_SPACE_SIZE`（未配置或为 0 时初始化直接失败），初始化时分别注册 HBM 和 Host DRAM 中转池。已注册的本地内存走 RDMA 直传；读方向小于 32 KiB 的小块、以及未注册的本地内存走 swap 中转。A5 host RoCE 直传运行在 CANN 9.3 及以上版本（依赖 HCOMM 的动态 MR 更新）。
 
 - `D2rH` / `rH2D`：单条不超过 128 KiB 且批量不少于 128 条时优先走 DRAM + URMA 引擎，引擎不可用时由 ACL 完成本地拷贝。
 - `D2rD` / `rD2D` 和其余 `D2rH` / `rH2D` 批量使用 HBM 双缓冲流水线。默认每槽 8 MiB，按最大单条大小增大，最高为 HBM 池的一半；单条超过双缓冲槽容量时走已有的 DRAM 串行路径。

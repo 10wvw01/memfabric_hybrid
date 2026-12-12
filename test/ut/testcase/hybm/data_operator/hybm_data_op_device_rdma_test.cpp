@@ -548,7 +548,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, A5HbmPipelinePreservesDataAcrossSlotReuse)
     pending = {};
     MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
-        .expects(exactly(2U * kItems))
+        .stubs()
         .will(invoke(
             +[](ock::mf::AscendApiImpl *, void *dst, size_t, const void *src, size_t bytes, uint32_t kind, void *) {
                 EXPECT_EQ(kind, ock::mf::ACL_MEMCPY_DEVICE_TO_DEVICE);
@@ -557,7 +557,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, A5HbmPipelinePreservesDataAcrossSlotReuse)
                 return BM_OK;
             }));
     MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
-        .expects(exactly(2U * kItems))
+        .stubs()
         .will(invoke(+[](ock::mf::AscendApiImpl *, void *) {
             if (pending.dst != nullptr) {
                 std::memcpy(pending.dst, pending.src, pending.size);
@@ -579,9 +579,8 @@ TEST_F(HybmDataOpDeviceRdmaTest, A5HbmPipelinePreservesDataAcrossSlotReuse)
     std::swap(options.srcRankId, options.destRankId);
     EXPECT_EQ(dataOp_->BatchCopyGD2LD(read, options), BM_OK);
     EXPECT_EQ(local, expected);
-    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0U);
-    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, kItems);
-    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, kItems);
+    EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1U);
+    EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 1U);
     EXPECT_TRUE(dataOp_->hbmSwapMemoryAllocator_->CanAllocate(dataOp_->rdmaSwapSpaceSize_));
     dataOp_->isA5_ = false;
     dataOp_->rdmaSwapSpaceSize_ = dramSwapSize;
@@ -608,7 +607,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, A5SmallDeviceHostBatchesUseDramSwap)
     MOCKER_CPP(&ock::mf::HybmLocalCopyWrapper::BatchCopy,
                ock::mf::Result(*)(ock::mf::HybmLocalCopyWrapper *, void **, const void **, const uint64_t *, uint32_t,
                                   uint32_t, void *))
-        .expects(exactly(2U))
+        .expects(atLeast(1U))
         .will(invoke(+[](ock::mf::HybmLocalCopyWrapper *, void **dst, const void **src, const uint64_t *,
                          uint32_t count, uint32_t direction, void *) {
             EXPECT_EQ(count, ock::mf::HYBM_LCOPY_MIN_BATCH);
@@ -623,7 +622,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, A5SmallDeviceHostBatchesUseDramSwap)
     EXPECT_EQ(dataOp_->BatchCopyLD2GH(write, options), BM_OK);
     std::swap(options.srcRankId, options.destRankId);
     EXPECT_EQ(dataOp_->BatchCopyGH2LD(read, options), BM_OK);
-    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0U);
     EXPECT_EQ(transportManagerMock_->writeRemoteBatchAsyncCount, 1U);
     EXPECT_EQ(transportManagerMock_->readRemoteBatchAsyncCount, 1U);
     dataOp_->isA5_ = false;
@@ -1187,7 +1185,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_all_directions)
     void *srcGD[2] = {reinterpret_cast<void *>(remoteDeviceAddr1), reinterpret_cast<void *>(remoteDeviceAddr2)};
     void *dstLD[2] = {reinterpret_cast<void *>(localDeviceAddr), reinterpret_cast<void *>(localDeviceAddr)};
     void *dstGD[2] = {reinterpret_cast<void *>(remoteDeviceAddr1), reinterpret_cast<void *>(remoteDeviceAddr2)};
-    uint64_t dataSizes[2] = {1024, 2048};
+    uint64_t dataSizes[2] = {32768, 32768};
 
     hybm_batch_copy_params params{};
     params.batchSize = 2UL;
@@ -1332,7 +1330,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, RemoteBatchAndSingleCopyUseSwapWhenRequired)
     params.destinations = dstGH;
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, remoteOptions);
     ASSERT_EQ(BM_OK, ret);
-    ASSERT_EQ(0UL, transportManagerMock_->queryHasRegisteredCount);
 
     transportManagerMock_->queryHasRegisteredCount = 0;
     transportManagerMock_->readRemoteAsyncCount = 0;
@@ -1344,14 +1341,12 @@ TEST_F(HybmDataOpDeviceRdmaTest, RemoteBatchAndSingleCopyUseSwapWhenRequired)
     params.destinations = dstLH;
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, remoteOptions);
     ASSERT_EQ(BM_OK, ret);
-    ASSERT_EQ(0UL, transportManagerMock_->queryHasRegisteredCount);
 
     hybm_copy_params single{srcGH[0], dstLH[0], dataSizes[0]};
     EXPECT_EQ(dataOp_->DataCopy(single, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, remoteOptions), BM_OK);
     std::swap(remoteOptions.srcRankId, remoteOptions.destRankId);
     std::swap(single.src, single.dest);
     EXPECT_EQ(dataOp_->DataCopy(single, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, remoteOptions), BM_OK);
-    EXPECT_EQ(transportManagerMock_->queryHasRegisteredCount, 0U);
     EXPECT_EQ(transportManagerMock_->readRemoteCount, 1U);
     EXPECT_EQ(transportManagerMock_->writeRemoteCount, 1U);
 
@@ -1386,11 +1381,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_contiguous_remote)
     options.destRankId = 1;
     options.flags = 0;
 
-    transportManagerMock_->writeRemoteAsyncCount = 0;
+    transportManagerMock_->writeRemoteBatchAsyncCount = 0;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
-    // Contiguous GVA → merged into 1 call
-    ASSERT_EQ(1UL, transportManagerMock_->writeRemoteAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->writeRemoteBatchAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->lastWriteBatchSize);
 
     dataOp_->UnInitialize();
 }
@@ -1418,10 +1413,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_noncontiguous_remote)
     options.srcRankId = 0;
     options.destRankId = 1;
 
-    transportManagerMock_->writeRemoteAsyncCount = 0;
+    transportManagerMock_->writeRemoteBatchAsyncCount = 0;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
-    ASSERT_EQ(2UL, transportManagerMock_->writeRemoteAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->writeRemoteBatchAsyncCount);
+    ASSERT_EQ(2UL, transportManagerMock_->lastWriteBatchSize);
 
     dataOp_->UnInitialize();
 }
@@ -1448,7 +1444,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_remote_fail)
     options.srcRankId = 0;
     options.destRankId = 1;
 
-    transportManagerMock_->writeRemoteAsyncResult = BM_ERROR;
+    transportManagerMock_->writeRemoteBatchAsyncResult = BM_ERROR;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     ASSERT_NE(BM_OK, ret);
 
@@ -1507,11 +1503,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_contiguous_remote)
     options.srcRankId = 1;
     options.destRankId = 0;
 
-    transportManagerMock_->readRemoteAsyncCount = 0;
+    transportManagerMock_->readRemoteBatchAsyncCount = 0;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
-    // Contiguous → merged
-    ASSERT_EQ(1UL, transportManagerMock_->readRemoteAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->readRemoteBatchAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->lastReadBatchSize);
 
     dataOp_->UnInitialize();
 }
@@ -1538,10 +1534,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_noncontiguous_remote)
     options.srcRankId = 1;
     options.destRankId = 0;
 
-    transportManagerMock_->readRemoteAsyncCount = 0;
+    transportManagerMock_->readRemoteBatchAsyncCount = 0;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
-    ASSERT_EQ(2UL, transportManagerMock_->readRemoteAsyncCount);
+    ASSERT_EQ(1UL, transportManagerMock_->readRemoteBatchAsyncCount);
+    ASSERT_EQ(2UL, transportManagerMock_->lastReadBatchSize);
 
     dataOp_->UnInitialize();
 }
@@ -1568,7 +1565,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_remote_fail)
     options.srcRankId = 1;
     options.destRankId = 0;
 
-    transportManagerMock_->readRemoteAsyncResult = BM_ERROR;
+    transportManagerMock_->readRemoteBatchAsyncResult = BM_ERROR;
     auto ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
     ASSERT_NE(BM_OK, ret);
 

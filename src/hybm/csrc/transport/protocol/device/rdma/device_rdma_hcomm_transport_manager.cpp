@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <numeric>
 #include <random>
 #include <string>
 #include <thread>
@@ -30,6 +31,8 @@
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hccp_api.h"
 #include "hybm_logger.h"
+#include "hybm_define.h"
+#include "hybm_ptracer.h"
 #include "mf_env_define.h"
 #include "mf_env_util.h"
 #include "hybm_stream_manager.h"
@@ -446,23 +449,9 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
     // 原有 DEVICE 形态实现，行为不变。
     hostRocePath_ = (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950);
 
-    // RoCE channel 优先级参数只解析一次：qos 有效时不再读 tc/sl 环境变量（避免两套配置同时下发）；
-    // A2 上 HCOMM 不做 qos 映射，qos 无意义，仍按 tc/sl 处理。
-    channelQos_ = ResolveChannelQos();
-    if (hostRocePath_ && channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
-        // desc 里仍填默认 tc/sl 占位（HCOMM 会按 qos 覆盖），不读 HCCL_RDMA_TC/SL
-        channelTc_ = DEVICE_RDMA_HCOMM_DEFAULT_TC;
-        channelSl_ = DEVICE_RDMA_HCOMM_DEFAULT_SL;
-        BM_LOG_INFO("RoCE channel qos: " << channelQos_
-                                         << " (overrides tc/sl on 950/960), hostRoce: " << hostRocePath_);
-    } else {
-        if (channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
-            BM_LOG_WARN("environment variable " << DEVICE_RDMA_QOS_ENV
-                                                << " is not supported on current device, ignored; use "
-                                                << DEVICE_RDMA_TC_ENV << "/" << DEVICE_RDMA_SL_ENV << " instead");
-        }
-        ResolveChannelTcSl(channelTc_, channelSl_);
-        BM_LOG_INFO("RoCE channel tc: " << channelTc_ << ", sl: " << channelSl_ << ", hostRoce: " << hostRocePath_);
+    const auto cfgRet = ResolveRoceChannelConfig();
+    if (cfgRet != BM_OK) {
+        return cfgRet;
     }
 
     // Get local device info
@@ -491,14 +480,7 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
     if (hostRocePath_) {
         // 取本端监听端口，随 private data 交换给对端建 channel 用；
         // libhcomm 未提供该符号时回退为 0（DEVICE 形态不需要端口交换）。
-        uint32_t listenPort = 0;
-        auto portRet = DlHcommApi::HcommEndpointGetListenPort(localEndpoint_, &listenPort);
-        if (portRet == 0) {
-            localListenPort_ = listenPort;
-            BM_LOG_INFO("local endpoint listen port: " << localListenPort_);
-        } else {
-            BM_LOG_WARN("HcommEndpointGetListenPort unavailable, ret=" << portRet << ", fallback to port 0");
-        }
+        ResolveLocalListenPort();
     }
 
     // Load AICPU kernel (仅 DEVICE 形态的 launch 需要；A5 host RoCE 数据面走主机侧 Nbi，不用算子，
@@ -523,6 +505,56 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
     BM_LOG_INFO("DeviceRdmaHcommTransportManager OpenDevice success, rank: "
                 << rankId_ << " rankCount: " << rankCount_ << " protocol: ROCE" << " nic: " << localNic_);
     return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::ResolveRoceChannelConfig()
+{
+    if (hostRocePath_) {
+        channelNum_ = MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_CHANNEL_NUM, 4u);
+        if (channelNum_ == 0 || channelNum_ > DEVICE_RDMA_HCOMM_MAX_CHANNEL_NUM) {
+            BM_LOG_ERROR("invalid MF_HYBM_RDMA_CHANNEL_NUM: " << channelNum_ << ", expected 1.."
+                                                              << DEVICE_RDMA_HCOMM_MAX_CHANNEL_NUM
+                                                              << " (must match on both peers)");
+            return BM_INVALID_PARAM;
+        }
+        if (channelNum_ > 1) {
+            BM_LOG_INFO("A5 host RoCE multi-channel enabled, channels per peer: " << channelNum_);
+        }
+    } else {
+        channelNum_ = 1;
+    }
+
+    // RoCE channel 优先级参数只解析一次：qos 有效时不再读 tc/sl 环境变量（避免两套配置同时下发）；
+    // A2 上 HCOMM 不做 qos 映射，qos 无意义，仍按 tc/sl 处理。
+    channelQos_ = ResolveChannelQos();
+    if (hostRocePath_ && channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
+        // desc 里仍填默认 tc/sl 占位（HCOMM 会按 qos 覆盖），不读 HCCL_RDMA_TC/SL
+        channelTc_ = DEVICE_RDMA_HCOMM_DEFAULT_TC;
+        channelSl_ = DEVICE_RDMA_HCOMM_DEFAULT_SL;
+        BM_LOG_INFO("RoCE channel qos: " << channelQos_
+                                         << " (overrides tc/sl on 950/960), hostRoce: " << hostRocePath_);
+        return BM_OK;
+    }
+    if (channelQos_ != DEVICE_RDMA_HCOMM_QOS_UNSET) {
+        BM_LOG_WARN("environment variable "
+                    << DEVICE_RDMA_QOS_ENV << " is not supported on current device, ignored; use " << DEVICE_RDMA_TC_ENV
+                    << "/" << DEVICE_RDMA_SL_ENV << " instead");
+    }
+    ResolveChannelTcSl(channelTc_, channelSl_);
+    BM_LOG_INFO("RoCE channel tc: " << channelTc_ << ", sl: " << channelSl_ << ", hostRoce: " << hostRocePath_);
+    return BM_OK;
+}
+
+void DeviceRdmaHcommTransportManager::ResolveLocalListenPort()
+{
+    uint32_t listenPort = 0;
+    auto portRet = DlHcommApi::HcommEndpointGetListenPort(localEndpoint_, &listenPort);
+    if (portRet == 0) {
+        localListenPort_ = listenPort;
+        BM_LOG_INFO("local endpoint listen port: " << localListenPort_);
+        return;
+    }
+    BM_LOG_WARN("HcommEndpointGetListenPort unavailable, ret=" << portRet << ", fallback to port 0");
 }
 
 void DeviceRdmaHcommTransportManager::ReleaseDeviceTransferBuffers(DeviceTransferBuffers &buffers)
@@ -637,21 +669,9 @@ Result DeviceRdmaHcommTransportManager::RegisterMemoryRegion(const TransportMemo
         return BM_OK;
     }
 
-    // Follow device_urma pattern: convert HVA to DVA for DRAM memory.
-    // host RoCE 形态不走这个转换：DRAM/ACL_DRAM 就是主机内存，直接用 HVA + COMM_MEM_TYPE_HOST 注册，
-    // HCOMM/HCCP 内部自己做 HVA->设备地址转换；传 HalHostRegister 的 DVA 反而会注册失败。
-    uint64_t regAddr = mr.addr;
-    CommMemType memType = (mr.flags & REG_MR_FLAG_HBM) ? COMM_MEM_TYPE_DEVICE : COMM_MEM_TYPE_HOST;
-    if (!hostRocePath_ && (mr.flags & (REG_MR_FLAG_DRAM | REG_MR_FLAG_ACL_DRAM)) != 0) {
-        const uint64_t dva = HybmVaManager::GetInstance().TransformVa(mr.addr, HVM_HVA, HVM_DVA);
-        if (dva != 0 && dva != HVM_INVALID_VA) {
-            regAddr = dva;
-            memType = COMM_MEM_TYPE_DEVICE;
-            BM_LOG_INFO("DRAM addr 0x" << std::hex << mr.addr << " mapped to DVA 0x" << dva << std::dec);
-        } else {
-            BM_LOG_WARN("DRAM addr 0x" << std::hex << mr.addr << " has no DVA mapping, using HVA");
-        }
-    }
+    uint64_t regAddr = 0;
+    CommMemType memType = COMM_MEM_TYPE_INVALID;
+    ResolveRegMemTarget(mr, regAddr, memType);
 
     HcommCommMem hcommMem{};
     hcommMem.type = memType;
@@ -674,6 +694,27 @@ Result DeviceRdmaHcommTransportManager::RegisterMemoryRegion(const TransportMemo
 
     BM_LOG_INFO("HcommMemReg success, addr: 0x" << std::hex << regAddr << " handle: " << handle);
     return BM_OK;
+}
+
+void DeviceRdmaHcommTransportManager::ResolveRegMemTarget(const TransportMemoryRegion &mr, uint64_t &regAddr,
+                                                          CommMemType &memType) const
+{
+    // Follow device_urma pattern: convert HVA to DVA for DRAM memory.
+    // host RoCE 形态不走这个转换：DRAM/ACL_DRAM 就是主机内存，直接用 HVA + COMM_MEM_TYPE_HOST 注册，
+    // HCOMM/HCCP 内部自己做 HVA->设备地址转换；传 HalHostRegister 的 DVA 反而会注册失败。
+    regAddr = mr.addr;
+    memType = (mr.flags & REG_MR_FLAG_HBM) ? COMM_MEM_TYPE_DEVICE : COMM_MEM_TYPE_HOST;
+    if (hostRocePath_ || (mr.flags & (REG_MR_FLAG_DRAM | REG_MR_FLAG_ACL_DRAM)) == 0) {
+        return;
+    }
+    const uint64_t dva = HybmVaManager::GetInstance().TransformVa(mr.addr, HVM_HVA, HVM_DVA);
+    if (dva == 0 || dva == HVM_INVALID_VA) {
+        BM_LOG_WARN("DRAM addr 0x" << std::hex << mr.addr << " has no DVA mapping, using HVA");
+        return;
+    }
+    regAddr = dva;
+    memType = COMM_MEM_TYPE_DEVICE;
+    BM_LOG_INFO("DRAM addr 0x" << std::hex << mr.addr << " mapped to DVA 0x" << dva << std::dec);
 }
 
 Result DeviceRdmaHcommTransportManager::UnregisterMemoryRegion(uint64_t addr)
@@ -791,35 +832,10 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
         }
 
         // 私有数据按形态分流：DEVICE 用 v1（与 master 一致），A5 host RoCE 用 v2。
-        const TransportMemoryKey &privKey = item.second.privateData.key;
         RdmaHcommPeerPrivateInfo peerData{};
-        if (hostRocePath_) {
-            RdmaHcommPrivateDataHost hostData{};
-            if (!ReadStructFromKey(privKey, hostData) || hostData.magic != RDMA_HCOMM_PRIVATE_DATA_MAGIC ||
-                hostData.version != RDMA_HCOMM_PRIVATE_DATA_VERSION_HOST) {
-                BM_LOG_ERROR("invalid host private data from peer: " << peerRank << " bytes: " << privKey.ByteSize());
-                return BM_INVALID_PARAM;
-            }
-            peerData.addrType = hostData.addrType;
-            std::memcpy(peerData.addrBytes, hostData.addrBytes, sizeof(peerData.addrBytes));
-            peerData.devPhyId = hostData.devPhyId;
-            peerData.sdid = hostData.sdid;
-            peerData.listenPort = hostData.listenPort;
-            peerData.entityKind = hostData.entityKind;
-            peerData.instanceId = hostData.instanceId;
-        } else {
-            RdmaHcommPrivateData devData{};
-            if (!ReadStructFromKey(privKey, devData) || devData.magic != RDMA_HCOMM_PRIVATE_DATA_MAGIC ||
-                devData.version != RDMA_HCOMM_PRIVATE_DATA_VERSION) {
-                BM_LOG_ERROR("invalid private data from peer: " << peerRank << " bytes: " << privKey.ByteSize());
-                return BM_INVALID_PARAM;
-            }
-            peerData.addrType = devData.addrType;
-            std::memcpy(peerData.addrBytes, devData.addrBytes, sizeof(peerData.addrBytes));
-            peerData.devPhyId = devData.devPhyId;
-            peerData.sdid = devData.sdid;
-            peerData.entityKind = devData.entityKind;
-            peerData.instanceId = devData.instanceId;
+        const auto parseRet = ParsePeerPrivateData(peerRank, item.second.privateData.key, peerData);
+        if (parseRet != BM_OK) {
+            return parseRet;
         }
 
         // trans 的 self connection（连接本地 store server 的控制面连接）：对端实例号即本端，
@@ -851,10 +867,7 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
             }
             if (createdNow) {
                 pendingCreatedPeerRanks.insert(peerRank);
-                auto stateIt = remoteRanks_.find(peerRank);
-                if (stateIt != remoteRanks_.end() && stateIt->second.channel != 0) {
-                    createdChannels.push_back({stateIt->second.channel, peerRank});
-                }
+                AppendPeerChannels(peerRank, createdChannels);
             }
         }
     }
@@ -871,24 +884,97 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
     return BM_OK;
 }
 
-Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData)
+Result DeviceRdmaHcommTransportManager::ParsePeerPrivateData(uint32_t peerRank, const TransportMemoryKey &privKey,
+                                                             RdmaHcommPeerPrivateInfo &peerData) const
 {
-    auto &state = remoteRanks_[peerRank];
+    if (hostRocePath_) {
+        RdmaHcommPrivateDataHost hostData{};
+        if (!ReadStructFromKey(privKey, hostData) || hostData.magic != RDMA_HCOMM_PRIVATE_DATA_MAGIC ||
+            hostData.version != RDMA_HCOMM_PRIVATE_DATA_VERSION_HOST) {
+            BM_LOG_ERROR("invalid host private data from peer: " << peerRank << " bytes: " << privKey.ByteSize());
+            return BM_INVALID_PARAM;
+        }
+        peerData.addrType = hostData.addrType;
+        std::memcpy(peerData.addrBytes, hostData.addrBytes, sizeof(peerData.addrBytes));
+        peerData.devPhyId = hostData.devPhyId;
+        peerData.sdid = hostData.sdid;
+        peerData.listenPort = hostData.listenPort;
+        peerData.entityKind = hostData.entityKind;
+        peerData.instanceId = hostData.instanceId;
+        return BM_OK;
+    }
+    RdmaHcommPrivateData devData{};
+    if (!ReadStructFromKey(privKey, devData) || devData.magic != RDMA_HCOMM_PRIVATE_DATA_MAGIC ||
+        devData.version != RDMA_HCOMM_PRIVATE_DATA_VERSION) {
+        BM_LOG_ERROR("invalid private data from peer: " << peerRank << " bytes: " << privKey.ByteSize());
+        return BM_INVALID_PARAM;
+    }
+    peerData.addrType = devData.addrType;
+    std::memcpy(peerData.addrBytes, devData.addrBytes, sizeof(peerData.addrBytes));
+    peerData.devPhyId = devData.devPhyId;
+    peerData.sdid = devData.sdid;
+    peerData.entityKind = devData.entityKind;
+    peerData.instanceId = devData.instanceId;
+    return BM_OK;
+}
 
-    // Build remote EndpointDesc from peer data
-    EndpointDesc remoteDesc{};
+void DeviceRdmaHcommTransportManager::AppendPeerChannels(uint32_t peerRank,
+                                                         std::vector<HcommChannelReadyPeer> &peers) const
+{
+    auto it = remoteRanks_.find(peerRank);
+    if (it == remoteRanks_.end() || it->second.channel == 0) {
+        return;
+    }
+    if (it->second.channels.empty()) {
+        peers.push_back({it->second.channel, peerRank});
+        return;
+    }
+    for (auto handle : it->second.channels) {
+        peers.push_back({handle, peerRank});
+    }
+}
+
+void DeviceRdmaHcommTransportManager::CollectReadyChannels(std::vector<HcommChannelReadyPeer> &peers,
+                                                           uint32_t excludeRank) const
+{
+    peers.clear();
+    peers.reserve(remoteRanks_.size());
+    for (const auto &item : remoteRanks_) {
+        if (item.first == excludeRank) {
+            continue;
+        }
+        AppendPeerChannels(item.first, peers);
+    }
+}
+
+Result DeviceRdmaHcommTransportManager::BuildRemoteEndpointDesc(const RdmaHcommPeerPrivateInfo &peerData,
+                                                                EndpointDesc &remoteDesc) const
+{
+    remoteDesc = {};
     remoteDesc.protocol = COMM_PROTOCOL_ROCE;
     remoteDesc.commAddr.type = peerData.addrType;
     std::memcpy(remoteDesc.commAddr.raws, peerData.addrBytes, sizeof(remoteDesc.commAddr.raws));
     if (hostRocePath_) {
         remoteDesc.loc.locType = ENDPOINT_LOC_TYPE_HOST;
         remoteDesc.loc.host.id = 0; // 同本端：HOST 形态不写 device.*（union 会覆盖 host.id）
-    } else {
-        remoteDesc.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
-        remoteDesc.loc.device.devPhyId = peerData.devPhyId;
-        remoteDesc.loc.device.superDevId = peerData.sdid;
-        remoteDesc.loc.device.serverIdx = serverId_;
-        remoteDesc.loc.device.superPodIdx = superPodId_;
+        return BM_OK;
+    }
+    remoteDesc.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
+    remoteDesc.loc.device.devPhyId = peerData.devPhyId;
+    remoteDesc.loc.device.superDevId = peerData.sdid;
+    remoteDesc.loc.device.serverIdx = serverId_;
+    remoteDesc.loc.device.superPodIdx = superPodId_;
+    return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData)
+{
+    auto &state = remoteRanks_[peerRank];
+
+    EndpointDesc remoteDesc{};
+    auto ret = BuildRemoteEndpointDesc(peerData, remoteDesc);
+    if (ret != BM_OK) {
+        return ret;
     }
 
     // 重复 Prepare 时校验对端 endpoint 是否变化，不支持热替换
@@ -904,43 +990,64 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
     state.remoteEndpointDesc = remoteDesc;
 
     // Allocate thread
-    uint32_t notifyNum = DEFAULT_NOTIFY_NUM;
     ThreadHandle threadHandle = 0;
     // HOST 形态的 endpoint 必须搭配 COMM_ENGINE_CPU：channel 层据此选 HostCpuRoceChannel
     const CommEngine threadEngine = hostRocePath_ ? COMM_ENGINE_CPU : COMM_ENGINE_AICPU_TS;
-    auto ret = HcommApiWrapper::AllocThread(threadEngine, notifyNum, threadHandle);
+    ret = HcommApiWrapper::AllocThread(threadEngine, DEFAULT_NOTIFY_NUM, threadHandle);
     if (ret != 0) {
         BM_LOG_ERROR("HcommThreadAlloc failed for peer: " << peerRank << " ret: " << ret);
         return BM_DL_FUNCTION_FAILED;
     }
     state.thread = threadHandle;
 
-    // Build channel descriptor
-    HcommChannelDesc chDesc{};
-    HcommChannelDescInit(&chDesc, 1);
-    chDesc.role = (rankId_ > peerRank) ? HCOMM_SOCKET_ROLE_CLIENT : HCOMM_SOCKET_ROLE_SERVER;
-    chDesc.remoteEndpoint = remoteDesc;
-    chDesc.notifyNum = 1;
-    chDesc.exchangeAllMems = true;
-
     // channelName 是 HCOMM 的 socket 配对 tag：两端必须一致，且同一对端的多条 channel 不能重名。
+    const std::string channelNameBase = BuildPeerChannelName(peerRank, peerData);
+    HcommChannelDesc chDesc = BuildPeerChannelDesc(peerRank, peerData, remoteDesc, channelNameBase);
+
+    ret = CreatePeerChannelSet(state, peerRank, chDesc, channelNameBase, threadHandle);
+    if (ret != BM_OK) {
+        return ret;
+    }
+
+    // 这里只创建 channel，不等 ready；ready 由 ConnectRank(peerRank) 单独等待。
+    BM_LOG_INFO("CreatePeerResources created channels for peer: "
+                << peerRank << " thread: " << threadHandle << " count: " << state.channels.size()
+                << " first: " << state.channel << " tag: " << channelNameBase << " role: "
+                << (chDesc.role == HCOMM_SOCKET_ROLE_CLIENT ? "CLIENT" : "SERVER") << " port: " << chDesc.port);
+    return BM_OK;
+}
+
+std::string DeviceRdmaHcommTransportManager::BuildPeerChannelName(uint32_t peerRank,
+                                                                  const RdmaHcommPeerPrivateInfo &peerData) const
+{
     // trans 的本地 rank 是 0/1023 不对称，改用两端交换的实例号排序 + 较小一侧的 entity 类型拼名。
     if (scene_ == HYBM_SCENE_TRANS) {
         const bool localIsLower = instanceId_ <= peerData.instanceId;
         const uint64_t lowerId = localIsLower ? instanceId_ : peerData.instanceId;
         const uint64_t higherId = localIsLower ? peerData.instanceId : instanceId_;
         const uint32_t lowerKind = localIsLower ? entityKind_ : peerData.entityKind;
-        channelNameStore_ = "hybm_" + std::to_string(lowerId) + "_" + std::to_string(higherId) +
-                            (lowerKind == TRANS_ENTITY_RECV ? "_recv" : "_send");
-        BM_LOG_INFO("CreatePeerResources: trans channel tag=" << channelNameStore_ << " for peer rank=" << peerRank);
-    } else {
-        // Build channelName: consistent on both ends (sorted rank pair)
-        const uint32_t lowerRank = (rankId_ < peerRank) ? rankId_ : peerRank;
-        const uint32_t higherRank = (rankId_ < peerRank) ? peerRank : rankId_;
-        channelNameStore_ = "hybm_" + std::to_string(lowerRank) + "_" + std::to_string(higherRank);
+        const std::string name = "hybm_" + std::to_string(lowerId) + "_" + std::to_string(higherId) +
+                                 (lowerKind == TRANS_ENTITY_RECV ? "_recv" : "_send");
+        BM_LOG_INFO("CreatePeerResources: trans channel tag=" << name << " for peer rank=" << peerRank);
+        return name;
     }
-    chDesc.channelName = channelNameStore_.c_str();
+    const uint32_t lowerRank = (rankId_ < peerRank) ? rankId_ : peerRank;
+    const uint32_t higherRank = (rankId_ < peerRank) ? peerRank : rankId_;
+    return "hybm_" + std::to_string(lowerRank) + "_" + std::to_string(higherRank);
+}
 
+HcommChannelDesc DeviceRdmaHcommTransportManager::BuildPeerChannelDesc(uint32_t peerRank,
+                                                                       const RdmaHcommPeerPrivateInfo &peerData,
+                                                                       const EndpointDesc &remoteDesc,
+                                                                       const std::string &channelName) const
+{
+    HcommChannelDesc chDesc{};
+    HcommChannelDescInit(&chDesc, 1);
+    chDesc.role = (rankId_ > peerRank) ? HCOMM_SOCKET_ROLE_CLIENT : HCOMM_SOCKET_ROLE_SERVER;
+    chDesc.remoteEndpoint = remoteDesc;
+    chDesc.notifyNum = 1;
+    chDesc.exchangeAllMems = true;
+    chDesc.channelName = channelName.c_str();
     chDesc.roceAttr.tc = static_cast<uint8_t>(channelTc_);
     chDesc.roceAttr.sl = static_cast<uint8_t>(channelSl_);
     chDesc.roceAttr.queueNum = 1;
@@ -959,33 +1066,57 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
         BM_LOG_INFO("CreatePeerResources: role=" << (chDesc.role == HCOMM_SOCKET_ROLE_SERVER ? "SERVER" : "CLIENT")
                                                  << " localPort=" << localListenPort_ << " peerListenPort="
                                                  << peerData.listenPort << " for peer rank=" << peerRank);
-    } else {
-        // A2/910B：HCOMM 不做 qos→sl/tc 映射，qos 无意义；显式置 unset，优先级完全由 tc/sl 决定
-        chDesc.qos = DEVICE_RDMA_HCOMM_QOS_UNSET;
-        // Set port from peer's listen port (critical for QP to enter RTS state)
-        chDesc.port = static_cast<uint16_t>(peerData.listenPort);
-        BM_LOG_INFO("CreatePeerResources: using peer listenPort=" << peerData.listenPort
-                                                                  << " for peer rank=" << peerRank);
+        return chDesc;
     }
+    // A2/910B：HCOMM 不做 qos→sl/tc 映射，qos 无意义；显式置 unset，优先级完全由 tc/sl 决定
+    chDesc.qos = DEVICE_RDMA_HCOMM_QOS_UNSET;
+    // Set port from peer's listen port (critical for QP to enter RTS state)
+    chDesc.port = static_cast<uint16_t>(peerData.listenPort);
+    return chDesc;
+}
 
-    ChannelHandle channelHandle = 0;
+Result DeviceRdmaHcommTransportManager::CreatePeerChannelSet(RemoteRankState &state, uint32_t peerRank,
+                                                             HcommChannelDesc chDesc,
+                                                             const std::string &channelNameBase,
+                                                             ThreadHandle threadHandle)
+{
     // HOST 形态的 channel 必须用 COMM_ENGINE_CPU，DEVICE 形态用 COMM_ENGINE_AICPU
     const CommEngine channelEngine = hostRocePath_ ? COMM_ENGINE_CPU : COMM_ENGINE_AICPU;
-    ret = hcommApi_.CreateChannel(localEndpoint_, channelEngine, chDesc, channelHandle);
-    if (ret != 0) {
+    state.channels.clear();
+    state.channelNames.clear();
+    state.channels.reserve(channelNum_);
+    state.channelNames.reserve(channelNum_);
+    for (uint32_t lane = 0; lane < channelNum_; ++lane) {
+        state.channelNames.push_back(lane == 0 ? channelNameBase : channelNameBase + "-" + std::to_string(lane));
+        HcommChannelDesc laneDesc = chDesc;
+        laneDesc.channelName = state.channelNames.back().c_str();
+        ChannelHandle channelHandle = 0;
+        const auto createRet = hcommApi_.CreateChannel(localEndpoint_, channelEngine, laneDesc, channelHandle);
+        if (createRet == BM_OK && channelHandle != 0) {
+            state.channels.push_back(channelHandle);
+            continue;
+        }
         BM_LOG_ERROR("HcommChannelCreate failed for peer: "
-                     << peerRank << " ret: " << ret << " tag: " << channelNameStore_ << " role: "
+                     << peerRank << " lane: " << lane << " ret: " << createRet << " tag: " << state.channelNames.back()
+                     << " channelNum: " << channelNum_ << " role: "
                      << (chDesc.role == HCOMM_SOCKET_ROLE_CLIENT ? "CLIENT" : "SERVER") << " port: " << chDesc.port);
+        for (auto handle : state.channels) {
+            (void)hcommApi_.DestroyChannel(handle);
+        }
+        state.channels.clear();
+        state.channelNames.clear();
+        state.channel = 0;
         (void)HcommApiWrapper::FreeThread(threadHandle);
         state.thread = 0;
         return BM_DL_FUNCTION_FAILED;
     }
-    state.channel = channelHandle;
-
-    // 这里只创建 channel，不等 ready；ready 由 ConnectRank(peerRank) 单独等待。
-    BM_LOG_INFO("CreatePeerResources created channel for peer: "
-                << peerRank << " thread: " << threadHandle << " channel: " << channelHandle << " role: "
-                << (chDesc.role == HCOMM_SOCKET_ROLE_CLIENT ? "CLIENT" : "SERVER") << " port: " << chDesc.port);
+    if (state.channels.empty()) {
+        BM_LOG_ERROR("HcommChannelCreate returned no channel for peer: " << peerRank);
+        (void)HcommApiWrapper::FreeThread(threadHandle);
+        state.thread = 0;
+        return BM_DL_FUNCTION_FAILED;
+    }
+    state.channel = state.channels[0];
     return BM_OK;
 }
 
@@ -1031,12 +1162,7 @@ Result DeviceRdmaHcommTransportManager::ConnectRank(uint32_t rankId)
     // 等当前已创建的全部 peer channel。
     // 每轮轮询所有 pending channel，避免只阻塞一条时两端选到不同首条 channel 形成环。
     std::vector<HcommChannelReadyPeer> channelPeers;
-    channelPeers.reserve(remoteRanks_.size());
-    for (const auto &item : remoteRanks_) {
-        if (item.first != rankId_ && item.second.channel != 0) {
-            channelPeers.push_back({item.second.channel, item.first});
-        }
-    }
+    CollectReadyChannels(channelPeers, rankId_);
     if (channelPeers.empty()) {
         return BM_OK;
     }
@@ -1054,15 +1180,29 @@ Result DeviceRdmaHcommTransportManager::DestroyPeerResources(uint32_t peerRank)
 
     // stream/notify/context are per-thread (CompletionContext), not per-peer.
     // They are destroyed in CloseDevice via registry_ cleanup.
-    if (state.channel != 0) {
-        (void)hcommApi_.DestroyChannel(state.channel);
-        state.channel = 0;
-    }
+    DestroyPeerChannels(state);
     if (state.thread != 0) {
         (void)HcommApiWrapper::FreeThread(state.thread);
         state.thread = 0;
     }
     return BM_OK;
+}
+
+void DeviceRdmaHcommTransportManager::DestroyPeerChannels(RemoteRankState &state)
+{
+    if (!state.channels.empty()) {
+        for (auto handle : state.channels) {
+            (void)hcommApi_.DestroyChannel(handle);
+        }
+        state.channels.clear();
+        state.channelNames.clear();
+        state.channel = 0;
+        return;
+    }
+    if (state.channel != 0) {
+        (void)hcommApi_.DestroyChannel(state.channel);
+        state.channel = 0;
+    }
 }
 
 Result DeviceRdmaHcommTransportManager::ImportPeerMems(uint32_t peerRank,
@@ -1470,84 +1610,103 @@ Result DeviceRdmaHcommTransportManager::SynchronizeRankPendingLocked(CompletionC
 Result DeviceRdmaHcommTransportManager::StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state,
                                                                bool isRead, const std::vector<uint64_t> &localVec,
                                                                const std::vector<uint64_t> &remoteVec,
-                                                               const std::vector<uint64_t> &sizeVec, uint32_t rankId)
+                                                               const std::vector<uint64_t> &sizeVec, uint32_t rankId,
+                                                               uint32_t channelIdx, bool doFence, size_t *sqFullAt)
 {
     std::lock_guard<std::mutex> rankLock(state.rankMutex);
+    const ChannelHandle channel = state.ChannelAt(channelIdx);
 
     if (hostRocePath_) {
         // HOST 形态的 RoCE endpoint 走主机侧提交：不下发 AICPU 算子。
         // 用 Nbi 变体提交（thread 传 0）：
         // cpu_primitives_c_adpt 里阻塞版 *OnThread 会先判 IS_PLUGIN_HANDLE，非插件 channel 退回 legacy 路径
-        // (HcclRemoteWrite -> Transport::pimpl_)，未安装 NIC plugin 时必然失败；Nbi 变体直接走 channel 的 nic ops。
-        // 一批 N 个 IO 连续提交，SQ(send queue) 可能被这一批 WR 打满：ibv_post_send 返回 ENOMEM 时
-        // HCOMM 归一成 HCCL_E_AGAIN(20)。先把已提交的排空
-        // （fence 会等 CQE 到齐并把 wqeNums_ 归零、腾出 SQ），再重试这一笔，避免整批直接失败。
-        constexpr int32_t CONST_HCCL_E_AGAIN = 20;
-        constexpr int64_t SUBMIT_RETRY_TIMEOUT_MS = 60 * 1000;
-        const auto submitRetryDeadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(SUBMIT_RETRY_TIMEOUT_MS);
-
-        int32_t submitRet = 0;
-        for (size_t i = 0; i < localVec.size(); ++i) {
-            while (true) {
-                if (isRead) {
-                    submitRet =
-                        DlHcommApi::HcommReadNbiOnThread(0, state.channel, reinterpret_cast<void *>(localVec[i]),
-                                                         reinterpret_cast<const void *>(remoteVec[i]), sizeVec[i]);
-                } else {
-                    submitRet =
-                        DlHcommApi::HcommWriteNbiOnThread(0, state.channel, reinterpret_cast<void *>(remoteVec[i]),
-                                                          reinterpret_cast<const void *>(localVec[i]), sizeVec[i]);
-                }
-                if (submitRet != CONST_HCCL_E_AGAIN) {
-                    break; // 成功，或非「暂不可用」类错误：这一层不重试
-                }
-                if (std::chrono::steady_clock::now() >= submitRetryDeadline) {
-                    BM_LOG_ERROR("StageAndLaunchTransfer submit retry timeout, rank: " << rankId << " idx: " << i);
-                    break;
-                }
-                const int32_t drainRet = DlHcommApi::HcommChannelFenceOnThread(0, state.channel);
-                if (drainRet != 0) {
-                    BM_LOG_ERROR("StageAndLaunchTransfer fence-before-retry failed, rank: " << rankId
-                                                                                            << " ret: " << drainRet);
-                    submitRet = drainRet;
-                    break;
-                }
-            }
-            if (submitRet != 0) {
-                BM_LOG_ERROR("StageAndLaunchTransfer " << (isRead ? "read" : "write")
-                                                       << " submit failed, rank: " << rankId << " idx: " << i
-                                                       << " size: " << sizeVec[i] << " ret: " << submitRet);
-                break;
+        const auto submitResult = SubmitHostRoceBatch(channel, isRead, localVec, remoteVec, sizeVec, rankId, sqFullAt);
+        if (submitResult != BM_OK) {
+            return submitResult;
+        }
+        if (doFence) {
+            const int32_t fenceRet = DlHcommApi::HcommChannelFenceOnThread(0, channel);
+            if (fenceRet != 0) {
+                BM_LOG_ERROR("StageAndLaunchTransfer HcommChannelFenceOnThread failed, rank: " << rankId
+                                                                                               << " ret: " << fenceRet);
+                return BM_DL_FUNCTION_FAILED;
             }
         }
-        if (submitRet != 0) {
-            return BM_DL_FUNCTION_FAILED;
-        }
-
-        BM_LOG_DEBUG("StageAndLaunchTransfer submit done, rank: " << rankId << (isRead ? " read" : " write")
-                                                                  << " count: " << localVec.size());
-        const int32_t fenceRet = DlHcommApi::HcommChannelFenceOnThread(0, state.channel);
-        if (fenceRet != 0) {
-            BM_LOG_ERROR("StageAndLaunchTransfer HcommChannelFenceOnThread failed, rank: " << rankId
-                                                                                           << " ret: " << fenceRet);
-            return BM_DL_FUNCTION_FAILED;
-        }
-        BM_LOG_DEBUG("StageAndLaunchTransfer fence done, rank: " << rankId);
 
         // 完成性判定只依赖 fence：HcommChannelFenceOnThread 会忙等本端 sendCq，直到本次提交的
         // 所有 WR 都拿到 CQE（RC QP 下即对端已 ACK、数据已落地）。原先在 fence 之后又读一次
         // 对端 flag 属于二次确认，多一个 RDMA READ 往返，去掉以降低每笔延迟。
-        BM_LOG_DEBUG("StageAndLaunchTransfer done, rank: " << rankId << " isRead: " << isRead
-                                                           << " count: " << localVec.size());
         return BM_OK;
     }
 
+    return LaunchBatchKernel(ctx, state, isRead, localVec, remoteVec, sizeVec, rankId, channel);
+}
+
+Result DeviceRdmaHcommTransportManager::SubmitHostRoceBatch(ChannelHandle channel, bool isRead,
+                                                            const std::vector<uint64_t> &localVec,
+                                                            const std::vector<uint64_t> &remoteVec,
+                                                            const std::vector<uint64_t> &sizeVec, uint32_t rankId,
+                                                            size_t *sqFullAt)
+{
+    constexpr int64_t SUBMIT_RETRY_TIMEOUT_MS = 60 * 1000;
+    const auto submitRetryDeadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(SUBMIT_RETRY_TIMEOUT_MS);
+    int32_t submitRet = 0;
+    for (size_t i = 0; i < localVec.size(); ++i) {
+        submitRet = SubmitOneWr(channel, isRead, localVec[i], remoteVec[i], sizeVec[i], rankId, i, sqFullAt,
+                                submitRetryDeadline);
+        if (submitRet != 0) {
+            BM_LOG_ERROR("SubmitHostRoceBatch " << (isRead ? "read" : "write") << " submit failed, rank: " << rankId
+                                                << " idx: " << i << " size: " << sizeVec[i] << " ret: " << submitRet);
+            break;
+        }
+    }
+    return submitRet == 0 ? BM_OK : BM_DL_FUNCTION_FAILED;
+}
+
+int32_t DeviceRdmaHcommTransportManager::SubmitOneWr(ChannelHandle channel, bool isRead, uint64_t localAddr,
+                                                     uint64_t remoteAddr, uint64_t size, uint32_t rankId, size_t index,
+                                                     size_t *sqFullAt, std::chrono::steady_clock::time_point deadline)
+{
+    constexpr int32_t CONST_HCCL_E_AGAIN = 20; // HCCL_E_AGAIN：队列暂不可用，排空后可重试
+    int32_t submitRet = 0;
+    while (true) {
+        if (isRead) {
+            submitRet = DlHcommApi::HcommReadNbiOnThread(0, channel, reinterpret_cast<void *>(localAddr),
+                                                         reinterpret_cast<const void *>(remoteAddr), size);
+        } else {
+            submitRet = DlHcommApi::HcommWriteNbiOnThread(0, channel, reinterpret_cast<void *>(remoteAddr),
+                                                          reinterpret_cast<const void *>(localAddr), size);
+        }
+        if (submitRet != CONST_HCCL_E_AGAIN) {
+            return submitRet;
+        }
+        if (sqFullAt != nullptr && *sqFullAt == 0) {
+            *sqFullAt = index;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            BM_LOG_ERROR("SubmitOneWr submit retry timeout, rank: " << rankId << " idx: " << index);
+            return submitRet;
+        }
+        const int32_t drainRet = DlHcommApi::HcommChannelFenceOnThread(0, channel);
+        if (drainRet != 0) {
+            BM_LOG_ERROR("SubmitOneWr fence-before-retry failed, rank: " << rankId << " ret: " << drainRet);
+            return drainRet;
+        }
+    }
+}
+
+Result DeviceRdmaHcommTransportManager::LaunchBatchKernel(CompletionContext &ctx, RemoteRankState &state, bool isRead,
+                                                          const std::vector<uint64_t> &localVec,
+                                                          const std::vector<uint64_t> &remoteVec,
+                                                          const std::vector<uint64_t> &sizeVec, uint32_t rankId,
+                                                          ChannelHandle channel)
+{
     DeviceTransferBuffers buffers{};
-    auto ret = device::LaunchDeviceKernel(KernelLaunchConfig{deviceFuncHandles_.batchTransfer, state.thread,
-                                                             state.channel, ctx.stream, isRead,
-                                                             static_cast<uint32_t>(localVec.size()), localVec.data(),
-                                                             remoteVec.data(), sizeVec.data(), ctx.notifyId, rankId},
+    auto ret = device::LaunchDeviceKernel(KernelLaunchConfig{deviceFuncHandles_.batchTransfer, state.thread, channel,
+                                                             ctx.stream, isRead, static_cast<uint32_t>(localVec.size()),
+                                                             localVec.data(), remoteVec.data(), sizeVec.data(),
+                                                             ctx.notifyId, rankId},
                                           buffers);
     if (ret != BM_OK) {
         return ret;
@@ -1557,20 +1716,17 @@ Result DeviceRdmaHcommTransportManager::StageAndLaunchTransfer(CompletionContext
     if (ctx.notify != nullptr && ctx.notifyId != 0U) {
         waitRet = VendorApi::Api()->WaitAndResetNotify(ctx.notify, ctx.stream, NOTIFY_WAIT_TIMEOUT_S);
         if (waitRet != BM_OK) {
-            BM_LOG_ERROR("StageAndLaunchTransfer wait notify failed, rank: " << rankId << " notifyId: " << ctx.notifyId
-                                                                             << " ret: " << waitRet);
+            BM_LOG_ERROR("LaunchBatchKernel wait notify failed, rank: " << rankId << " notifyId: " << ctx.notifyId
+                                                                        << " ret: " << waitRet);
         }
     }
     const auto syncRet = VendorApi::Api()->SynchronizeStream(ctx.stream);
     device::ReleaseDeviceTransferBuffers(buffers);
     if (syncRet != BM_OK) {
-        BM_LOG_ERROR("StageAndLaunchTransfer AclrtSynchronizeStream failed, rank: " << rankId << " ret: " << syncRet);
+        BM_LOG_ERROR("LaunchBatchKernel AclrtSynchronizeStream failed, rank: " << rankId << " ret: " << syncRet);
         return syncRet;
     }
-    if (waitRet != BM_OK) {
-        return waitRet;
-    }
-    return BM_OK;
+    return waitRet;
 }
 
 // ============================================================================
@@ -1684,37 +1840,247 @@ Result DeviceRdmaHcommTransportManager::RemoteIoBatch(uint32_t rankId, const Cop
         return BM_MALLOC_FAILED;
     }
 
-    // 一批 WR 的提交上限：
-    //   host RoCE：受 QP send queue 深度限制（实测约 2048），超过会把 SQ 打满、ibv_post_send 失败，取一半；
-    //   DEVICE(含 A2/A3)：同样按此上限一批提交，一批内只做一次 fence/drain/notify，避免逐笔 kernel 往返。
-    constexpr size_t WR_PER_BATCH = 1024U;
-    const size_t total = descriptor.counts.size();
+    constexpr size_t DEFAULT_WR_PER_BATCH = 1024U;
+    if (state.wrPerBatch == 0) {
+        state.wrPerBatch = DEFAULT_WR_PER_BATCH;
+    }
+    BatchIoContext io{};
+    io.ctx = ctx;
+    io.state = &state;
+    io.isRead = isRead;
+    io.rankId = rankId;
+    io.wrPerBatch = state.wrPerBatch;
+    const auto expandRet = ExpandBatchSegments(state, descriptor, io.local, io.remote, io.counts);
+    if (expandRet != BM_OK) {
+        return expandRet;
+    }
+    return RunBatch(io, state.channels.size());
+}
 
+Result DeviceRdmaHcommTransportManager::RunBatch(BatchIoContext &io, size_t laneCount)
+{
+    if (laneCount <= 1U) {
+        return BatchSingleChannel(io, io.counts.size());
+    }
+    SplitSegmentsForLanes(laneCount, io.local, io.remote, io.counts);
+    return BatchMultiChannel(io, io.counts.size());
+}
+
+void DeviceRdmaHcommTransportManager::SplitSegmentsForLanes(size_t laneCount, std::vector<uint64_t> &localVec,
+                                                            std::vector<uint64_t> &remoteVec,
+                                                            std::vector<uint64_t> &counts) const
+{
+    constexpr uint64_t MIN_SPLIT_BYTES = 1024ULL * 1024ULL;
+    constexpr uint64_t MIN_PIECE_BYTES = 1024ULL * 1024ULL;
+    constexpr uint64_t PIECE_ALIGN = 4096ULL;
+    const size_t expanded = counts.size();
+    if (expanded == 0 || expanded >= laneCount) {
+        return;
+    }
+    const size_t parts = (laneCount + expanded - 1U) / expanded;
+    std::vector<uint64_t> splitLocal;
+    std::vector<uint64_t> splitRemote;
+    std::vector<uint64_t> splitCounts;
+    splitLocal.reserve(laneCount);
+    splitRemote.reserve(laneCount);
+    splitCounts.reserve(laneCount);
+    for (size_t i = 0; i < expanded; ++i) {
+        const uint64_t size = counts[i];
+        uint64_t piece = 0;
+        if (size >= MIN_SPLIT_BYTES) {
+            piece = (size / parts + PIECE_ALIGN - 1U) / PIECE_ALIGN * PIECE_ALIGN;
+            if (piece == 0 || piece * (parts - 1U) >= size || size - piece * (parts - 1U) < MIN_PIECE_BYTES) {
+                piece = 0;
+            }
+        }
+        if (piece == 0) {
+            splitLocal.push_back(localVec[i]);
+            splitRemote.push_back(remoteVec[i]);
+            splitCounts.push_back(size);
+            continue;
+        }
+        for (uint64_t offset = 0; offset < size; offset += piece) {
+            const uint64_t len = std::min(piece, size - offset);
+            splitLocal.push_back(localVec[i] + offset);
+            splitRemote.push_back(remoteVec[i] + offset);
+            splitCounts.push_back(len);
+        }
+    }
+    localVec.swap(splitLocal);
+    remoteVec.swap(splitRemote);
+    counts.swap(splitCounts);
+}
+
+Result DeviceRdmaHcommTransportManager::ExpandBatchSegments(const RemoteRankState &state,
+                                                            const CopyDescriptor &descriptor,
+                                                            std::vector<uint64_t> &localVec,
+                                                            std::vector<uint64_t> &remoteVec,
+                                                            std::vector<uint64_t> &counts) const
+{
     // 先把每笔请求按对端区间展开（跨切片的会拆成多段），再按上限分片提交。
-    std::vector<uint64_t> localVec;
-    std::vector<uint64_t> remoteVec;
-    std::vector<uint64_t> counts;
+    const size_t total = descriptor.counts.size();
     for (size_t i = 0; i < total; ++i) {
-        auto ret = ExpandRemoteIoSegments(state, reinterpret_cast<uint64_t>(descriptor.localAddrs[i]),
-                                          reinterpret_cast<uint64_t>(descriptor.globalAddrs[i]), descriptor.counts[i],
-                                          localVec, remoteVec, counts);
+        const auto ret = ExpandRemoteIoSegments(state, reinterpret_cast<uint64_t>(descriptor.localAddrs[i]),
+                                                reinterpret_cast<uint64_t>(descriptor.globalAddrs[i]),
+                                                descriptor.counts[i], localVec, remoteVec, counts);
         if (ret != BM_OK) {
-            BM_LOG_ERROR("RemoteIoBatch expand failed, rank: " << rankId << " idx: " << i << " ret: " << ret);
+            BM_LOG_ERROR("RemoteIoBatch expand failed, idx: " << i << " ret: " << ret);
             return ret;
         }
     }
+    return BM_OK;
+}
 
-    const size_t expanded = counts.size();
-    for (size_t beg = 0; beg < expanded; beg += WR_PER_BATCH) {
-        const size_t n = std::min(WR_PER_BATCH, expanded - beg);
-        std::vector<uint64_t> chunkLocal(localVec.begin() + beg, localVec.begin() + beg + n);
-        std::vector<uint64_t> chunkRemote(remoteVec.begin() + beg, remoteVec.begin() + beg + n);
-        std::vector<uint64_t> chunkCounts(counts.begin() + beg, counts.begin() + beg + n);
-        auto ret = StageAndLaunchTransfer(*ctx, state, isRead, chunkLocal, chunkRemote, chunkCounts, rankId);
+void DeviceRdmaHcommTransportManager::AdaptWrPerBatch(RemoteRankState &state, size_t hit, size_t &wrPerBatch) const
+{
+    if (hit == 0) {
+        return;
+    }
+    state.sqDepthUpper = state.sqDepthUpper == 0 ? hit : std::min(state.sqDepthUpper, hit);
+    const size_t next = std::max<size_t>(256, state.sqDepthUpper * 3 / 4);
+    if (next != wrPerBatch) {
+        state.wrPerBatch = next;
+    }
+    wrPerBatch = next;
+}
+
+Result DeviceRdmaHcommTransportManager::SubmitBatchChunk(BatchIoContext &io, size_t channelIdx, size_t begin, size_t n,
+                                                         bool doFence, size_t &hit)
+{
+    std::vector<uint64_t> chunkLocal(io.local.begin() + begin, io.local.begin() + begin + n);
+    std::vector<uint64_t> chunkRemote(io.remote.begin() + begin, io.remote.begin() + begin + n);
+    std::vector<uint64_t> chunkCounts(io.counts.begin() + begin, io.counts.begin() + begin + n);
+    return StageAndLaunchTransfer(*io.ctx, *io.state, io.isRead, chunkLocal, chunkRemote, chunkCounts, io.rankId,
+                                  static_cast<uint32_t>(channelIdx), doFence, &hit);
+}
+
+Result DeviceRdmaHcommTransportManager::SubmitLaneChunk(BatchIoContext &io, size_t channelIdx)
+{
+    const size_t segBeg = io.laneCursor[channelIdx];
+    const size_t n = std::min(io.wrPerBatch, io.laneBegin[channelIdx + 1U] - segBeg);
+    size_t hit = 0;
+    auto ret = SubmitBatchChunk(io, channelIdx, segBeg, n, false, hit);
+    if (ret == BM_OK) {
+        if (hit != 0) {
+            io.roundHit = io.roundHit == 0 ? hit : std::min(io.roundHit, hit);
+        }
+        io.laneCursor[channelIdx] = segBeg + n;
+        return BM_OK;
+    }
+    if (channelIdx == 0) {
+        BM_LOG_ERROR("RemoteIoBatch submit failed, rank: " << io.rankId << " beg: " << segBeg << " n: " << n
+                                                           << " ret: " << ret);
+        return ret;
+    }
+    BM_LOG_WARN("RemoteIoBatch fallback to channel 0, rank: " << io.rankId << " ch: " << channelIdx << " ret: " << ret);
+    ret = SubmitBatchChunk(io, 0, segBeg, n, false, hit);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("RemoteIoBatch fallback submit failed, rank: " << io.rankId << " beg: " << segBeg << " n: " << n
+                                                                    << " ret: " << ret);
+        return ret;
+    }
+    io.pending[0] = true;
+    io.laneCursor[channelIdx] = segBeg + n;
+    return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::FenceChannelGroup(BatchIoContext &io, size_t group)
+{
+    std::lock_guard<std::mutex> rankLock(io.state->rankMutex);
+    int32_t fenceRet = 0;
+    for (size_t ch = group; ch < io.laneCursor.size(); ch += 2) {
+        fenceRet = DlHcommApi::HcommChannelFenceOnThread(0, io.state->ChannelAt(ch));
+        if (fenceRet != 0) {
+            BM_LOG_ERROR("RemoteIoBatch pipeline fence failed, rank: " << io.rankId << " ch: " << ch
+                                                                       << " ret: " << fenceRet);
+            break;
+        }
+    }
+    return fenceRet == 0 ? BM_OK : BM_DL_FUNCTION_FAILED;
+}
+
+void DeviceRdmaHcommTransportManager::DrainAllChannels(BatchIoContext &io)
+{
+    std::lock_guard<std::mutex> rankLock(io.state->rankMutex);
+    for (size_t ch = 0; ch < io.laneCursor.size(); ++ch) {
+        (void)DlHcommApi::HcommChannelFenceOnThread(0, io.state->ChannelAt(ch));
+    }
+}
+
+bool DeviceRdmaHcommTransportManager::HasRemainingLanes(const BatchIoContext &io) const
+{
+    for (size_t ch = 0; ch < io.laneCursor.size(); ++ch) {
+        if (io.laneCursor[ch] < io.laneBegin[ch + 1U]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Result DeviceRdmaHcommTransportManager::RunMultiChannelRound(BatchIoContext &io, size_t group)
+{
+    bool submitted = false;
+    io.roundHit = 0;
+    for (size_t ch = group; ch < io.laneCursor.size(); ch += 2) {
+        if (io.laneCursor[ch] >= io.laneBegin[ch + 1U]) {
+            continue;
+        }
+        const auto ret = SubmitLaneChunk(io, ch);
         if (ret != BM_OK) {
-            BM_LOG_ERROR("RemoteIoBatch chunk failed, rank: " << rankId << " beg: " << beg << " n: " << n
-                                                              << " ret: " << ret);
+            DrainAllChannels(io);
             return ret;
+        }
+        submitted = true;
+    }
+    if (submitted) {
+        io.pending[group] = true;
+        AdaptWrPerBatch(*io.state, io.roundHit, io.wrPerBatch);
+    }
+    const size_t other = 1U - group;
+    if (!io.pending[other]) {
+        return BM_OK;
+    }
+    if (FenceChannelGroup(io, other) != 0) {
+        return BM_DL_FUNCTION_FAILED;
+    }
+    io.pending[other] = false;
+    return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::BatchSingleChannel(BatchIoContext &io, size_t expanded)
+{
+    for (size_t beg = 0; beg < expanded;) {
+        const size_t n = std::min(io.wrPerBatch, expanded - beg);
+        size_t hit = 0;
+        const auto ret = SubmitBatchChunk(io, 0, beg, n, true, hit);
+        AdaptWrPerBatch(*io.state, hit, io.wrPerBatch);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("RemoteIoBatch chunk failed, rank: " << io.rankId << " beg: " << beg << " n: " << n
+                                                              << " ret: " << ret);
+            (void)DlHcommApi::HcommChannelFenceOnThread(0, io.state->ChannelAt(0));
+            return ret;
+        }
+        beg += n;
+    }
+    return BM_OK;
+}
+
+Result DeviceRdmaHcommTransportManager::BatchMultiChannel(BatchIoContext &io, size_t expanded)
+{
+    const size_t chCount = io.state->channels.size();
+    io.laneBegin.assign(chCount + 1U, 0U);
+    for (size_t i = 0; i <= chCount; ++i) {
+        io.laneBegin[i] = expanded * i / chCount;
+    }
+    io.laneCursor.assign(io.laneBegin.begin(), io.laneBegin.end() - 1);
+
+    for (size_t round = 0;; ++round) {
+        const auto ret = RunMultiChannelRound(io, round % 2U);
+        if (ret != BM_OK) {
+            return ret;
+        }
+        if (!HasRemainingLanes(io) && !io.pending[0] && !io.pending[1]) {
+            break;
         }
     }
     return BM_OK;

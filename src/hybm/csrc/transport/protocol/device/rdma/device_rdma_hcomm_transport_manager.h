@@ -1,6 +1,7 @@
 #ifndef MF_HYBRID_DEVICE_RDMA_HCOMM_TRANSPORT_MANAGER_H
 #define MF_HYBRID_DEVICE_RDMA_HCOMM_TRANSPORT_MANAGER_H
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -37,6 +38,7 @@ constexpr const char *DEVICE_RDMA_QOS_ENV = "MF_DEVICE_RDMA_QOS";
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_RETRY_CNT = 7;
 constexpr uint32_t DEVICE_RDMA_HCOMM_DEFAULT_RETRY_INTERVAL_MS = 20;
 constexpr uint32_t DEFAULT_NOTIFY_NUM = 0;
+constexpr uint32_t DEVICE_RDMA_HCOMM_MAX_CHANNEL_NUM = 8;
 constexpr uint32_t HYBM_DEVICE_KERNEL_BLOCK_DIM = 1;
 constexpr uint32_t HYBM_NOTIFY_DEFAULT_WAIT_TIME_S = 600;
 constexpr uint32_t HCOMM_KERNEL_BATCH_TIMEOUT_US = 600000000;
@@ -135,6 +137,8 @@ struct RemotePeerMemRange {
 
 struct RemoteRankState {
     ChannelHandle channel{0};
+    std::vector<ChannelHandle> channels{};
+    std::vector<std::string> channelNames{};
     ThreadHandle thread{0};
     EndpointDesc remoteEndpointDesc{};
     bool hasEndpointDesc{false};
@@ -146,6 +150,17 @@ struct RemoteRankState {
     // (HCCL_E_AGAIN).
     std::vector<std::vector<uint8_t>> importedDescs{};
     std::mutex rankMutex{}; // serialize per-rank WQE submission (multi-thread safety)
+
+    size_t wrPerBatch{0};
+    size_t sqDepthUpper{0};
+
+    ChannelHandle ChannelAt(size_t idx) const
+    {
+        if (!channels.empty()) {
+            return channels[idx % channels.size()];
+        }
+        return channel;
+    }
 };
 
 struct LocalMemEntry {
@@ -214,8 +229,37 @@ private:
         std::weak_ptr<CompletionContext> ctx;
     };
 
+    struct BatchIoContext {
+        CompletionContext *ctx{nullptr};
+        RemoteRankState *state{nullptr};
+        bool isRead{false};
+        uint32_t rankId{0};
+        std::vector<uint64_t> local{};
+        std::vector<uint64_t> remote{};
+        std::vector<uint64_t> counts{};
+        std::vector<size_t> laneBegin{};  // 大小 laneCount + 1
+        std::vector<size_t> laneCursor{}; // 大小 laneCount
+        size_t wrPerBatch{0};
+        size_t roundHit{0};
+        bool pending[2]{false, false};
+    };
+
     // Endpoint/peer lifecycle
     Result BuildLocalEndpointDesc(EndpointDesc &desc) const;
+    Result ResolveRoceChannelConfig();
+    void ResolveLocalListenPort();
+    void ResolveRegMemTarget(const TransportMemoryRegion &mr, uint64_t &regAddr, CommMemType &memType) const;
+    Result ParsePeerPrivateData(uint32_t peerRank, const TransportMemoryKey &privKey,
+                                RdmaHcommPeerPrivateInfo &peerData) const;
+    void AppendPeerChannels(uint32_t peerRank, std::vector<HcommChannelReadyPeer> &peers) const;
+    void CollectReadyChannels(std::vector<HcommChannelReadyPeer> &peers, uint32_t excludeRank) const;
+    Result BuildRemoteEndpointDesc(const RdmaHcommPeerPrivateInfo &peerData, EndpointDesc &remoteDesc) const;
+    std::string BuildPeerChannelName(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData) const;
+    HcommChannelDesc BuildPeerChannelDesc(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData,
+                                          const EndpointDesc &remoteDesc, const std::string &channelName) const;
+    Result CreatePeerChannelSet(RemoteRankState &state, uint32_t peerRank, HcommChannelDesc chDesc,
+                                const std::string &channelNameBase, ThreadHandle threadHandle);
+    void DestroyPeerChannels(RemoteRankState &state);
     Result CreatePeerResources(uint32_t peerRank, const RdmaHcommPeerPrivateInfo &peerData);
     Result DestroyPeerResources(uint32_t peerRank);
     Result ImportPeerMems(uint32_t peerRank, const std::vector<TransportMemoryKey> &memKeys);
@@ -247,7 +291,33 @@ private:
     // ── Transfer staging & per-rank pending management ──
     Result StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state, bool isRead,
                                   const std::vector<uint64_t> &localVec, const std::vector<uint64_t> &remoteVec,
-                                  const std::vector<uint64_t> &sizeVec, uint32_t rankId);
+                                  const std::vector<uint64_t> &sizeVec, uint32_t rankId, uint32_t channelIdx = 0,
+                                  bool doFence = true, size_t *sqFullAt = nullptr);
+    Result SubmitHostRoceBatch(ChannelHandle channel, bool isRead, const std::vector<uint64_t> &localVec,
+                               const std::vector<uint64_t> &remoteVec, const std::vector<uint64_t> &sizeVec,
+                               uint32_t rankId, size_t *sqFullAt);
+    int32_t SubmitOneWr(ChannelHandle channel, bool isRead, uint64_t localAddr, uint64_t remoteAddr, uint64_t size,
+                        uint32_t rankId, size_t index, size_t *sqFullAt,
+                        std::chrono::steady_clock::time_point deadline);
+    Result LaunchBatchKernel(CompletionContext &ctx, RemoteRankState &state, bool isRead,
+                             const std::vector<uint64_t> &localVec, const std::vector<uint64_t> &remoteVec,
+                             const std::vector<uint64_t> &sizeVec, uint32_t rankId, ChannelHandle channel);
+
+    Result ExpandBatchSegments(const RemoteRankState &state, const CopyDescriptor &descriptor,
+                               std::vector<uint64_t> &localVec, std::vector<uint64_t> &remoteVec,
+                               std::vector<uint64_t> &counts) const;
+    void SplitSegmentsForLanes(size_t laneCount, std::vector<uint64_t> &localVec, std::vector<uint64_t> &remoteVec,
+                               std::vector<uint64_t> &counts) const;
+    Result RunBatch(BatchIoContext &io, size_t laneCount);
+    void AdaptWrPerBatch(RemoteRankState &state, size_t hit, size_t &wrPerBatch) const;
+    Result SubmitBatchChunk(BatchIoContext &io, size_t channelIdx, size_t begin, size_t n, bool doFence, size_t &hit);
+    Result SubmitLaneChunk(BatchIoContext &io, size_t channelIdx);
+    Result RunMultiChannelRound(BatchIoContext &io, size_t group);
+    Result FenceChannelGroup(BatchIoContext &io, size_t group);
+    void DrainAllChannels(BatchIoContext &io);
+    bool HasRemainingLanes(const BatchIoContext &io) const;
+    Result BatchSingleChannel(BatchIoContext &io, size_t expanded);
+    Result BatchMultiChannel(BatchIoContext &io, size_t expanded);
     static void ExtractRankPending(std::vector<PendingTransfer> &src, uint32_t rankId,
                                    std::vector<PendingTransfer> &dst);
     static void RestoreRankPending(std::vector<PendingTransfer> &src, std::vector<PendingTransfer> &dst);
@@ -266,6 +336,7 @@ private:
     uint32_t channelQos_{DEVICE_RDMA_HCOMM_QOS_UNSET};
     uint32_t channelTc_{DEVICE_RDMA_HCOMM_DEFAULT_TC};
     uint32_t channelSl_{DEVICE_RDMA_HCOMM_DEFAULT_SL};
+    uint32_t channelNum_{1};
     // trans 场景（双 entity，本地 rank 为 0/1023）两端无法拼出一致的 channel 名，
     // 需要结合 entity 类型（0=recv，1=send）拼 tag。
     hybm_scene scene_{HYBM_SCENE_DEFAULT};
@@ -284,7 +355,6 @@ private:
     // 本端 endpoint 的监听端口（HcommEndpointGetListenPort），host RoCE 形态需交换给对端建 channel
     uint32_t localListenPort_{0};
     std::string localNic_{};
-    std::string channelNameStore_;
 
     std::unordered_map<uint32_t, RemoteRankState> remoteRanks_;
     std::unordered_map<uint64_t, LocalMemEntry> localRegistrations_;

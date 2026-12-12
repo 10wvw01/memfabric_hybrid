@@ -72,6 +72,8 @@ static hybm_mem_type HybmDirectionDestMemType[HYBM_DATA_COPY_DIRECTION_BUTT] = {
 };
 // clang-format on
 
+constexpr uint64_t RDMA_SWAP_SMALL_READ_BYTES = 32ULL * 1024;
+
 DataOpDeviceRDMA::DataOpDeviceRDMA(uint32_t rankId, std::shared_ptr<transport::TransportManager> tm) noexcept
     : rankId_{rankId}, transportManager_{std::move(tm)}
 {}
@@ -85,11 +87,13 @@ Result DataOpDeviceRDMA::Initialize() noexcept
     isA5_ = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950;
     useHcomm_ = isA5_ ? true : MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_USE_HCOMM, 0u) != 0u;
     rdmaSwapSpaceSize_ =
-        MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_SWAP_SPACE_SIZE, RDMA_SWAP_SPACE_SIZE) * MB;
+        MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_RDMA_SWAP_SPACE_SIZE, useHcomm_ ? 0U : RDMA_SWAP_SPACE_SIZE) *
+        MB;
     if (useHcomm_ && rdmaSwapSpaceSize_ == 0) {
-        BM_LOG_ERROR("invalid MF_HYBM_RDMA_SWAP_SPACE_SIZE, rankId: " << rankId_ << " sizeMiB: " << rdmaSwapSpaceSize_
-                                                                      << " useHcomm: " << useHcomm_
-                                                                      << " isA5: " << isA5_);
+        BM_LOG_ERROR("missing swap staging configuration: HCOMM RDMA requires "
+                     "MF_HYBM_RDMA_SWAP_SPACE_SIZE (alias HYBM_RDMA_SWAP_SPACE_SIZE) > 0 MiB, "
+                     "small reads and unregistered memory are staged through swap; rankId: "
+                     << rankId_ << ", useHcomm: " << useHcomm_ << ", isA5: " << isA5_);
         return BM_INVALID_PARAM;
     }
     auto ret = isA5_ ? PrepareA5SwapMemory() : PrepareSwapMemory();
@@ -702,77 +706,39 @@ Result DataOpDeviceRDMA::BatchMergedWrite(hybm_batch_copy_params &swapParams, hy
 {
     int32_t ret;
     // Batch copy local data to swap memory
-    if (HybmDirectionSrcMemType[direction] == HYBM_MEM_TYPE_HOST) {
-        ret = BatchDataCopyLocalSync(swapParams, ACL_MEMCPY_HOST_TO_HOST, options);
-    } else {
-        ret = BatchDataCopyLocalBatch(swapParams, ACL_MEMCPY_DEVICE_TO_HOST, options);
-    }
+    ret = CopySwapStaging(swapParams, direction, true, options);
     if (ret != BM_OK) {
         BM_LOG_ERROR("Failed to copy local data to swap memory: " << ret);
         return ret;
     }
 
-    // Batch RDMA write from swap to remote, merge contiguous remote addresses
-    Result errorCode = BM_OK;
-    size_t segStart = 0;
-    while (segStart < swapParams.batchSize) {
-        size_t segEnd = segStart + 1;
-        while (segEnd < swapParams.batchSize &&
-               reinterpret_cast<uintptr_t>(remote[segEnd]) ==
-                   reinterpret_cast<uintptr_t>(remote[segEnd - 1]) + swapParams.dataSizes[segEnd - 1]) {
-            ++segEnd;
-        }
-        uint64_t mergedSize = 0;
-        for (size_t k = segStart; k < segEnd; ++k) {
-            mergedSize += swapParams.dataSizes[k];
-        }
-        ret = transportManager_->WriteRemoteAsync(options.destRankId,
-                                                  reinterpret_cast<uint64_t>(swapParams.destinations[segStart]),
-                                                  reinterpret_cast<uint64_t>(remote[segStart]), mergedSize);
-        if (ret != BM_OK) {
-            errorCode = ret;
-            BM_LOG_ERROR("Failed to write swap to remote ret: " << ret << " localRankId:" << rankId_
-                                                                << " remoteRankId:" << options.destRankId);
-            break;
-        }
-        segStart = segEnd;
+    CopyDescriptor descriptor;
+    BuildMergedDescriptor(swapParams.destinations, remote, swapParams.dataSizes, swapParams.batchSize, descriptor);
+    ret = transportManager_->WriteRemoteBatchAsync(options.destRankId, descriptor);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("Failed to write swap to remote ret: " << ret << " localRankId:" << rankId_
+                                                            << " remoteRankId:" << options.destRankId);
+        return ret;
     }
     ret = transportManager_->Synchronize(options.destRankId);
     if (ret != 0) {
         BM_LOG_ERROR("Failed to sync write remote, ret: " << ret << " localRankId: " << rankId_
                                                           << " remoteRankId: " << options.destRankId);
-        return ret;
     }
-    return errorCode;
+    return ret;
 }
 
 Result DataOpDeviceRDMA::BatchMergedRead(hybm_batch_copy_params &swapParams, hybm_data_copy_direction direction,
                                          void **remote, const ExtOptions &options) noexcept
 {
-    Result errorCode = BM_OK;
     int32_t ret;
-    size_t segStart = 0;
-    while (segStart < swapParams.batchSize) {
-        size_t segEnd = segStart + 1;
-        while (segEnd < swapParams.batchSize &&
-               reinterpret_cast<uintptr_t>(remote[segEnd]) ==
-                   reinterpret_cast<uintptr_t>(remote[segEnd - 1]) + swapParams.dataSizes[segEnd - 1]) {
-            ++segEnd;
-        }
-        uint64_t mergedSize = 0;
-        for (size_t k = segStart; k < segEnd; ++k) {
-            mergedSize += swapParams.dataSizes[k];
-        }
-        ret = transportManager_->ReadRemoteAsync(options.srcRankId,
-                                                 reinterpret_cast<uint64_t>(swapParams.sources[segStart]),
-                                                 reinterpret_cast<uint64_t>(remote[segStart]), mergedSize);
-        if (ret != BM_OK) {
-            errorCode = ret;
-            BM_LOG_ERROR("Failed to read remote to swap ret: " << ret << " localRankId:" << rankId_
-                                                               << " remoteRankId:" << options.srcRankId);
-            break;
-        }
-        segStart = segEnd;
+    CopyDescriptor descriptor;
+    BuildMergedDescriptor(swapParams.sources, remote, swapParams.dataSizes, swapParams.batchSize, descriptor);
+    ret = transportManager_->ReadRemoteBatchAsync(options.srcRankId, descriptor);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("Failed to read remote to swap ret: " << ret << " localRankId:" << rankId_
+                                                           << " remoteRankId:" << options.srcRankId);
+        return ret;
     }
     ret = transportManager_->Synchronize(options.srcRankId);
     if (ret != 0) {
@@ -780,16 +746,43 @@ Result DataOpDeviceRDMA::BatchMergedRead(hybm_batch_copy_params &swapParams, hyb
                                                          << " remoteRankId: " << options.srcRankId);
         return ret;
     }
-    if (errorCode != BM_OK) {
-        return errorCode;
-    }
 
-    if (HybmDirectionDestMemType[direction] == HYBM_MEM_TYPE_HOST) {
-        ret = BatchDataCopyLocalSync(swapParams, ACL_MEMCPY_HOST_TO_HOST, options);
-    } else {
-        ret = BatchDataCopyLocalBatch(swapParams, ACL_MEMCPY_HOST_TO_DEVICE, options);
+    return CopySwapStaging(swapParams, direction, false, options);
+}
+
+void DataOpDeviceRDMA::BuildMergedDescriptor(void **localSide, void **remote, const uint64_t *sizes, uint32_t batchSize,
+                                             CopyDescriptor &descriptor) noexcept
+{
+    for (size_t segStart = 0; segStart < batchSize;) {
+        size_t segEnd = segStart + 1;
+        while (segEnd < batchSize && reinterpret_cast<uintptr_t>(remote[segEnd]) ==
+                                         reinterpret_cast<uintptr_t>(remote[segEnd - 1]) + sizes[segEnd - 1]) {
+            ++segEnd;
+        }
+        uint64_t mergedSize = 0;
+        for (size_t k = segStart; k < segEnd; ++k) {
+            mergedSize += sizes[k];
+        }
+        descriptor.localAddrs.emplace_back(localSide[segStart]);
+        descriptor.globalAddrs.emplace_back(remote[segStart]);
+        descriptor.counts.emplace_back(mergedSize);
+        segStart = segEnd;
     }
-    return ret;
+}
+
+Result DataOpDeviceRDMA::CopySwapStaging(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                         bool toStaging, const ExtOptions &options) noexcept
+{
+    if (toStaging) {
+        if (HybmDirectionSrcMemType[direction] == HYBM_MEM_TYPE_HOST) {
+            return BatchDataCopyLocalSync(params, ACL_MEMCPY_HOST_TO_HOST, options);
+        }
+        return BatchDataCopyLocalBatch(params, ACL_MEMCPY_DEVICE_TO_HOST, options);
+    }
+    if (HybmDirectionDestMemType[direction] == HYBM_MEM_TYPE_HOST) {
+        return BatchDataCopyLocalSync(params, ACL_MEMCPY_HOST_TO_HOST, options);
+    }
+    return BatchDataCopyLocalBatch(params, ACL_MEMCPY_HOST_TO_DEVICE, options);
 }
 
 Result DataOpDeviceRDMA::BatchDataCopyDefault(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
@@ -1019,28 +1012,39 @@ private:
     uint64_t end_{0U};
     bool haveRange_{false};
 };
+enum class CopyRoute : uint8_t { kLocal, kRegistered, kSwap };
+
+CopyRoute DecideCopyRoute(RegisteredRangeCache &rangeCache, uint32_t selfRankId, uint32_t globalRankId,
+                          bool smallReadToSwap, bool swapAvailable, void *local, uint64_t size)
+{
+    if (globalRankId == selfRankId) {
+        return CopyRoute::kLocal;
+    }
+    if (smallReadToSwap && swapAvailable && size < RDMA_SWAP_SMALL_READ_BYTES) {
+        return CopyRoute::kSwap;
+    }
+    return rangeCache.IsRegistered(reinterpret_cast<uint64_t>(local), size) ? CopyRoute::kRegistered : CopyRoute::kSwap;
+}
 } // namespace
 
 void DataOpDeviceRDMA::ClassifyDataAddr(void **globalAddrs, void **localAddrs, const uint64_t *counts,
                                         uint32_t batchSize, std::unordered_map<uint32_t, CopyDescriptor> &registered,
                                         std::unordered_map<uint32_t, CopyDescriptor> &localed,
                                         std::unordered_map<uint32_t, CopyDescriptor> &notRegistered,
-                                        uint32_t globalRankId) noexcept
+                                        uint32_t globalRankId, bool smallReadToSwap) noexcept
 {
     // 逐条 QueryHasRegistered 每次都要加锁查注册表。支持返回 MR 区间的传输层可缓存命中区间：
     // 地址仍在区间内就直接判定已注册，跨出区间才重新查询，不依赖地址连续或同批同 MR。
-    RegisteredRangeCache rangeCache(transportManager_.get(), !useHcomm_);
+    RegisteredRangeCache rangeCache(transportManager_.get(), true);
     for (size_t i = 0; i < batchSize; ++i) {
-        void *local = localAddrs[i];
-        void *global = globalAddrs[i];
-        if (globalRankId == rankId_) {
-            AppendCopyDescriptor(localed, globalRankId, local, global, counts[i]);
-            continue;
-        }
-        if (rangeCache.IsRegistered(reinterpret_cast<uint64_t>(local), counts[i])) {
-            AppendCopyDescriptor(registered, globalRankId, local, global, counts[i]);
+        const auto route = DecideCopyRoute(rangeCache, rankId_, globalRankId, smallReadToSwap,
+                                           rdmaSwapMemoryAllocator_ != nullptr, localAddrs[i], counts[i]);
+        if (route == CopyRoute::kLocal) {
+            AppendCopyDescriptor(localed, globalRankId, localAddrs[i], globalAddrs[i], counts[i]);
+        } else if (route == CopyRoute::kSwap) {
+            AppendCopyDescriptor(notRegistered, globalRankId, localAddrs[i], globalAddrs[i], counts[i]);
         } else {
-            AppendCopyDescriptor(notRegistered, globalRankId, local, global, counts[i]);
+            AppendCopyDescriptor(registered, globalRankId, localAddrs[i], globalAddrs[i], counts[i]);
         }
     }
 }
@@ -1061,7 +1065,7 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
     TP_TRACE_RECORD(TP_HYBM_RDMA_BATCH_BYTES, totalBytes * 1000ULL, 0);
     TP_TRACE_BEGIN(TP_HYBM_RDMA_CLASSIFY);
     ClassifyDataAddr(params.destinations, params.sources, params.dataSizes, params.batchSize, registered, localed,
-                     notRegistered, options.destRankId);
+                     notRegistered, options.destRankId, false);
     TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
     // 先写异步
@@ -1126,7 +1130,7 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
     TP_TRACE_RECORD(TP_HYBM_RDMA_BATCH_BYTES, totalBytes * 1000ULL, 0);
     TP_TRACE_BEGIN(TP_HYBM_RDMA_CLASSIFY);
     ClassifyDataAddr(params.sources, params.destinations, params.dataSizes, params.batchSize, registered, localed,
-                     notRegistered, options.srcRankId);
+                     notRegistered, options.srcRankId, true);
     TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
     // 先写异步
@@ -1463,9 +1467,26 @@ Result DataOpDeviceRDMA::BatchCopyViaHbmPipeline(const hybm_batch_copy_params &p
     return ret;
 }
 
+namespace {
+bool AllLocalAddrsRegistered(transport::TransportManager *manager, void *const *addrs, const uint64_t *sizes,
+                             uint32_t batchSize) noexcept
+{
+    if (manager == nullptr) {
+        return false;
+    }
+    for (uint32_t index = 0; index < batchSize; ++index) {
+        if (!manager->QueryHasRegistered(reinterpret_cast<uint64_t>(addrs[index]), sizes[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 Result DataOpDeviceRDMA::BatchCopyLD2GD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (isA5_ && options.destRankId != rankId_) {
+    if (isA5_ && options.destRankId != rankId_ &&
+        !AllLocalAddrsRegistered(transportManager_.get(), params.sources, params.dataSizes, params.batchSize)) {
         return BatchCopyViaA5Swap(params, options, true, false);
     }
     return BatchCopyWrite(params, options, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE);
@@ -1473,7 +1494,8 @@ Result DataOpDeviceRDMA::BatchCopyLD2GD(hybm_batch_copy_params &params, const Ex
 
 Result DataOpDeviceRDMA::BatchCopyLD2GH(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (isA5_ && options.destRankId != rankId_) {
+    if (isA5_ && options.destRankId != rankId_ &&
+        !AllLocalAddrsRegistered(transportManager_.get(), params.sources, params.dataSizes, params.batchSize)) {
         return BatchCopyViaA5Swap(params, options, true, true);
     }
     return BatchCopyWrite(params, options, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST);
@@ -1481,7 +1503,8 @@ Result DataOpDeviceRDMA::BatchCopyLD2GH(hybm_batch_copy_params &params, const Ex
 
 Result DataOpDeviceRDMA::BatchCopyGH2LD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (isA5_ && options.srcRankId != rankId_) {
+    if (isA5_ && options.srcRankId != rankId_ &&
+        !AllLocalAddrsRegistered(transportManager_.get(), params.destinations, params.dataSizes, params.batchSize)) {
         return BatchCopyViaA5Swap(params, options, false, true);
     }
     return BatchCopyRead(params, options, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE);
@@ -1489,7 +1512,8 @@ Result DataOpDeviceRDMA::BatchCopyGH2LD(hybm_batch_copy_params &params, const Ex
 
 Result DataOpDeviceRDMA::BatchCopyGD2LD(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
 {
-    if (isA5_ && options.srcRankId != rankId_) {
+    if (isA5_ && options.srcRankId != rankId_ &&
+        !AllLocalAddrsRegistered(transportManager_.get(), params.destinations, params.dataSizes, params.batchSize)) {
         return BatchCopyViaA5Swap(params, options, false, false);
     }
     return BatchCopyRead(params, options, HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE);
@@ -1565,7 +1589,7 @@ Result DataOpDeviceRDMA::SafePut(const void *srcVA, void *destVA, uint64_t lengt
     uintptr_t destBase = reinterpret_cast<uintptr_t>(destVA);
     uint64_t remainingLength = length;
     uint64_t offset = 0;
-    if (!useHcomm_ && transportManager_->QueryHasRegistered(srcBase, length)) {
+    if (transportManager_->QueryHasRegistered(srcBase, length)) {
         ret = CopyRDMA(srcVA, destVA, length, options);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "Failed to copy rdma", ret);
         return ret;
@@ -1603,7 +1627,7 @@ Result DataOpDeviceRDMA::SafeGet(const void *srcVA, void *destVA, uint64_t lengt
     uintptr_t destBase = reinterpret_cast<uintptr_t>(destVA);
     uint64_t remainingLength = length;
     uint64_t offset = 0;
-    if (!useHcomm_ && transportManager_->QueryHasRegistered(destBase, length)) {
+    if (transportManager_->QueryHasRegistered(destBase, length)) {
         ret = CopyRDMA(srcVA, destVA, length, options);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "Failed to copy rdma", ret);
         return ret;
