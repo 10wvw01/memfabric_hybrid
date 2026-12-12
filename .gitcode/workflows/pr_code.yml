@@ -1,0 +1,187 @@
+name: pr_code
+
+# ========== 并发控制 ==========
+concurrency:
+  max: 5
+  exceed-action: QUEUE
+  enable: true
+  preemption:
+    enable: true
+    events: [mr_id]
+
+# ========== 触发事件 ==========
+on:
+  pull_request:
+    types: [open, update, reopen]
+    branches:
+      - master
+      - 'release/*'
+    paths-ignore:
+      - "docs/**"
+      - ".mkdocs/**"
+      - "mkdocs.yml"
+      - ".readthedocs.yaml"
+      - "requirements/mkdocs.txt"
+      - "*.md"
+      - "**/*.md"
+
+# ========== 全局环境变量 ==========
+env:
+  IS_MANYLINUX: TRUE
+  PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+  PIP_TRUSTED_HOST: pypi.tuna.tsinghua.edu.cn
+
+stages:
+  stage_1:
+    name: Build
+    jobs:
+      # 1.1 构建
+      Build:
+        name: Build
+        runs-on: [ self-hosted, default, arm, cpu=32 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          py_version: "cp312-cp312"
+        steps:
+          - name: Checkout Repository
+            uses: checkout
+            with:
+              submodules: false
+
+          - name: Init Submodules
+            run: |
+              git submodule init
+              git submodule update --recursive --depth 1
+
+          - name: Build
+            run: |
+              export PYTHON_HOME=/opt/python/${py_version}
+              export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+
+              # 签名配置
+              source /usr/local/Ascend/cann/set_env.sh
+              mkdir -p /opt/signaturst
+              mkdir -p /opt/data
+              cd /opt/signaturst/
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.key
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.pem
+              wget --no-verbose https://obs-memfabric-hybrid.obs.cn-north-4.myhuaweicloud.com/mf/signatrust/client.toml
+              wget --no-verbose https://gitcode.com/openeuler/signatrust/releases/download/v1.0.1.rc0/client-musl-aarch64.tar.gz
+              tar -zxvf client-musl-aarch64.tar.gz
+              chmod +x signatrust_client
+              wget --no-verbose https://ascend-ci.obs.cn-north-4.myhuaweicloud.com/cff6dec5-acc3-415b-9957-5d4effd59669.crl
+              mv cff6dec5-acc3-415b-9957-5d4effd59669.crl MF-CRL.crl
+
+              cd -
+              pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
+              pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
+              pip3 install --upgrade setuptools wheel
+              pip3 install pybind11==3.0.1
+              bash script/build_and_pack_run.sh \
+                --build_test ON \
+                --build_hcom ON \
+                --build_etcd_backend ON
+
+              # 收集冒烟测试所需产物（ wheel 包）
+              rm -rf ${WORKSPACE}/smoke_pkg
+              mkdir -p ${WORKSPACE}/smoke_pkg
+              find output/ -name "*.whl" | xargs -i cp -rf {} ${WORKSPACE}/smoke_pkg/
+              ls -l ${WORKSPACE}/smoke_pkg/
+
+          - name: upload package
+            uses: upload-artifact
+            with:
+              name: memfabric-smoke-pkg-arm
+              path: ./smoke_pkg/*
+              overwrite: true
+              if-no-files-found: error
+              retention-days: 1
+
+      # 1.2 构建纯CPU模式
+      Build_CPU:
+        name: Build_CPU
+        runs-on: [ self-hosted, default, arm, cpu=32 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          py_version: "cp312-cp312"
+        steps:
+          - name: Checkout Repository
+            uses: checkout
+            with:
+              submodules: false
+
+          - name: Init Submodules
+            run: |
+              git submodule init
+              git submodule update --recursive --depth 1
+
+          - name: Build
+            run: |
+              export PYTHON_HOME=/opt/python/${py_version}
+              export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+
+              pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
+              pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
+              pip3 install --upgrade setuptools wheel
+              pip3 install pybind11==3.0.1
+              bash script/build_and_pack_run.sh \
+                --build_test ON \
+                --build_hcom ON \
+                --xpu_type NONE \
+                --build_etcd_backend ON
+
+  stage_2:
+    name: E2E and UT
+    jobs:
+      # 2.1 集成测试
+      E2E:
+        name: E2E
+        if: ${{ atomgit.base_ref != 'release/1.3' }}
+        uses: .gitcode/workflows/.e2e_memfabric.yml
+
+      # 2.2 单元测试
+      UT:
+        name: UT
+        runs-on: [ self-hosted, default, arm, cpu=32 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+        env:
+          py_version: "cp311-cp311"
+        steps:
+          - name: Checkout Repository
+            uses: checkout
+            with:
+              submodules: false
+
+          - name: Init Submodules
+            run: |
+              git submodule init
+              git submodule update --recursive --depth 1
+
+          - name: Run Unit Tests
+            run: |
+              export PYTHON_HOME=/opt/python/${py_version}
+              export PATH=/opt/python/${py_version}/bin:/usr/bin:$PATH
+              export CMAKE_PREFIX_PATH=$PYTHON_HOME
+              export PYTHON3_EXECUTABLE=$(which python3)
+
+              pip3 config set global.index-url ${{ env.PIP_INDEX_URL }}
+              pip3 config set global.trusted-host ${{ env.PIP_TRUSTED_HOST }}
+              pip3 install --upgrade pip
+              pip3 install --upgrade setuptools wheel
+              pip3 install pybind11==3.0.1
+              bash script/run_ut.sh
+              cd output
+              cp ./bin/gcover_report/test_detail.xml ./coverage/result/
+
+          - name: Upload UT Coverage Report
+            if: ${{ always() }}
+            uses: upload-artifact
+            with:
+              name: coverage-report
+              path: ./output/coverage/result/*
+              overwrite: true
+              if-no-files-found: warn
+              retention-days: 1

@@ -1,0 +1,89 @@
+name: pr_docs
+
+# ========== 并发控制 ==========
+concurrency:
+  max: 5
+  exceed-action: QUEUE
+  enable: true
+  preemption:
+    enable: true
+    events: [mr_id]
+
+# ========== 触发事件 ==========
+on:
+  pull_request:
+    types: [open, update, reopen]
+    branches:
+      - master
+      - 'release/*'
+    paths:
+      - "docs/**"
+      - ".mkdocs/**"
+      - "mkdocs.yml"
+      - ".readthedocs.yaml"
+      - "requirements/mkdocs.txt"
+      - ".gitcode/workflows/pr_docs.yml"
+
+permissions:
+  repository: read
+
+jobs:
+  docs_check:
+    name: Docs Check
+    runs-on: [ self-hosted, default, x86, cpu=2 ]
+    steps:
+      - name: Checkout Repository
+        uses: checkout
+
+      - name: Run Docs Check
+        run: |
+          set -eo pipefail
+
+          BASE_BRANCH="${ATOMGIT_BASE_REF:-master}"
+
+          node --version
+          npm --version
+
+          cd "${WORKSPACE}"
+          curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/docs-ci-v2.js
+          curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/package.json
+          curl -fsSLO https://raw.atomgit.com/openeuler/docs-website/raw/ci/.npmrc
+          npm install --no-audit --no-fund
+
+          # docs-ci 通过 git diff <base>...HEAD 获取变更文件，需本地存在基线分支
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --unshallow --no-tags origin
+          fi
+          git fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+          git update-ref "refs/heads/${BASE_BRANCH}" "refs/remotes/origin/${BASE_BRANCH}"
+
+          node docs-ci-v2.js \
+            --repoPath="${WORKSPACE}" \
+            --targetOwnerRepo="Ascend/memfabric_hybrid" \
+            --targetBranch="${BASE_BRANCH}" \
+            --outputCount="20" \
+            --ciConfigUrl="https://raw.gitcode.com/Ascend/docs/raw/master/.doctools/config.json"
+
+          cat output.md
+          grep -q "^✅" output.md
+
+  MkDocs:
+    name: MkDocs
+    if: ${{ atomgit.base_ref == 'master' }}
+    runs-on: [ self-hosted, default, x86, cpu=2 ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
+    steps:
+      - name: Checkout Repository
+        uses: checkout
+        with:
+          fetch-depth: 0
+
+      - name: Install MkDocs Dependencies
+        run: |
+          /opt/python/cp311-cp311/bin/python -m pip install \
+            --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+            -r requirements/mkdocs.txt
+
+      - name: Build Documentation
+        run: /opt/python/cp311-cp311/bin/python -m mkdocs build --strict
