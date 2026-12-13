@@ -305,6 +305,9 @@ Result HybmConnBasedSegment::Export(const MemSlicePtr &slice, std::string &exInf
     const int32_t localPhy = devicePhyId_ >= 0 ? devicePhyId_ : static_cast<int32_t>(options_.devId);
     info.phyDevId = clusterRole_ == HYBM_CLUSTER_ROLE_PROVIDER ? 0U : static_cast<uint16_t>(localPhy);
     info.identity = selfIdentity_;
+    info.shmMode = static_cast<uint32_t>(providerShmMode_);
+    info.memfdPid = static_cast<int32_t>(providerShmPid_);
+    info.memfdFd = GetProviderMemfdFd();
     auto ret = LiteralExInfoTranslater<HostExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
         BM_LOG_ERROR("export info failed: " << ret);
@@ -563,13 +566,7 @@ void HybmConnBasedSegment::FreeMemory() noexcept
         localShmSize_ = 0UL;
     }
     if (localShmFd_ >= 0) {
-        if (clusterRole_ == HYBM_CLUSTER_ROLE_PROVIDER) {
-            auto shmPath = GetProviderShmFilePath(useHugetlbfs_);
-            BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=unlink");
-            if (unlink(shmPath.c_str()) != 0 && errno != ENOENT) {
-                BM_LOG_WARN("Failed to unlink provider shm " << shmPath << " error:" << errno);
-            }
-        }
+        UnlinkProviderShmFile();
         close(localShmFd_);
         localShmFd_ = -1;
     }

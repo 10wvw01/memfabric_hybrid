@@ -45,7 +45,11 @@ struct HostExportInfo {
     // Provider pool exports use zero.
     uint16_t phyDevId{0};
     NodeIdentity identity{};
-    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 88]{};
+    // 共享内存池后端：0=具名文件，1=memfd 匿名大页；memfd 模式下 proxy 通过 /proc/<pid>/fd/<fd> 打开。
+    uint32_t shmMode{0};
+    int32_t memfdPid{0};
+    int32_t memfdFd{-1};
+    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 88 - 12]{};
 };
 
 static_assert(sizeof(HostExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
@@ -125,10 +129,13 @@ private:
     Result OpenProviderShm(const std::string &shmPath, ProviderShmFile &file) noexcept;
     Result OpenProviderShmWithRetry(const std::string &shmPath, ProviderShmFile &file) noexcept;
     Result OpenLocalProviderShm(ProviderShmFile &file, uint32_t providerRank) noexcept;
+    Result OpenLocalProviderPool(const HostExportInfo &info, ProviderShmFile &file) noexcept;
+    std::string GetLocalProviderPoolPath(const HostExportInfo &info) const noexcept;
     Result MapProviderShmAt(const std::string &shmPath, int fd, void *base, uint64_t mapSize) noexcept;
     Result UnmapLocalProviderRegionAsReserved() noexcept;
     void CloseImportedShmFd() noexcept;
     Result TeardownLocalProviderShm() noexcept;
+    void UnlinkProviderShmFile() noexcept;
 
     Result DeserializeHostInfos(const std::vector<std::string> &allExInfo, std::vector<HostExportInfo> &infos,
                                 void *addresses[]) noexcept;
@@ -204,6 +211,23 @@ private:
     {
         return clusterRole_ == HYBM_CLUSTER_ROLE_PROXY && localShmBase_ != nullptr;
     }
+    // 独立部署 provider 共享内存池的后端类型。
+    enum class ProviderShmMode : uint32_t { FILE = 0, MEMFD = 1 };
+    bool IsProviderMemfd() const noexcept
+    {
+        return providerShmMode_ == ProviderShmMode::MEMFD;
+    }
+    // 文件池没有可导出的 memfd fd，记为 -1。
+    int GetProviderMemfdFd() const noexcept
+    {
+        return IsProviderMemfd() ? localShmFd_ : -1;
+    }
+    Result CreateProviderMemfd(bool interleave) noexcept;
+    bool IsProviderMemfdImport(const HostExportInfo &info) const noexcept
+    {
+        return info.shmMode == static_cast<uint32_t>(ProviderShmMode::MEMFD);
+    }
+    Result OpenProviderMemfd(const HostExportInfo &info, ProviderShmFile &file) noexcept;
 
     mutable std::shared_mutex mutex_;
     uint64_t totalVirtualSize_{0UL};
@@ -223,6 +247,8 @@ private:
     bool localShmHalRegistered_{false};
     std::optional<HybmLocalCopyWrapper> localCopy_;
     bool useHugetlbfs_{false};
+    ProviderShmMode providerShmMode_{ProviderShmMode::FILE}; // 本端 provider 池的后端类型
+    int providerShmPid_{0}; // memfd 模式下导出给 proxy 的 pid，记录建池时的 getpid()
     dev_t providerShmDev_{0}; // 已映射文件的设备号，用于检测 provider 重启（同名新文件 inode 不同）
     ino_t providerShmIno_{0}; // 已映射文件的 inode 号，用途同上
     // 窗口空洞告警标志：记录首个踩到空洞并告警的 rank，MAX 表示尚未告警，进程生命周期内只告警一次

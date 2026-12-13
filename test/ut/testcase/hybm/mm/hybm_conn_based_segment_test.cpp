@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define private   public
@@ -793,6 +794,10 @@ protected:
         restorePolicy_ = true;
         observedProviderPolicy = -1;
         failProviderMmap = false;
+        // 默认经 memfd 建池；这些用例固定验证文件方式建池，令 memfd 建池失败以回退到文件路径
+        MOCKCPP_NS::mockAPI("CreateHugeMemfd", reinterpret_cast<int (*)(const char *, uint64_t)>(&CreateHugeMemfd))
+            .stubs()
+            .will(returnValue(-1));
         MOCKCPP_NS::mockAPI("TryHugetlbfsAvailable", reinterpret_cast<bool (*)()>(&TryHugetlbfsAvailable))
             .stubs()
             .will(returnValue(false));
@@ -1077,7 +1082,9 @@ TEST_F(HybmConnBasedSegmentTest, NodeIdentity_LayoutEqualityAndHash)
     static_assert(sizeof(NodeIdentity) == 32U, "identity must stay 32 bytes");
     static_assert(sizeof(HostExportInfo) == 192U, "HostExportInfo layout must stay stable");
     static_assert(offsetof(HostExportInfo, identity) == 56U, "identity offset must stay stable");
-    static_assert(offsetof(HostExportInfo, padding_) == 88U, "padding must follow identity");
+    static_assert(offsetof(HostExportInfo, shmMode) == 88U, "shmMode must follow identity");
+    static_assert(offsetof(HostExportInfo, memfdFd) == 96U, "memfd fields must be packed without gaps");
+    static_assert(offsetof(HostExportInfo, padding_) == 100U, "padding must follow memfd fields");
 
     auto first = MakeIdentity("192.168.1.10", "192.168.1.1");
     auto second = first;
@@ -1197,6 +1204,9 @@ TEST_F(HybmConnBasedSegmentTest, HostExportInfoIdentitySurvivesSerializeDeserial
     info.rankId = 3U;
     info.memSegType = HYBM_DRAM_PROVIDER;
     info.identity = MakeIdentity("192.168.1.10", "192.168.1.1");
+    info.shmMode = static_cast<uint32_t>(HybmConnBasedSegment::ProviderShmMode::MEMFD);
+    info.memfdPid = 4321;
+    info.memfdFd = 7;
 
     LiteralExInfoTranslater<HostExportInfo> translator;
     std::string exInfo;
@@ -1207,6 +1217,148 @@ TEST_F(HybmConnBasedSegmentTest, HostExportInfoIdentitySurvivesSerializeDeserial
     EXPECT_TRUE(decoded.identity == info.identity);
     EXPECT_TRUE(decoded.identity.localIp[0] == info.identity.localIp[0]);
     EXPECT_EQ(IpToString(decoded.identity.metaIp), "192.168.1.1");
+    EXPECT_EQ(decoded.shmMode, static_cast<uint32_t>(HybmConnBasedSegment::ProviderShmMode::MEMFD));
+    EXPECT_EQ(decoded.memfdPid, 4321);
+    EXPECT_EQ(decoded.memfdFd, 7);
+    HybmConnBasedSegment segment(MakeOptions(), 0);
+    EXPECT_TRUE(segment.IsProviderMemfdImport(decoded));
+    decoded.shmMode = 0U;
+    EXPECT_FALSE(segment.IsProviderMemfdImport(decoded));
+}
+
+namespace {
+// 返回 (HugePages_Free, 大页规格字节数)；读取失败返回 (-1, 0)。
+std::pair<long, uint64_t> ReadHugePages()
+{
+    FILE *meminfo = fopen("/proc/meminfo", "r");
+    if (meminfo == nullptr) {
+        return {-1, 0};
+    }
+    auto guard = make_scope_guard(meminfo, [](FILE *stream) { fclose(stream); });
+    long freePages = -1;
+    long pageSizeKB = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), meminfo) != nullptr) {
+        (void)sscanf(line, "HugePages_Free: %ld", &freePages);
+        (void)sscanf(line, "Hugepagesize: %ld kB", &pageSizeKB);
+    }
+    return {freePages, static_cast<uint64_t>(pageSizeKB) * 1024UL};
+}
+
+// 预留一段按 align 对齐的虚拟地址区间；大页映射要求地址对齐，普通 mmap 返回值不保证对齐。
+void *ReserveAlignedVa(uint64_t size, uint64_t align)
+{
+    uint8_t *raw = static_cast<uint8_t *>(mmap(nullptr, size + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (raw == MAP_FAILED) {
+        return nullptr;
+    }
+    uint8_t *aligned = reinterpret_cast<uint8_t *>((reinterpret_cast<uint64_t>(raw) + align - 1) & ~(align - 1));
+    if (aligned != raw) {
+        (void)munmap(raw, static_cast<size_t>(aligned - raw));
+    }
+    const uint64_t tail = reinterpret_cast<uint64_t>(raw) + size + align - (reinterpret_cast<uint64_t>(aligned) + size);
+    if (tail > 0) {
+        (void)munmap(aligned + size, tail);
+    }
+    return aligned;
+}
+} // namespace
+
+// memfd 池：建池后不产生具名文件，导出 pid/fd 供 proxy 经 /proc 打开，释放后大页归还。
+TEST_F(HybmConnBasedSegmentTest, ProviderMemfdPoolExportsProcHandleAndReleasesHugePages)
+{
+    const auto hugePagesBefore = ReadHugePages();
+    const long freeBefore = hugePagesBefore.first;
+    const uint64_t pageSize = hugePagesBefore.second;
+    ASSERT_GT(pageSize, 0UL);
+    ASSERT_GE(freeBefore, 0L);
+    if (freeBefore < 2L) {
+        GTEST_SKIP() << "no free hugepages for memfd pool";
+    }
+    const uint64_t poolSize = pageSize * 2UL;
+
+    void *address = ReserveAlignedVa(poolSize, pageSize);
+    ASSERT_NE(address, nullptr);
+    auto options = MakeOptions(1U, 0U);
+    options.size = options.maxSize = poolSize;
+    options.dataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    HybmConnBasedSegment segment(options, 0);
+    segment.clusterRole_ = HYBM_CLUSTER_ROLE_PROVIDER;
+    segment.localVirtualBase_ = static_cast<uint8_t *>(address);
+    ASSERT_EQ(segment.CreateProviderMemfd(false), BM_OK);
+    auto guard = make_scope_guard(0, [&](int) {
+        if (segment.localShmBase_ != nullptr) {
+            (void)munmap(segment.localShmBase_, segment.localShmSize_);
+            segment.localShmBase_ = nullptr;
+        }
+        if (segment.localShmFd_ >= 0) {
+            close(std::exchange(segment.localShmFd_, -1));
+        }
+        (void)munmap(address, poolSize);
+    });
+
+    EXPECT_TRUE(segment.IsProviderMemfd());
+    EXPECT_EQ(segment.providerShmPid_, static_cast<int>(getpid()));
+    EXPECT_GE(segment.localShmFd_, 0);
+    EXPECT_EQ(segment.localShmBase_, address);
+    EXPECT_EQ(segment.localShmSize_, poolSize);
+    // memfd 是匿名文件，两个候选目录都不应出现池文件。
+    EXPECT_EQ(access(segment.GetProviderShmFilePath(true).c_str(), F_OK), -1);
+    EXPECT_EQ(access(segment.GetProviderShmFilePath(false).c_str(), F_OK), -1);
+
+    std::string fdLink(64, '\0');
+    const ssize_t linkLen =
+        readlink(("/proc/self/fd/" + std::to_string(segment.localShmFd_)).c_str(), fdLink.data(), fdLink.size());
+    ASSERT_GT(linkLen, 0);
+    fdLink.resize(static_cast<size_t>(linkLen));
+    EXPECT_NE(fdLink.find("memfd:memfabric_hybrid_provider_0"), std::string::npos);
+
+    const uint64_t poolHva = reinterpret_cast<uint64_t>(address);
+    auto slice = MakeHostSlice(0U, 0x1000U, poolHva, poolSize);
+    segment.slices_.emplace(slice->index_, MemSliceStatus(slice));
+    AddHostVaInfo(slice->gva_, poolHva, slice->size_, options.rankId);
+    std::string exInfo;
+    ASSERT_EQ(segment.Export(slice, exInfo), BM_OK);
+    HostExportInfo info{};
+    ASSERT_EQ(LiteralExInfoTranslater<HostExportInfo>{}.Deserialize(exInfo, info), 0);
+    EXPECT_EQ(info.shmMode, static_cast<uint32_t>(HybmConnBasedSegment::ProviderShmMode::MEMFD));
+    EXPECT_EQ(info.memfdPid, static_cast<int32_t>(getpid()));
+    EXPECT_EQ(info.memfdFd, segment.localShmFd_);
+    EXPECT_TRUE(segment.IsProviderMemfdImport(info));
+
+    struct stat poolStat {};
+    ASSERT_EQ(fstat(segment.localShmFd_, &poolStat), 0);
+    {
+        // 经 /proc/<pid>/fd/<fd> 打开的是同一个 memfd：设备号、inode、长度一致。
+        HybmConnBasedSegment::ProviderShmFile file;
+        ASSERT_EQ(segment.OpenProviderMemfd(info, file), BM_OK);
+        EXPECT_EQ(file.dev, poolStat.st_dev);
+        EXPECT_EQ(file.ino, poolStat.st_ino);
+        EXPECT_EQ(file.mapSize, poolSize);
+
+        // 重映射校验：dev/ino/长度与已映射的一致才放行，否则拒绝沿用旧映射。
+        segment.providerShmDev_ = poolStat.st_dev;
+        segment.providerShmIno_ = poolStat.st_ino;
+        EXPECT_EQ(segment.VerifyMappedProviderShm(info, file), BM_OK);
+        segment.providerShmIno_ = poolStat.st_ino + 1;
+        EXPECT_EQ(segment.VerifyMappedProviderShm(info, file), BM_ERROR);
+        segment.providerShmIno_ = poolStat.st_ino;
+    }
+    {
+        // pid 不存在时重试耗尽后失败，且不留下 fd。
+        HybmConnBasedSegment::ProviderShmFile staleFile;
+        HostExportInfo staleInfo = info;
+        staleInfo.memfdPid = 0x7FFFFFFF;
+        EXPECT_EQ(segment.OpenProviderMemfd(staleInfo, staleFile), BM_ERROR);
+        EXPECT_EQ(staleFile.fd, -1);
+    }
+
+    // 建池占用 2 个大页，关闭后归还。
+    EXPECT_EQ(freeBefore - ReadHugePages().first, static_cast<long>(poolSize / pageSize));
+    close(std::exchange(segment.localShmFd_, -1));
+    ASSERT_EQ(munmap(segment.localShmBase_, segment.localShmSize_), 0);
+    segment.localShmBase_ = nullptr;
+    EXPECT_GE(ReadHugePages().first, freeBefore);
 }
 
 TEST_F(HybmConnBasedSegmentTest, PreOpenProviderShmIsRemoteUnlessFullIdentityMatches)

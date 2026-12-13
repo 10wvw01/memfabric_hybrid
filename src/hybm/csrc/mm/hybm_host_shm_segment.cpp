@@ -40,20 +40,6 @@ constexpr const char *HOST_SHM_FALLBACK_DIR = "/dev/shm";
 constexpr uint32_t HOST_SHM_IMPORT_OPEN_RETRY_TIMES = 50U;
 constexpr uint32_t HOST_SHM_IMPORT_OPEN_RETRY_INTERVAL_US = 10000U;
 
-#ifndef MFD_HUGETLB
-#define MFD_HUGETLB 0x0004U
-#endif
-
-// 直接走 syscall，避免依赖 glibc 版本提供 memfd_create 包装函数
-int MemfdCreate(const char *name, unsigned int flags) noexcept
-{
-#if defined(SYS_memfd_create)
-    return static_cast<int>(::syscall(SYS_memfd_create, name, flags));
-#else
-    errno = ENOSYS;
-    return -1;
-#endif
-}
 } // namespace
 
 HybmHostShmSegment::~HybmHostShmSegment()
@@ -378,16 +364,8 @@ std::string HybmHostShmSegment::GetShmFilePath(uint32_t rankId, bool useHugetlbf
 bool HybmHostShmSegment::TryMapLocalMemfdHuge() noexcept
 {
     auto name = "memfabric_hybrid_" + std::to_string(options_.rankId);
-    int fd = MemfdCreate(name.c_str(), MFD_HUGETLB);
+    int fd = CreateHugeMemfd(name.c_str(), options_.size);
     if (fd < 0) {
-        BM_LOG_WARN("memfd_create(MFD_HUGETLB) failed, error:" << errno << " " << SafeStrError(errno)
-                                                               << ", fallback to file-based shm");
-        return false;
-    }
-    if (ftruncate(fd, static_cast<off_t>(options_.size)) != 0) {
-        BM_LOG_WARN("Failed to truncate memfd hugepage size:" << options_.size << " error:" << errno << " "
-                                                              << SafeStrError(errno) << ", fallback to file-based shm");
-        close(fd);
         return false;
     }
     // memfd 为匿名文件，不存在具名冲突，无需 flock；MAP_POPULATE 触发大页分配，

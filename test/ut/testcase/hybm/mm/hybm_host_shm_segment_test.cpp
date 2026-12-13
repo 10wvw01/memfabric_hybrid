@@ -346,7 +346,8 @@ TEST_F(HybmHostShmSegmentTest, ReserveMemorySpace_FullRealShmFlow)
     EXPECT_NE(segment.localShmFd_, -1);
 
     struct stat st {};
-    EXPECT_EQ(stat(shmPath.c_str(), &st), 0);
+    // memfd 池为匿名文件，不会生成 /dev/shm 路径文件
+    EXPECT_EQ(stat(shmPath.c_str(), &st), segment.useMemfd_ ? -1 : 0);
 
     // 空 imports_ 时 Mmap 直接成功
     EXPECT_EQ(segment.Mmap(), BM_OK);
@@ -456,9 +457,12 @@ TEST_F(HybmHostShmSegmentTest, MapLocalShm_StaleFileCleanup)
     EXPECT_NE(segment.localShmFd_, -1);
 
     struct stat st {};
+    // memfd 池不使用也不清理 /dev/shm 路径文件；UnReserveMemorySpace 会复位 useMemfd_
+    const bool useMemfd = segment.useMemfd_;
     EXPECT_EQ(stat(shmPath.c_str(), &st), 0);
     EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
-    EXPECT_EQ(stat(shmPath.c_str(), &st), -1);
+    EXPECT_EQ(stat(shmPath.c_str(), &st), useMemfd ? 0 : -1);
+    RemoveShmFileIfExists(shmPath);
 }
 
 TEST_F(HybmHostShmSegmentTest, ExportAndGetExportSliceSize)
@@ -608,10 +612,20 @@ TEST_F(HybmHostShmSegmentTest, MapLocalShm_StaleLockHeld_ReturnsError)
     const uint64_t requested = HYBM_GVM_START_ADDR + 12 * GB;
     segment.SetReserveAddress(requested);
     void *addr = nullptr;
-    // MapLocalShm 失败 → ReserveMemorySpace 回滚
-    EXPECT_NE(segment.ReserveMemorySpace(&addr), BM_OK);
-    EXPECT_EQ(segment.globalVirtualAddress_, nullptr);
-    EXPECT_EQ(segment.localShmFd_, -1);
+    const auto reserveRet = segment.ReserveMemorySpace(&addr);
+    struct stat st {};
+    if (segment.useMemfd_) {
+        // memfd 池不使用路径文件，其他进程持有文件锁不影响建池
+        EXPECT_EQ(reserveRet, BM_OK);
+        EXPECT_NE(addr, nullptr);
+        EXPECT_EQ(stat(shmPath.c_str(), &st), 0);
+        EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
+    } else {
+        // MapLocalShm 失败 → ReserveMemorySpace 回滚
+        EXPECT_NE(reserveRet, BM_OK);
+        EXPECT_EQ(segment.globalVirtualAddress_, nullptr);
+        EXPECT_EQ(segment.localShmFd_, -1);
+    }
 
     ASSERT_EQ(close(heldFd), 0);
     RemoveShmFileIfExists(shmPath);

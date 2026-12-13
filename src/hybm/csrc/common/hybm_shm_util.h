@@ -12,6 +12,8 @@
 #ifndef MEM_FABRIC_HYBRID_HYBM_SHM_UTIL_H
 #define MEM_FABRIC_HYBRID_HYBM_SHM_UTIL_H
 
+#include <cstdint>
+
 namespace ock {
 namespace mf {
 // Check whether /dev/hugepages is mounted as hugetlbfs.
@@ -22,6 +24,9 @@ bool HasAvailableHugePages() noexcept;
 
 // Require both the hugetlbfs mount and free huge pages.
 bool TryHugetlbfsAvailable() noexcept;
+
+// Create an anonymous huge-page memfd of `size` bytes. Returns the fd, or -1 with errno set.
+int CreateHugeMemfd(const char *name, uint64_t size) noexcept;
 } // namespace mf
 } // namespace ock
 

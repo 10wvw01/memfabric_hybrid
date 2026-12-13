@@ -115,6 +115,49 @@ Result HybmConnBasedSegment::OpenProviderShm(const std::string &shmPath, Provide
     return BM_OK;
 }
 
+namespace {
+constexpr uint32_t HOST_PROVIDER_MEMFD_OPEN_RETRY_TIMES = 100U;
+constexpr uint32_t HOST_PROVIDER_MEMFD_OPEN_RETRY_INTERVAL_US = 10000U;
+
+// memfd 池没有文件路径，proxy 只能经 provider 进程的 /proc 打开。
+std::string GetProviderMemfdPath(const HostExportInfo &info)
+{
+    return "/proc/" + std::to_string(info.memfdPid) + "/fd/" + std::to_string(info.memfdFd);
+}
+} // namespace
+
+Result HybmConnBasedSegment::OpenProviderMemfd(const HostExportInfo &info, ProviderShmFile &file) noexcept
+{
+    const std::string memfdPath = GetProviderMemfdPath(info);
+    // ENOENT 通常是 provider 刚拉起尚未就绪，短暂重试；权限等其它错误不重试。
+    for (uint32_t attempt = 0; attempt < HOST_PROVIDER_MEMFD_OPEN_RETRY_TIMES; attempt++) {
+        const int fd = open(memfdPath.c_str(), O_RDWR);
+        if (fd >= 0) {
+            struct stat fileStat {};
+            if (fstat(fd, &fileStat) != 0) {
+                BM_LOG_ERROR("Failed to stat provider memfd " << memfdPath << " error:" << errno);
+                close(fd);
+                return BM_ERROR;
+            }
+            file.fd = fd;
+            file.mapSize = std::min(static_cast<uint64_t>(fileStat.st_size), options_.maxSize);
+            file.dev = fileStat.st_dev;
+            file.ino = fileStat.st_ino;
+            return BM_OK;
+        }
+        const int err = errno;
+        if (err != ENOENT || attempt + 1 == HOST_PROVIDER_MEMFD_OPEN_RETRY_TIMES) {
+            BM_LOG_ERROR("Failed to open provider memfd " << memfdPath << " providerRank:" << info.rankId
+                                                          << " error:" << err << " " << SafeStrError(err)
+                                                          << ". provider and proxy must share one PID namespace"
+                                                             " and run as the same uid.");
+            return BM_ERROR;
+        }
+        usleep(HOST_PROVIDER_MEMFD_OPEN_RETRY_INTERVAL_US);
+    }
+    return BM_ERROR;
+}
+
 Result HybmConnBasedSegment::OpenProviderShmWithRetry(const std::string &shmPath, ProviderShmFile &file) noexcept
 {
     constexpr uint32_t maxRetries = 50;
@@ -182,6 +225,35 @@ Result HybmConnBasedSegment::OpenLocalProviderShm(ProviderShmFile &file, uint32_
     BM_LOG_ERROR("provider shm still not ready after " << maxRetries << " attempts, providerRank:" << providerRank
                                                        << ", candidates:" << candidates[0] << " " << candidates[1]);
     return BM_ERROR;
+}
+
+Result HybmConnBasedSegment::OpenLocalProviderPool(const HostExportInfo &info, ProviderShmFile &file) noexcept
+{
+    if (IsProviderMemfdImport(info)) {
+        return OpenProviderMemfd(info, file);
+    }
+    return OpenLocalProviderShm(file, info.rankId);
+}
+
+std::string HybmConnBasedSegment::GetLocalProviderPoolPath(const HostExportInfo &info) const noexcept
+{
+    if (IsProviderMemfdImport(info)) {
+        return GetProviderMemfdPath(info);
+    }
+    return GetProviderShmFilePath(useHugetlbfs_);
+}
+
+// memfd 池是匿名文件，随最后一个 fd 关闭自动释放，没有可 unlink 的路径。
+void HybmConnBasedSegment::UnlinkProviderShmFile() noexcept
+{
+    if (clusterRole_ != HYBM_CLUSTER_ROLE_PROVIDER || IsProviderMemfd()) {
+        return;
+    }
+    auto shmPath = GetProviderShmFilePath(useHugetlbfs_);
+    BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=unlink");
+    if (unlink(shmPath.c_str()) != 0 && errno != ENOENT) {
+        BM_LOG_WARN("Failed to unlink provider shm " << shmPath << " error:" << errno);
+    }
 }
 
 Result HybmConnBasedSegment::MapProviderShmAt(const std::string &shmPath, int fd, void *base, uint64_t mapSize) noexcept
@@ -303,7 +375,7 @@ Result HybmConnBasedSegment::PreOpenLocalProviderShm(const std::vector<HostExpor
         if (info.memSegType != HYBM_DRAM_PROVIDER || !IsSameNodeShmPath(info.identity)) {
             continue;
         }
-        auto ret = OpenLocalProviderShm(file, info.rankId);
+        auto ret = OpenLocalProviderPool(info, file);
         if (ret != BM_OK) {
             BM_LOG_ERROR("proxy open local provider shm failed, providerRank:" << info.rankId << " ret:" << ret);
         }
@@ -385,16 +457,18 @@ Result HybmConnBasedSegment::ImportHostProvider(uint32_t index, const HostExport
 // Compare device and inode before reusing a local mapping.
 Result HybmConnBasedSegment::VerifyMappedProviderShm(const HostExportInfo &info, ProviderShmFile &file) noexcept
 {
-    const std::string shmPath = GetProviderShmFilePath(useHugetlbfs_);
+    const bool useMemfd = IsProviderMemfdImport(info);
+    const std::string shmPath = GetLocalProviderPoolPath(info);
     // Keep the fd used for the identity check so a remap uses that same inode.
     if (file.fd >= 0) {
         (void)close(std::exchange(file.fd, -1));
     }
-    const auto ret = OpenProviderShm(shmPath, file);
+    const auto ret = useMemfd ? OpenProviderMemfd(info, file) : OpenProviderShm(shmPath, file);
     if (ret != BM_OK) {
         return ret;
     }
-    if (file.dev != providerShmDev_ || file.ino != providerShmIno_) {
+    // memfd 经 /proc 的 pid/fd 打开，两者都可能被复用，因此 inode 与长度同时一致才视为同一个池。
+    if (file.dev != providerShmDev_ || file.ino != providerShmIno_ || file.mapSize != localShmSize_) {
         BM_LOG_ERROR("provider shm identity changed, mapped dev:"
                      << providerShmDev_ << " ino:" << providerShmIno_ << ", current dev:" << file.dev
                      << " ino:" << file.ino << ", path:" << shmPath << ", providerRank:" << info.rankId
@@ -414,7 +488,7 @@ Result HybmConnBasedSegment::MapLocalProviderShmInternal(const HostExportInfo &i
 
     if (file.fd < 0) {
         // Import holds mutex_ here. Only the pre-open path waits for the file to become ready.
-        auto ret = OpenLocalProviderShm(file, info.rankId);
+        auto ret = OpenLocalProviderPool(info, file);
         if (ret != BM_OK) {
             BM_LOG_ERROR("proxy open provider shm failed, providerRank:"
                          << info.rankId << " gva:" << reinterpret_cast<void *>(info.gva) << " size:" << info.size
@@ -422,7 +496,7 @@ Result HybmConnBasedSegment::MapLocalProviderShmInternal(const HostExportInfo &i
             return ret;
         }
     }
-    const std::string shmPath = GetProviderShmFilePath(useHugetlbfs_);
+    const std::string shmPath = GetLocalProviderPoolPath(info);
     const auto mapSize = file.mapSize;
     const uint64_t globalBase = reinterpret_cast<uint64_t>(globalVirtualAddress_);
     const uint64_t providerGvaBase = globalBase + options_.maxSize * static_cast<uint64_t>(info.rankId);
@@ -718,8 +792,43 @@ Result HybmConnBasedSegment::AcquireProviderShm(const std::string &shmPath) noex
     return OpenAndLockLocalShm(shmPath, localShmFd_);
 }
 
+Result HybmConnBasedSegment::CreateProviderMemfd(bool interleave) noexcept
+{
+    const auto name = "memfabric_hybrid_provider_" + std::to_string(options_.rankId);
+    const int fd = CreateHugeMemfd(name.c_str(), options_.size);
+    if (fd < 0) {
+        return BM_ERROR;
+    }
+    void *mapped = interleave ? MapInterleavedProviderShm(localVirtualBase_, options_.size, fd)
+                              : mmap(localVirtualBase_, options_.size, PROT_READ | PROT_WRITE,
+                                     MAP_FIXED | MAP_SHARED | MAP_POPULATE, fd, 0);
+    if (mapped == MAP_FAILED || mapped != localVirtualBase_) {
+        BM_LOG_WARN("Failed to mmap provider memfd " << name << " addr:" << reinterpret_cast<void *>(localVirtualBase_)
+                                                     << " size:" << options_.size << " error:" << errno);
+        close(fd);
+        return BM_ERROR;
+    }
+    localShmFd_ = fd;
+    localShmBase_ = reinterpret_cast<uint8_t *>(mapped);
+    localShmSize_ = options_.size;
+    useHugetlbfs_ = true;
+    providerShmPid_ = static_cast<int>(getpid());
+    providerShmMode_ = ProviderShmMode::MEMFD;
+    BM_LOG_INFO("provider memfd mapped: name=" << name << " va=" << mapped << " size=" << options_.size
+                                               << " pid=" << providerShmPid_ << " fd=" << fd);
+    return BM_OK;
+}
+
 Result HybmConnBasedSegment::MapProviderShm() noexcept
 {
+    const bool interleave = (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) != 0U &&
+                            (options_.flags & (1U << HYBM_PERFORMANCE_MODE_FLAG_INDEX)) == 0U;
+    // memfd 开关只在首次建池时解析一次；memfd 路径任何失败都回退文件方式，并留下可定位的日志。
+    if (MfEnvUtil::GetOptionalUintOrDefault(env::MF_HOST_SHM_USE_MEMFD, 1u) == 1u) {
+        if (CreateProviderMemfd(interleave) == BM_OK) {
+            return BM_OK;
+        }
+    }
     useHugetlbfs_ = TryHugetlbfsAvailable();
     auto shmPath = GetProviderShmFilePath(useHugetlbfs_);
     BM_LOG_INFO("provider shm path=" << shmPath << " identity=" << selfIdentity_ << " stage=create");
@@ -735,8 +844,6 @@ Result HybmConnBasedSegment::MapProviderShm() noexcept
         localShmFd_ = -1;
         return BM_ERROR;
     }
-    const bool interleave = (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) != 0U &&
-                            (options_.flags & (1U << HYBM_PERFORMANCE_MODE_FLAG_INDEX)) == 0U;
     void *mapped = interleave ? MapInterleavedProviderShm(localVirtualBase_, options_.size, localShmFd_)
                               : mmap(localVirtualBase_, options_.size, PROT_READ | PROT_WRITE,
                                      MAP_FIXED | MAP_SHARED | MAP_POPULATE, localShmFd_, 0);

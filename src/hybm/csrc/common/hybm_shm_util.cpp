@@ -12,7 +12,9 @@
 #include "hybm_shm_util.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstdint>
@@ -28,6 +30,20 @@ namespace {
 constexpr const char *HUGETLBFS_DIR = "/dev/hugepages";
 constexpr const char *SHM_FALLBACK_DIR = "/dev/shm";
 constexpr unsigned long HUGETLBFS_MAGIC = 0x958458f6UL;
+#ifndef MFD_HUGETLB
+#define MFD_HUGETLB 0x0004U
+#endif
+
+int MemfdCreate(const char *name, unsigned int flags) noexcept
+{
+#if defined(SYS_memfd_create)
+    return static_cast<int>(::syscall(SYS_memfd_create, name, flags));
+#else
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
 } // namespace
 
 bool IsHugetlbfsMounted() noexcept
@@ -84,6 +100,25 @@ bool HasAvailableHugePages() noexcept
 bool TryHugetlbfsAvailable() noexcept
 {
     return IsHugetlbfsMounted() && HasAvailableHugePages();
+}
+
+int CreateHugeMemfd(const char *name, uint64_t size) noexcept
+{
+    const int fd = MemfdCreate(name, MFD_HUGETLB);
+    if (fd < 0) {
+        BM_LOG_WARN("memfd_create(MFD_HUGETLB) failed, name:" << name << " error:" << errno << " "
+                                                              << SafeStrError(errno) << ", fallback to file-based shm");
+        return -1;
+    }
+    if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
+        const int err = errno;
+        BM_LOG_WARN("Failed to truncate memfd hugepage size:" << size << " name:" << name << " error:" << errno << " "
+                                                              << SafeStrError(errno) << ", fallback to file-based shm");
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
 }
 
 } // namespace mf
