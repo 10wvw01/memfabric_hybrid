@@ -16,8 +16,8 @@
 #   1. Environment: kernel/OS/HDK/CANN/memcache/memfabric/vLLM/vLLM Ascend/SGLang versions
 #   2. Logs:
 #      - ptracer/telemetry: /var/log/memfabric_hybrid/
-#      - meta service:      /var/log/memcache_hybrid/
-#      - Ascend logs:       ASCEND_PROCESS_LOG_PATH or /root/ascend/log
+#      - MemCache:          /var/log/memcache_hybrid/ (including ptrace/)
+#      - Ascend logs:       plog and device logs for recent ptracer PIDs
 #      - kernel ring buf:   dmesg
 #
 # Usage:
@@ -47,7 +47,6 @@ readonly DEFAULT_ASCEND_LOG_DIR="/root/ascend/log"
 
 # Version / environment info file locations.
 readonly MEMCACHE_INSTALL_DIR="/usr/local/memcache_hybrid"
-readonly MEMFABRIC_INSTALL_DIR="/usr/local/memfabric_hybrid"
 readonly HCCL_ROOTINFO_FILE="/etc/hccl_rootinfo.json"
 readonly ASCEND_DRIVER_INFO="/usr/local/Ascend/driver/version.info"
 readonly ASCEND_INSTALL_INFO="/etc/ascend_install.info"
@@ -58,14 +57,14 @@ readonly DEFAULT_MAX_SIZE_MB=2048
 readonly DEFAULT_LOG_HOURS=6
 
 # Archive top-level folder name.
-readonly ARCHIVE_PREFIX="memcache_log_dump"
+readonly ARCHIVE_PREFIX="memfabric_log"
 
 # ---- Options (mutable) -----------------------------------------------------
 OUTPUT_DIR="${DEFAULT_OUTPUT_DIR}"
 COLLECT_PLOG="y"
 COLLECT_DMESG="y"
 MAX_SIZE_MB="${DEFAULT_MAX_SIZE_MB}"
-ASCEND_LOG_DIR="${DEFAULT_ASCEND_LOG_DIR}"
+ASCEND_LOG_DIR="${ASCEND_PROCESS_LOG_PATH:-$DEFAULT_ASCEND_LOG_DIR}"
 LOG_HOURS="${DEFAULT_LOG_HOURS}"
 
 # ---- Helpers ---------------------------------------------------------------
@@ -83,7 +82,7 @@ One-click collection of MemCache environment info and logs for troubleshooting.
 Options:
   --output-dir=<dir>   Output directory for the tar.gz archive (default: current dir)
   --no-plog            Skip Ascend log collection (useful when logs are huge)
-  --hours=<N>          Collect logs from the latest N hours (default: ${DEFAULT_LOG_HOURS})
+  --hours=<N>          Look back N hours for logs and active ptracer PIDs (default: ${DEFAULT_LOG_HOURS})
   --no-dmesg           Skip kernel dmesg collection
   --max-size=<MB>      Max selected size per log source in MB (default: ${DEFAULT_MAX_SIZE_MB})
   --help, -h           Show this help message
@@ -96,11 +95,14 @@ Collected items:
     - NPU device info, running processes, disk/memory usage
   Logs:
     - ptracer/telemetry:  ${MEMFABRIC_LOG_DIR}/
-    - meta service:       ${MEMCACHE_LOG_DIR}/
-    - Ascend logs:        ASCEND_PROCESS_LOG_PATH or ${DEFAULT_ASCEND_LOG_DIR}/
+    - MemCache logs:      ${MEMCACHE_LOG_DIR}/
+    - ptracer PID sources: ${MEMFABRIC_LOG_DIR}/ and ${MEMCACHE_LOG_DIR}/ptrace/
+    - Ascend logs:        all plog and device logs for PIDs from recent ptracer_<pid>.dat files
+                          under ASCEND_PROCESS_LOG_PATH (default: ${DEFAULT_ASCEND_LOG_DIR}/)
     - kernel ring buffer:  dmesg
 
 Output:
+  <output-dir>/${ARCHIVE_PREFIX}_${TIMESTAMP}/
   <output-dir>/${ARCHIVE_PREFIX}_${TIMESTAMP}.tar.gz
 EOF
 }
@@ -151,22 +153,6 @@ parse_args() {
     done
 }
 
-resolve_ascend_log_dir() {
-    local configured_dir="${ASCEND_PROCESS_LOG_PATH:-}"
-    if [[ -z "$configured_dir" ]]; then
-        return
-    fi
-
-    if [[ -d "$configured_dir" ]]; then
-        ASCEND_LOG_DIR="$configured_dir"
-        print_info "use ASCEND_PROCESS_LOG_PATH for Ascend logs: $ASCEND_LOG_DIR"
-        return
-    fi
-
-    print_warn "ASCEND_PROCESS_LOG_PATH does not exist: $configured_dir"
-    print_warn "fall back to default Ascend log directory: $DEFAULT_ASCEND_LOG_DIR"
-}
-
 # Echo a command's stdout+stderr, swallowing non-zero exit status.
 # Usage: run_or_skip "description" command [args...]
 run_or_skip() {
@@ -200,115 +186,92 @@ print_pkg_version() {
 }
 
 # ---- Environment info collection -------------------------------------------
+print_env_section() {
+    printf '\n%s\n%s\n' "$1" '----------------------------------------------------------------------------'
+}
+
+print_version_row() {
+    awk -v name="$1" -F '[[:space:]]*[:=][[:space:]]*' '
+        tolower($1) ~ /^(mf |memcache_hybrid )?version$/ {version = $2}
+        $1 == "git" && $2 ~ /^[[:xdigit:]]+$/ {commit = substr($2, 1, 12)}
+        END {
+            if (version == "") version = "N/A"
+            if (commit != "") printf "  %-18s %-22s git %s\n", name, version, commit
+            else printf "  %-18s %s\n", name, version
+        }
+    ' <<< "$2"
+}
+
+read_version_file() {
+    printf '[%s]\n' "$1"
+    if [[ -r "$1" && -f "$1" ]]; then
+        cat "$1"
+    else
+        echo "File missing or unreadable"
+    fi
+}
+
 collect_env_info() {
     local out_file="$1"
     print_info "collecting environment info ..."
     {
-        echo "========================================================"
-        echo " MemCache Log Dump - Environment Info"
-        echo " Collected at: $(date '+%Y-%m-%d %H:%M:%S %Z')"
-        echo " Hostname:     $(hostname 2>/dev/null || echo N/A)"
-        echo " Collector:    $(whoami 2>/dev/null || echo N/A)"
-        echo "========================================================"
-        echo ""
-
-        echo "===== Kernel Version ====="
-        uname -a 2>/dev/null || echo "uname failed"
-        echo ""
-
-        echo "===== OS Version ====="
+        local os_info os_name
         if [[ -f /etc/os-release ]]; then
-            cat /etc/os-release
+            os_info=$(cat /etc/os-release)
+            os_name=$(sed -nE 's/^PRETTY_NAME="?([^"]*)"?$/\1/p' <<< "$os_info")
         else
-            run_or_skip "lsb_release" lsb_release -a 2>/dev/null
+            os_info=$(run_or_skip "lsb_release" lsb_release -a)
+            os_name=$(sed -n 's/^Description:[[:space:]]*//p' <<< "$os_info")
         fi
-        echo ""
 
-        echo "===== HDK / Driver Version ====="
-        if [[ -f "${ASCEND_DRIVER_INFO}" ]]; then
-            echo "[${ASCEND_DRIVER_INFO}]"
-            cat "${ASCEND_DRIVER_INFO}"
-        else
-            echo "driver version.info not found at ${ASCEND_DRIVER_INFO}"
-        fi
-        echo ""
-        if [[ -f "${ASCEND_INSTALL_INFO}" ]]; then
-            echo "[${ASCEND_INSTALL_INFO}]"
-            cat "${ASCEND_INSTALL_INFO}"
-        fi
-        echo ""
+        echo "MemFabric Environment Report"
+        echo "============================================================================"
+        printf '  %-18s %s\n' \
+            "Collected at" "$(date '+%Y-%m-%d %H:%M:%S %Z')" \
+            "Hostname" "$(uname -n 2>/dev/null || echo N/A)" \
+            "Collector" "$(whoami 2>/dev/null || echo N/A)" \
+            "OS" "${os_name:-N/A}" \
+            "Kernel" "$(uname -r 2>/dev/null || echo N/A)" \
+            "Architecture" "$(uname -m 2>/dev/null || echo N/A)"
 
-        echo "===== NPU Device Info ====="
+        local mf_info mc_info driver_info toolkit_info compiler_info cann_info=""
+        local vllm_info vllm_ascend_info sglang_info
+        mf_info=$(print_pkg_version memfabric_hybrid)
+        mc_info=$(print_pkg_version memcache_hybrid)
+        driver_info=$(read_version_file "$ASCEND_DRIVER_INFO")
+        toolkit_info=$(read_version_file /usr/local/Ascend/cann/aarch64-linux/ascend_toolkit_install.info)
+        compiler_info=$(read_version_file /usr/local/Ascend/cann/compiler/version.info)
+        local cann_path="${ASCEND_HOME_PATH:-$ASCEND_TOOLKIT_DIR}"
+        if [[ -f "$cann_path/version.info" ]]; then
+            cann_info=$(read_version_file "$cann_path/version.info")
+        elif [[ -f "$ASCEND_TOOLKIT_DIR/version.info" ]]; then
+            cann_info=$(read_version_file "$ASCEND_TOOLKIT_DIR/version.info")
+        fi
+        vllm_info=$(run_or_skip "pip3 show vllm" pip3 show vllm)
+        vllm_ascend_info=$(run_or_skip "pip3 show vllm_ascend" pip3 show vllm_ascend)
+        sglang_info=$(run_or_skip "pip3 show sglang" pip3 show sglang)
+
+        print_env_section "01  Version summary"
+        print_version_row "MemFabric" "$mf_info"
+        print_version_row "MemCache" "$mc_info"
+        print_version_row "HDK / Driver" "$driver_info"
+        if [[ -n "$cann_info" ]]; then
+            print_version_row "CANN" "$cann_info"
+        fi
+        print_version_row "CANN Toolkit" "$toolkit_info"
+        print_version_row "CANN Compiler" "$compiler_info"
+        print_version_row "vLLM" "$vllm_info"
+        print_version_row "vLLM Ascend" "$vllm_ascend_info"
+        print_version_row "SGLang" "$sglang_info"
+
+        print_env_section "02  NPU devices"
         if command -v npu-smi &>/dev/null; then
             npu-smi info 2>/dev/null || echo "npu-smi info failed"
         else
             echo "npu-smi not found in PATH"
         fi
-        echo ""
 
-        echo "===== CANN Version ====="
-        local cann_path="${ASCEND_HOME_PATH:-${ASCEND_TOOLKIT_DIR}}"
-        if [[ -f "${cann_path}/version.info" ]]; then
-            echo "[${cann_path}/version.info]"
-            cat "${cann_path}/version.info"
-        elif [[ -f "${ASCEND_TOOLKIT_DIR}/version.info" ]]; then
-            echo "[${ASCEND_TOOLKIT_DIR}/version.info]"
-            cat "${ASCEND_TOOLKIT_DIR}/version.info"
-        else
-            echo "CANN version.info not found (checked ASCEND_HOME_PATH=${cann_path})"
-        fi
-        echo ""
-
-        echo "===== MemCache Version ====="
-        local mc_ver_file="${MEMCACHE_INSTALL_DIR}/latest/version.info"
-        if [[ -f "${mc_ver_file}" ]]; then
-            echo "[install dir: ${mc_ver_file}]"
-            cat "${mc_ver_file}"
-        else
-            echo "version.info not found at ${mc_ver_file}"
-        fi
-        echo ""
-        print_pkg_version "memcache_hybrid"
-        echo ""
-
-        echo "===== MemFabric Version ====="
-        local mf_ver_file="${MEMFABRIC_INSTALL_DIR}/latest/version.info"
-        if [[ -f "${mf_ver_file}" ]]; then
-            echo "[install dir: ${mf_ver_file}]"
-            cat "${mf_ver_file}"
-        else
-            echo "version.info not found at ${mf_ver_file}"
-        fi
-        echo ""
-        print_pkg_version "memfabric_hybrid"
-        echo ""
-
-        echo "===== vLLM Version ====="
-        echo "[pip3 show vllm]"
-        run_or_skip "pip3 show" pip3 show vllm 2>/dev/null
-        echo ""
-
-        echo "===== vLLM Ascend Version ====="
-        echo "[pip3 show vllm_ascend]"
-        run_or_skip "pip3 show" pip3 show vllm_ascend 2>/dev/null
-        echo ""
-
-        echo "===== SGLang Version ====="
-        echo "[pip3 show sglang]"
-        run_or_skip "pip3 show" pip3 show sglang 2>/dev/null
-        echo ""
-
-        echo "===== MemCache Related Processes ====="
-        local procs
-        procs=$(pgrep -fa "mmc_meta_service|memcache_hybrid|memfabric" 2>/dev/null || true)
-        if [[ -n "$procs" ]]; then
-            echo "$procs"
-        else
-            echo "no matching processes found"
-        fi
-        echo ""
-
-        echo "===== Runtime Environment Variables ====="
+        print_env_section "03  Runtime environment"
         local env_keys=(
             MMC_META_CONFIG_PATH MMC_LOCAL_CONFIG_PATH MEMCACHE_HYBRID_HOME_PATH
             ASCEND_HOME_PATH ASCEND_PROCESS_LOG_PATH ASCEND_RT_VISIBLE_DEVICES
@@ -322,28 +285,57 @@ collect_env_info() {
             LD_LIBRARY_PATH PYTHON_HOME PYTHON_LIB_DIR
             http_proxy HTTP_PROXY https_proxy HTTPS_PROXY ftp_proxy FTP_PROXY
         )
+        local k
+        local unset_keys=()
         for k in "${env_keys[@]}"; do
-            local v="${!k:-}"
-            if [[ -n "$v" ]]; then
-                printf '%-30s = %s\n' "$k" "$v"
+            if [[ -z "${!k:-}" ]]; then
+                unset_keys+=("$k")
+            elif [[ "$k" == LD_LIBRARY_PATH ]]; then
+                printf '  %s (search order)\n' "$k"
+                awk -F: '{for (i = 1; i <= NF; i++) print "    " ($i == "" ? "(empty entry)" : $i)}' <<< "$LD_LIBRARY_PATH"
             else
-                printf '%-30s = (unset)\n' "$k"
+                printf '  %-34s = %s\n' "$k" "${!k}"
             fi
         done
-        echo ""
+        if (( ${#unset_keys[@]} )); then
+            printf '\nUnset (%d)\n' "${#unset_keys[@]}"
+            printf '  %-36s %s\n' "${unset_keys[@]}"
+        fi
 
-        echo "===== Disk Usage ====="
-        df -h 2>/dev/null || echo "df failed"
-        echo ""
+        print_env_section "04  MemFabric and MemCache processes"
+        local procs
+        procs=$(pgrep -fa "mmc_meta_service|memcache_hybrid|memfabric" 2>/dev/null | grep -Fv -- "$SCRIPT_NAME" || true)
+        if [[ -n "$procs" ]]; then
+            echo "$procs"
+        else
+            echo "no matching processes found"
+        fi
 
-        echo "===== Memory ====="
+        print_env_section "05  System resources"
+        echo "Memory"
         free -h 2>/dev/null || echo "free not available"
-        echo ""
+        printf '\nDisk usage\n'
+        df -h 2>/dev/null || echo "df failed"
 
-        echo "===== Network Interfaces ====="
+        print_env_section "06  Version details"
+        printf '%s\n\n' "$mf_info" "$mc_info" "$driver_info"
+        if [[ -f "$ASCEND_INSTALL_INFO" ]]; then
+            read_version_file "$ASCEND_INSTALL_INFO"
+            echo ""
+        fi
+        if [[ -n "$cann_info" ]]; then
+            printf '%s\n\n' "$cann_info"
+        fi
+        printf '%s\n\n' "$toolkit_info" "$compiler_info"
+        printf '[pip3 show vllm]\n%s\n\n' "$vllm_info"
+        printf '[pip3 show vllm_ascend]\n%s\n\n' "$vllm_ascend_info"
+        printf '[pip3 show sglang]\n%s\n\n' "$sglang_info"
+        printf '[OS]\n%s\n\n' "$os_info"
+        echo "[Kernel]"
+        uname -a 2>/dev/null || echo "uname failed"
+
+        print_env_section "07  Network interfaces"
         ip -brief addr 2>/dev/null || ifconfig -a 2>/dev/null || echo "network tools not available"
-        echo ""
-
     } > "$out_file" 2>&1
     print_ok "environment info -> $(basename "$out_file")"
 }
@@ -374,19 +366,13 @@ collect_config_files() {
 }
 
 # ---- Log directory collection ----------------------------------------------
-# Copy recently modified files from a log directory while preserving relative paths.
-# Usage: collect_log_dir <source_dir> <dest_dir> <label> <summary_file>
+# Usage: collect_log_dir <source_dir> <dest_dir> <label> <summary_file> [--ptracer-dir <dir>]...
 collect_log_dir() {
     local src_dir="$1"
     local dest_dir="$2"
     local label="$3"
     local summary_file="$4"
-
-    if [[ ! -d "$src_dir" ]]; then
-        print_warn "skip ${label}: directory not found (${src_dir})"
-        printf '%s status: skipped because source directory was not found\n\n' "$label" >> "$summary_file"
-        return
-    fi
+    shift 4
 
     local selector="${SCRIPT_DIR}/log_selector.py"
     if [[ ! -f "$selector" ]]; then
@@ -401,9 +387,9 @@ collect_log_dir() {
     fi
 
     if ! python3 "$selector" --source "$src_dir" --destination "$dest_dir" --summary "$summary_file" \
-        --label "$label" --hours "$LOG_HOURS" --max-size-mb "$MAX_SIZE_MB"; then
+        --label "$label" --hours "$LOG_HOURS" --max-size-mb "$MAX_SIZE_MB" "$@"; then
         print_error "failed to collect ${label}: source=$src_dir, hours=$LOG_HOURS"
-        printf '%s status: failed while filtering by modification time\n\n' "$label" >> "$summary_file"
+        printf '%s status: failed during selection or copy\n\n' "$label" >> "$summary_file"
     fi
 }
 
@@ -445,7 +431,6 @@ collect_dmesg() {
 # ---- Main -------------------------------------------------------------------
 main() {
     parse_args "$@"
-    resolve_ascend_log_dir
 
     if [[ ! -d "$OUTPUT_DIR" ]]; then
         print_error "output directory does not exist: $OUTPUT_DIR"
@@ -455,8 +440,10 @@ main() {
     local staging_dir
     staging_dir="${OUTPUT_DIR}/${ARCHIVE_PREFIX}_${TIMESTAMP}"
     local log_summary="${staging_dir}.log_summary"
-    rm -rf "$staging_dir"
-    rm -f "$log_summary"
+    if [[ -e "${staging_dir}.tar.gz" || -e "$log_summary" ]] || ! mkdir "$staging_dir"; then
+        print_error "failed to create staging directory or output already exists: $staging_dir"
+        exit 1
+    fi
     mkdir -p "$staging_dir/logs"
     chmod 750 "$staging_dir"
 
@@ -476,7 +463,8 @@ main() {
     collect_log_dir "$MEMCACHE_LOG_DIR" "${staging_dir}/logs/memcache_hybrid" "MemCache logs" "$log_summary"
 
     if [[ "$COLLECT_PLOG" == "y" ]]; then
-        collect_log_dir "$ASCEND_LOG_DIR" "${staging_dir}/logs/plog" "Ascend logs" "$log_summary"
+        collect_log_dir "$ASCEND_LOG_DIR" "${staging_dir}/logs/plog" "Ascend logs" "$log_summary" \
+            --ptracer-dir "$MEMFABRIC_LOG_DIR" --ptracer-dir "$MEMCACHE_LOG_DIR/ptrace"
     else
         print_info "skip Ascend logs (--no-plog)"
         printf 'Ascend logs status: skipped by --no-plog\n\n' >> "$log_summary"
@@ -527,10 +515,8 @@ main() {
         exit 1
     fi
 
-    # 7. Cleanup staging
-    rm -rf "$staging_dir"
-
     echo ""
+    print_ok "collected files: $staging_dir"
     print_ok "done. share this archive with support: $archive"
 }
 

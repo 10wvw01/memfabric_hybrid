@@ -156,32 +156,15 @@ mfcli trace --help
 
 ## 收集故障诊断日志
 
-收集环境信息、MemFabric、MemCache、Ascend 日志和内核日志，并在当前目录生成压缩包。请在业务程序所在的容器内，
-程序运行结束后立即执行采集；不要退出或关闭容器后再执行，否则相关环境变量可能丢失，影响日志路径识别和采集结果。
-查看日志采集命令的全部参数：
+`mfcli logs` 收集运行环境信息和系统内核日志，以及 MemFabric、MemCache 和 Ascend 的运行日志，便于排查故障。
 
-```bash
-mfcli logs --help
-```
-
-默认收集最近 6 小时的 MemFabric、MemCache、Ascend 和内核日志。目录日志根据文件修改时间筛选，并保留原始
-相对路径；内核日志按照相同时间范围从 `dmesg` 或 `journalctl` 获取。Ascend 日志优先从
-`ASCEND_PROCESS_LOG_PATH` 指定的目录收集；该变量未设置或目录不存在时，使用 `/root/ascend/log`：
+业务程序运行结束后，请在原容器中执行以下命令。
 
 ```bash
 mfcli logs
 ```
 
-下面集中展示全部可选的采集参数，请按需删除不需要的参数：
-
-```bash
-mfcli logs \                    # 收集故障诊断日志
-  --output-dir=/data/logs \     # 指定压缩包输出目录，默认是当前目录
-  --hours=6 \                   # 收集最近 N 小时的运行日志
-  --max-size=2048 \             # 单类日志的最大收集容量，单位为 MB
-  --no-plog \                   # 跳过 Ascend 日志
-  --no-dmesg                    # 跳过内核 dmesg 日志
-```
+采集结果默认保存在当前目录，包含日志目录和同名压缩包。可用 `--output-dir=/data/logs` 指定输出目录。
 
 ## 常见问题
 
