@@ -7,6 +7,7 @@
 | Skill | 适用场景 | 示例用法                                        |
 |---|---|---------------------------------------------|
 | [`gitcode-pr-create`][gitcode-pr-create] | 准备/创建 PR，自动安装 CLI，核实分支与已有 PR | `使用 gitcode-pr-create 准备 PR` |
+| [`no-comments`](skills/no-comments/SKILL.md) | 只读评审 PR 中的注释，或按要求清理冗余注释并修复相关问题 | `使用 no-comments 评审本次变更中的注释` |
 | `memfabric-code-review` | 代码审查、错误返回日志、代码规范、UT/test 字面量、行宽和函数长度检查 | `使用 memfabric-code-review 检查这次变更`           |
 | `memfabric-log-audit` | 扫描代码仓日志代码，找出关键执行分支中缺失或过弱的日志，输出日志修改方案 | `使用 memfabric-log-audit 扫描 src/ 和 app/ 的日志问题`       |
 | `memfabric-release` | 生成 MemFabric Hybrid changelog / release note，并列出本次 release 新增 PR | `使用 memfabric-release 生成 1.2.1 release note` |
