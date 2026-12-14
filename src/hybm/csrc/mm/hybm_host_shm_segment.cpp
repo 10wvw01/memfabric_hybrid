@@ -23,7 +23,7 @@
 
 #include "hybm_ex_info_transfer.h"
 #include "hybm_logger.h"
-#include "hybm_shm_util.h"
+#include "hybm_host_shm_util.h"
 #include "hybm_va_manager.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "mf_env_define.h"

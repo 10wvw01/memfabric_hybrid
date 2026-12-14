@@ -29,7 +29,7 @@
 #undef protected
 
 #include "hybm_ex_info_transfer.h"
-#include "hybm_shm_util.h"
+#include "hybm_host_shm_util.h"
 #include "hybm_va_manager.h"
 
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))

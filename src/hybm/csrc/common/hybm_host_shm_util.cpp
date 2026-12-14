@@ -9,7 +9,7 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
-#include "hybm_shm_util.h"
+#include "hybm_host_shm_util.h"
 
 #include <sys/stat.h>
 #include <sys/syscall.h>

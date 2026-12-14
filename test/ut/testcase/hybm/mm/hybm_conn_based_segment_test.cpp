@@ -34,7 +34,7 @@
 #define private   public
 #define protected public
 #include "hybm_conn_based_segment.h"
-#include "hybm_shm_util.h"
+#include "hybm_host_shm_util.h"
 #undef private
 #undef protected
 

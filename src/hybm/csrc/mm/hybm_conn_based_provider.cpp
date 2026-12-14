@@ -39,7 +39,7 @@
 #include "hybm_gva.h"
 #include "hybm_logger.h"
 #include "hybm_numa_util.h"
-#include "hybm_shm_util.h"
+#include "hybm_host_shm_util.h"
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
 #include "mf_env_define.h"
