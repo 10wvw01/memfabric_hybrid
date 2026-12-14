@@ -812,6 +812,66 @@ TEST(HcomTransportManagerTest, ConnectHcomChannelSetsLinkCountAndPayload)
     EXPECT_EQ(capturedLinkCount, 1U);
 }
 
+TEST(HcomTransportManagerTest, ConnectHcomChannelAppendsNicInTransScene)
+{
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 3, 2);
+    mgr->localNic_ = "tcp://127.0.0.1:2050";
+    mgr->scene_ = HYBM_SCENE_TRANS;
+
+    DlHcomApiFnGuard guard;
+    static std::string capturedPayload;
+    DlHcomApi::gServiceConnect = +[](Hcom_Service, const char *, Hcom_Channel *ch, Service_ConnectOptions opt) -> int {
+        capturedPayload = std::string(opt.payLoad);
+        *ch = static_cast<Hcom_Channel>(0x56UL);
+        return 0;
+    };
+
+    HcomPayload payload{};
+    payload.client = mgr->rankId_;
+    payload.server = 1;
+    EXPECT_EQ(mgr->ConnectHcomChannel(1, "tcp://127.0.0.1:2048"), BM_OK);
+    EXPECT_EQ(capturedPayload, std::to_string(payload.payload) + ";" + mgr->localNic_);
+
+    mgr->channels_[1] = 0;
+    mgr->scene_ = HYBM_SCENE_DEFAULT;
+    EXPECT_EQ(mgr->ConnectHcomChannel(1, "tcp://127.0.0.1:2048"), BM_OK);
+    EXPECT_EQ(capturedPayload, std::to_string(payload.payload));
+}
+
+TEST(HcomTransportManagerTest, PrepareRejectsDuplicatedPeerNic)
+{
+    constexpr uint32_t kRankCount = 3U;
+    const std::string peerNic = "tcp://127.0.0.1:2049";
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, kRankCount, 0);
+
+    TransportRankPrepareInfo first{};
+    first.nic = peerNic;
+    TransportRankPrepareInfo second{};
+    second.nic = peerNic;
+    HybmTransPrepareOptions param{};
+    param.options.emplace(1U, first);
+    param.options.emplace(2U, second);
+    EXPECT_EQ(mgr->Prepare(param), BM_INVALID_PARAM);
+}
+
+TEST(HcomTransportManagerTest, UpdateRankConnectInfosRejectsDuplicatedPeerNic)
+{
+    const std::string peerNic = "tcp://127.0.0.1:2049";
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 3, 2);
+
+    TransportRankPrepareInfo first{};
+    first.nic = peerNic;
+    TransportRankPrepareInfo second{};
+    second.nic = peerNic;
+    std::unordered_map<uint32_t, TransportRankPrepareInfo> opt;
+    opt.emplace(0U, first);
+    opt.emplace(1U, second);
+    EXPECT_EQ(mgr->UpdateRankConnectInfos(opt), BM_INVALID_PARAM);
+}
+
 TEST(HcomTransportManagerTest, ConnectHcomChannelPropagatesServiceConnectFailure)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -869,6 +929,94 @@ TEST(HcomTransportManagerTest, NewEndPointCallbackHandlesNullAndNonNull)
     mgr->rankId_ = 1;
     EXPECT_EQ(mgr->OnNewEndPoint(dummyCh, "4294967296"), BM_OK);
     EXPECT_EQ(mgr->channels_[0], dummyCh);
+}
+
+TEST(HcomTransportManagerTest, NewEndPointParksPayloadIdentityUntilPeerNicIsKnown)
+{
+    constexpr uint32_t kLocalSlot = 1U;
+    constexpr uint32_t kSenderViewOfPeer = 2U;
+    constexpr uint32_t kWaitTimeoutMs = 200U;
+    constexpr uint32_t kSenderEntityRank = 1023U;
+    const std::string peerNic = "tcp://127.0.0.1:2049";
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 4, 0);
+    Hcom_Channel incoming = static_cast<Hcom_Channel>(0x77UL);
+
+    HcomPayload payload{};
+    payload.client = kSenderEntityRank;
+    payload.server = kSenderViewOfPeer;
+    EXPECT_EQ(mgr->OnNewEndPoint(incoming, (std::to_string(payload.payload) + ";" + peerNic).c_str()), BM_OK);
+    EXPECT_EQ(mgr->channels_[kLocalSlot], static_cast<Hcom_Channel>(0));
+    EXPECT_EQ(mgr->channels_[kSenderViewOfPeer], static_cast<Hcom_Channel>(0));
+
+    mgr->nics_[kLocalSlot] = peerNic;
+    EXPECT_EQ(mgr->WaitChannelReady(kLocalSlot, kWaitTimeoutMs), BM_OK);
+    EXPECT_EQ(mgr->channels_[kLocalSlot], incoming);
+}
+
+TEST(HcomTransportManagerTest, WaitChannelReadyTimesOutForUnmatchedPeerNic)
+{
+    constexpr uint32_t kLocalSlot = 1U;
+    constexpr uint32_t kShortTimeoutMs = 20U;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 2, 0);
+    mgr->nics_[kLocalSlot] = "tcp://127.0.0.1:2049";
+
+    HcomPayload payload{};
+    payload.client = 1023U;
+    payload.server = 1U;
+    EXPECT_EQ(mgr->OnNewEndPoint(static_cast<Hcom_Channel>(0x78UL),
+                                 (std::to_string(payload.payload) + ";tcp://127.0.0.1:4097").c_str()),
+              BM_OK);
+    EXPECT_EQ(mgr->WaitChannelReady(kLocalSlot, kShortTimeoutMs), BM_ERROR);
+    EXPECT_EQ(mgr->channels_[kLocalSlot], static_cast<Hcom_Channel>(0));
+}
+
+TEST(HcomTransportManagerTest, EndPointBrokenClearsChannelByHandle)
+{
+    constexpr uint32_t kLocalSlot = 3U;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 4, 0);
+    mgr->channels_[kLocalSlot] = static_cast<Hcom_Channel>(0x79UL);
+
+    EXPECT_EQ(mgr->OnEndPointBroken(static_cast<Hcom_Channel>(0x79UL), "7"), BM_OK);
+    EXPECT_EQ(mgr->channels_[kLocalSlot], static_cast<Hcom_Channel>(0));
+}
+
+TEST(HcomTransportManagerTest, EndPointBrokenDropsParkedChannel)
+{
+    constexpr uint32_t kLocalSlot = 1U;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 2, 0);
+    Hcom_Channel incoming = static_cast<Hcom_Channel>(0x7AUL);
+
+    HcomPayload payload{};
+    payload.client = 1023U;
+    payload.server = 1U;
+    EXPECT_EQ(mgr->OnNewEndPoint(incoming, (std::to_string(payload.payload) + ";tcp://127.0.0.1:2049").c_str()), BM_OK);
+    EXPECT_EQ(mgr->OnEndPointBroken(incoming, "7"), BM_OK);
+    EXPECT_EQ(mgr->pendingChannels_.size(), 0U);
+    EXPECT_EQ(mgr->channels_[kLocalSlot], static_cast<Hcom_Channel>(0));
+}
+
+// 离开的 peer 若还挂着通道，RemoveRanks 必须一起清掉，否则该 rank 复用时可能认领到上一代句柄。
+TEST(HcomTransportManagerTest, RemoveRanksDropsParkedChannel)
+{
+    constexpr uint32_t kPeerSlot = 1U;
+    const std::string peerNic = "tcp://127.0.0.1:2049";
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 2, 0);
+    mgr->nics_[kPeerSlot] = peerNic;
+    Hcom_Channel parked = static_cast<Hcom_Channel>(0x7CUL);
+
+    HcomPayload payload{};
+    payload.client = 1023U;
+    payload.server = kPeerSlot;
+    EXPECT_EQ(mgr->OnNewEndPoint(parked, (std::to_string(payload.payload) + ";" + peerNic).c_str()), BM_OK);
+    EXPECT_EQ(mgr->pendingChannels_.size(), 1U);
+
+    EXPECT_EQ(mgr->RemoveRanks(std::vector<uint32_t>{kPeerSlot}), BM_OK);
+    EXPECT_EQ(mgr->pendingChannels_.size(), 0U);
 }
 
 // EndPointBroken: invalid payload (null / non-number) returns BM_ERROR.

@@ -188,6 +188,18 @@ private:
 
     Result OnEndPointBroken(Hcom_Channel ch, const char *payLoad);
 
+    Result ClaimPendingChannel(uint32_t rankId, const std::string &peerNic) noexcept;
+
+    bool DropPendingChannel(Hcom_Channel ch) noexcept;
+
+    Result CheckPeerNicUnique() const;
+
+    void InitRankTables();
+
+    void ReleaseRankTables();
+
+    Result EncodeConnectPayload(uint32_t rankId, Service_ConnectOptions &options) const;
+
     bool BindSlot();
 
     void ReleaseSlot();
@@ -246,6 +258,9 @@ protected:
     mutable std::vector<std::mutex> channelMutex_;
     std::vector<std::string> nics_;
     std::vector<Hcom_Channel> channels_;
+    std::mutex pendingMutex_;
+    std::map<std::string, Hcom_Channel> pendingChannels_;
+    hybm_scene scene_{HYBM_SCENE_DEFAULT};
     HcomReconnector reconnect_;
     // per-instance: callback routing slot and independent service name
     size_t slot_{INVALID_SLOT};

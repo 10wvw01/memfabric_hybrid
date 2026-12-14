@@ -56,6 +56,20 @@ constexpr int8_t HCOM_THREAD_PRIORITY = -20;
 #endif
 const char *HCOM_RPC_SERVICE_NAME = "hybm_hcom_service";
 
+bool DecodeHcomPayload(const char *payLoad, uint64_t &num, std::string &identity)
+{
+    if (payLoad == nullptr) {
+        return false;
+    }
+    std::string raw{payLoad};
+    auto sep = raw.find(';');
+    if (sep == std::string::npos) {
+        return StrUtil::String2Uint(raw, num);
+    }
+    identity = raw.substr(sep + 1);
+    return !identity.empty() && StrUtil::String2Uint(raw.substr(0, sep), num);
+}
+
 HcomRuntimeConfig LoadHcomRuntimeConfig()
 {
     HcomRuntimeConfig runtimeConfig{};
@@ -181,14 +195,20 @@ Result HcomTransportManager::OpenService(const TransportOptions &options, Reconn
     bmOptype_ = static_cast<hybm_data_op_type>(options.protocol);
     rankId_ = options.rankId;
     rankCount_ = options.rankCount;
+    scene_ = options.scene;
+    InitRankTables();
+    openRefCnt_ = 1;
+    return BM_OK;
+}
+
+void HcomTransportManager::InitRankTables()
+{
     mrMutex_ = std::vector<std::mutex>(rankCount_);
     mrs_ = std::vector<std::set<HcomMemoryRegion>>(rankCount_);
     mrRefCnts_ = std::vector<std::map<uint64_t, uint32_t>>(rankCount_);
     channelMutex_ = std::vector<std::mutex>(rankCount_);
     nics_ = std::vector<std::string>(rankCount_, "");
     channels_ = std::vector<Hcom_Channel>(rankCount_, 0);
-    openRefCnt_ = 1;
-    return BM_OK;
 }
 
 Result HcomTransportManager::CloseDevice()
@@ -239,13 +259,23 @@ Result HcomTransportManager::CloseDevice()
     rankId_ = UINT32_MAX;
     rankCount_ = 0;
     runtimeConfig_ = {};
+    ReleaseRankTables();
+    return BM_OK;
+}
+
+void HcomTransportManager::ReleaseRankTables()
+{
     mrMutex_.clear();
     mrs_.clear();
     mrRefCnts_.clear();
     channelMutex_.clear();
     nics_.clear();
     channels_.clear();
-    return BM_OK;
+    {
+        std::unique_lock<std::mutex> locker{pendingMutex_};
+        pendingChannels_.clear();
+    }
+    scene_ = HYBM_SCENE_DEFAULT;
 }
 
 // Handling an existing MR at the same address: same address and same size is treated as a multi-entity
@@ -459,6 +489,24 @@ void HcomTransportManager::UpdateMemoryKey(TransportMemoryKey &key, void *addr)
     WriteStructToKey(hostKey, key);
 }
 
+Result HcomTransportManager::CheckPeerNicUnique() const
+{
+    for (uint32_t rank = 0; rank < nics_.size(); ++rank) {
+        if (nics_[rank].empty()) {
+            continue;
+        }
+        for (uint32_t other = rank + 1; other < nics_.size(); ++other) {
+            if (nics_[other].empty() || nics_[other] != nics_[rank]) {
+                continue;
+            }
+            BM_LOG_ERROR("Duplicated peer nic, rank: " << rank << " and " << other << ", local rank: " << rankId_
+                                                       << ", nic: " << nics_[rank]);
+            return BM_INVALID_PARAM;
+        }
+    }
+    return BM_OK;
+}
+
 Result HcomTransportManager::Prepare(const HybmTransPrepareOptions &param)
 {
     auto options = param.options;
@@ -477,6 +525,10 @@ Result HcomTransportManager::Prepare(const HybmTransPrepareOptions &param)
         auto nic = item.second.nic;
         nics_[rankId] = nic;
         toAddRanks.emplace_back(rankId);
+    }
+    auto ret = CheckPeerNicUnique();
+    if (ret != BM_OK) {
+        return ret;
     }
     reconnect_.AddRanks(toAddRanks);
 
@@ -513,8 +565,14 @@ Result HcomTransportManager::RemoveRanks(const std::vector<uint32_t> &removedRan
             cachedMrs = mrs_[rank].size();
             mrs_[rank].clear();
         }
+        size_t pendingRemoved = 0;
+        {
+            std::unique_lock<std::mutex> lock(pendingMutex_);
+            pendingRemoved = pendingChannels_.erase(nics_[rank]);
+        }
         BM_LOG_INFO("Removed host hcom rank state, rank: " << rank << ", channel: " << (void *)channel
-                                                           << ", cachedMrs: " << cachedMrs);
+                                                           << ", cachedMrs: " << cachedMrs
+                                                           << ", pendingRemoved: " << pendingRemoved);
     }
     return BM_OK;
 }
@@ -524,6 +582,12 @@ static constexpr uint32_t HCOM_CHANNEL_POLL_INTERVAL_US = 1000;
 
 Result HcomTransportManager::WaitChannelReady(uint32_t rankId, uint32_t timeoutMs) noexcept
 {
+    if (rankId >= channelMutex_.size()) {
+        BM_LOG_ERROR("Invalid hcom channel slot, rankId: " << rankId << ", localRank: " << rankId_ << ", rankCount: "
+                                                           << rankCount_ << ", slots: " << channelMutex_.size());
+        return BM_ERROR;
+    }
+    const std::string *peerNic = (rankId < nics_.size()) ? &nics_[rankId] : nullptr;
     auto startTime = std::chrono::steady_clock::now();
     auto deadline = startTime + std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -533,9 +597,44 @@ Result HcomTransportManager::WaitChannelReady(uint32_t rankId, uint32_t timeoutM
                 return BM_OK;
             }
         }
+        if (peerNic != nullptr && !peerNic->empty() && ClaimPendingChannel(rankId, *peerNic) == BM_OK) {
+            return BM_OK;
+        }
         usleep(HCOM_CHANNEL_POLL_INTERVAL_US);
     }
     return BM_ERROR;
+}
+
+Result HcomTransportManager::ClaimPendingChannel(uint32_t rankId, const std::string &peerNic) noexcept
+{
+    Hcom_Channel channel = 0;
+    {
+        std::unique_lock<std::mutex> locker{pendingMutex_};
+        auto it = pendingChannels_.find(peerNic);
+        if (it == pendingChannels_.end()) {
+            return BM_ERROR;
+        }
+        channel = it->second;
+        pendingChannels_.erase(it);
+    }
+    std::unique_lock<std::mutex> lock(channelMutex_[rankId]);
+    channels_[rankId] = channel;
+    lock.unlock();
+    BM_LOG_DEBUG("Claim parked hcom ch, rank: " << rankId << ", ch: " << (void *)channel << ", peer: " << peerNic);
+    return BM_OK;
+}
+
+bool HcomTransportManager::DropPendingChannel(Hcom_Channel ch) noexcept
+{
+    std::unique_lock<std::mutex> locker{pendingMutex_};
+    for (auto it = pendingChannels_.begin(); it != pendingChannels_.end(); ++it) {
+        if (it->second == ch) {
+            BM_LOG_DEBUG("Drop parked hcom ch, ch: " << (void *)ch << ", peer: " << it->first);
+            pendingChannels_.erase(it);
+            return true;
+        }
+    }
+    return false;
 }
 
 Result HcomTransportManager::ConnectRank(uint32_t rankId)
@@ -623,6 +722,10 @@ Result HcomTransportManager::UpdateRankConnectInfos(const std::unordered_map<uin
         }
     }
 
+    auto ret = CheckPeerNicUnique();
+    if (ret != BM_OK) {
+        return ret;
+    }
     reconnect_.AddRanks(addRankList);
     return BM_OK;
 }
@@ -1108,9 +1211,16 @@ Result HcomTransportManager::OnNewEndPoint(Hcom_Channel newCh, const char *payLo
     const char *logPayLoad = (payLoad != nullptr) ? payLoad : "<null>";
     BM_LOG_DEBUG("New hcom ch, ch: " << std::hex << newCh << " payLoad: " << logPayLoad);
     uint64_t payloadNum = UINT64_MAX;
-    if (payLoad == nullptr || !StrUtil::String2Uint<uint64_t>(payLoad, payloadNum)) {
+    std::string peerNic;
+    if (!DecodeHcomPayload(payLoad, payloadNum, peerNic)) {
         BM_LOG_ERROR("Failed to get rankId payLoad: " << logPayLoad);
         return BM_ERROR;
+    }
+    if (!peerNic.empty()) {
+        std::unique_lock<std::mutex> locker{pendingMutex_};
+        pendingChannels_[peerNic] = newCh;
+        BM_LOG_DEBUG("Park incoming hcom ch, ch: " << (void *)newCh << ", peer: " << peerNic);
+        return BM_OK;
     }
 
     HcomPayload payloadUn{};
@@ -1137,8 +1247,24 @@ Result HcomTransportManager::OnEndPointBroken(Hcom_Channel ch, const char *payLo
 {
     const char *logPayLoad = (payLoad != nullptr) ? payLoad : "<null>";
     BM_LOG_DEBUG("Broken on hcom ch, ch: " << ch << " payLoad: " << logPayLoad);
+    if (DropPendingChannel(ch)) {
+        return BM_OK;
+    }
+    const size_t slots = std::min(channels_.size(), channelMutex_.size());
+    for (size_t rank = 0; rank < slots; ++rank) {
+        {
+            std::unique_lock<std::mutex> lock(channelMutex_[rank]);
+            if (channels_[rank] != ch) {
+                continue;
+            }
+        }
+        HcomChannelDisconnected(static_cast<uint32_t>(rank), ch);
+        return BM_OK;
+    }
+
     uint64_t payloadNum = UINT64_MAX;
-    if (payLoad == nullptr || !StrUtil::String2Uint<uint64_t>(payLoad, payloadNum)) {
+    std::string peerNic;
+    if (!DecodeHcomPayload(payLoad, payloadNum, peerNic)) {
         BM_LOG_ERROR("Failed to get rankId payLoad: " << logPayLoad);
         return BM_ERROR;
     }
@@ -1170,6 +1296,25 @@ Result HcomTransportManager::TransportRpcHcomOneSideDone(Service_Context ctx, ui
     return BM_OK;
 }
 
+Result HcomTransportManager::EncodeConnectPayload(uint32_t rankId, Service_ConnectOptions &options) const
+{
+    HcomPayload payload{};
+    payload.client = rankId_;
+    payload.server = rankId;
+    std::string encoded = std::to_string(payload.payload);
+    if (scene_ == HYBM_SCENE_TRANS && !localNic_.empty()) {
+        encoded += ';';
+        encoded += localNic_;
+    }
+    if (encoded.size() >= sizeof(options.payLoad)) {
+        BM_LOG_ERROR("hcom payload too long, rankId: " << rankId << ", size: " << encoded.size()
+                                                       << ", limit: " << sizeof(options.payLoad));
+        return BM_INVALID_PARAM;
+    }
+    std::copy_n(encoded.c_str(), encoded.size() + 1, options.payLoad);
+    return BM_OK;
+}
+
 Result HcomTransportManager::ConnectHcomChannel(uint32_t rankId, const std::string &url)
 {
     TP_TRACE_BEGIN(TP_SMEM_GROUP_HCOM_CONNECT_CH);
@@ -1191,11 +1336,11 @@ Result HcomTransportManager::ConnectHcomChannel(uint32_t rankId, const std::stri
     } else {
         options.linkCount = HCOM_TRANS_EP_SIZE;
     }
-    HcomPayload payload{};
-    payload.client = rankId_; // 发起方（本端）rank，接收方用它换算对端编号（见 PeerRankFromPayload）
-    payload.server = rankId; // 本端视角下的目标 rank
-    auto rankIdStr = std::to_string(payload.payload);
-    std::copy_n(rankIdStr.c_str(), rankIdStr.size() + 1, options.payLoad);
+    auto payloadRet = EncodeConnectPayload(rankId, options);
+    if (payloadRet != BM_OK) {
+        TP_TRACE_END(TP_SMEM_GROUP_HCOM_CONNECT_CH, 1);
+        return payloadRet;
+    }
     do {
         auto ret = DlHcomApi::ServiceConnect(rpcService_, url.c_str(), &channel, options);
         if (ret != 0) {
