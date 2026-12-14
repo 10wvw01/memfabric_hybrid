@@ -9,12 +9,10 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-BUILD_TEST=${1:-BUILD_TEST}
-XPU_TYPE=${2:-NPU}
-BUILD_PYTHON=${3:-ON}
-BUILD_HCOM=${4:-OFF}
-BUILD_ETCD_BACKEND=${5:-OFF}
-echo "BUILD_TEST is ${BUILD_TEST}"
+XPU_TYPE=${1:-NPU}
+BUILD_PYTHON=${2:-ON}
+BUILD_HCOM=${3:-OFF}
+BUILD_ETCD_BACKEND=${4:-OFF}
 echo "XPU_TYPE is ${XPU_TYPE}"
 echo "BUILD_PYTHON is ${BUILD_PYTHON}"
 echo "BUILD_HCOM is ${BUILD_HCOM}"
@@ -79,14 +77,6 @@ cp "${OUTPUT_DIR}"/hybm/lib64/libmf_hybm_core.so ${PKG_DIR}/"${ARCH_OS}"/lib64/
 # memfabric_hybrid wheel package
 if [ "${BUILD_PYTHON}" = "ON" ]; then
     cp -r "${OUTPUT_DIR}"/memfabric_hybrid/wheel/*.whl ${PKG_DIR}/"${ARCH_OS}"/wheel/
-fi
-
-if [ "$BUILD_TEST" = "ON" ]; then
-    mkdir -p ${PKG_DIR}/"${ARCH_OS}"/test/mock_server
-    cp "${PROJECT_DIR}"/test/python/mock_server/server.py ${PKG_DIR}/"${ARCH_OS}"/test/mock_server
-    mkdir -p ${PKG_DIR}/"${ARCH_OS}"/test/mock_server/smem_bm
-    cp "${PROJECT_DIR}"/test/python/mock_server/smem_bm/*.py ${PKG_DIR}/"${ARCH_OS}"/test/mock_server/smem_bm
-    cp ${OUTPUT_DIR}/smem/bin/* ${PKG_DIR}/"${ARCH_OS}"/test || true
 fi
 
 mkdir -p ${PKG_DIR}/script

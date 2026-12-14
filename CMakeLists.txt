@@ -20,7 +20,6 @@ option(ENABLE_CPU_MONOTONIC "enable monotonic time using cpu hard instruction" O
 option(BUILD_GIT_COMMIT "build library version with commit" ON)
 option(BUILD_PYTHON "build python file" ON)
 option(ENABLE_PTRACER "build ptracer" OFF)
-option(BUILD_TEST "Enable/disable build and package test utilities and examples" OFF)
 option(BUILD_HCOM "Enable/disable build and package hcom" OFF)
 option(BUILD_ETCD_BACKEND "Enable/disable build etcd backend so" OFF)
 
@@ -42,7 +41,6 @@ message(STATUS "CMAKE_COMPILER = ${CMAKE_COMPILER}")
 message(STATUS "CMAKE_CXX_COMPILER = ${CMAKE_CXX_COMPILER}")
 message(STATUS "CMAKE_BUILD_TYPE = ${CMAKE_BUILD_TYPE}")
 message(STATUS "XPU_TYPE = ${XPU_TYPE}")
-message(STATUS "BUILD_TEST = ${BUILD_TEST}")
 message(STATUS "BUILD_HCOM = ${BUILD_HCOM}")
 
 find_program(NINJA_EXE NAMES ninja)

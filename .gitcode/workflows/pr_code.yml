@@ -79,7 +79,6 @@ stages:
               pip3 install --upgrade setuptools wheel
               pip3 install pybind11==3.0.1
               bash script/build_and_pack_run.sh \
-                --build_test ON \
                 --build_hcom ON \
                 --build_etcd_backend ON
 
@@ -127,7 +126,6 @@ stages:
               pip3 install --upgrade setuptools wheel
               pip3 install pybind11==3.0.1
               bash script/build_and_pack_run.sh \
-                --build_test ON \
                 --build_hcom ON \
                 --xpu_type NONE \
                 --build_etcd_backend ON

@@ -118,7 +118,6 @@ bash script/build_and_pack_run.sh
 | `--build_open_abi` | `ON` / `OFF` | `OFF` | 是否使用新 C++ ABI（`_GLIBCXX_USE_CXX11_ABI`）。GCC 12.x / 新 libstdc++ 发行版（如 openEuler 24.03）建议设为 `ON`，详见下方说明。             |
 | `--build_python` | `ON` / `OFF` | `ON` | 是否编译 Python Wheel 包                                                                                                |
 | `--xpu_type` | `NPU` / `GPU` / `NONE` | `NPU` | 目标异构设备类型：<br>- `NPU`: 适配昇腾 CANN 环境<br>- `GPU`: 适配 CUDA 环境<br>- `NONE`: 无卡纯 CPU 环境                                  |
-| `--build_test` | `ON` / `OFF` | `OFF` | 是否编译测试工具和样例代码。<br>**注意**：设为 `ON` 时需先执行 `git submodule update --recursive --init` 拉取第三方库。                           |
 | `--build_hcom` | `ON` / `OFF` | `OFF` | 是否编译 HCOM 通信库。<br>若数据传输类型涉及 `HOST_RDMA`, `HOST_TCP`, `HOST_URMA`，需设为 `ON`。                                         |
 | `--build_hcom_rdma` | `ON` / `OFF` | `ON` | (仅当 `build_hcom=ON` 有效) 是否启用 RDMA 支持。<br>需根据操作系统先执行 `apt install libibverbs-dev`或`dnf/yum install rdma-core-devel`。 |
 | `--build_hcom_ub` | `ON` / `OFF` | `OFF` | (仅当 `build_hcom=ON` 有效) 是否启用 UB (URMA) 支持。<br>RDMA 和 UB 可同时开启。                                                     |

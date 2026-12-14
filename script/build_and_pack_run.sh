@@ -17,7 +17,6 @@ BUILD_MODE="RELEASE"
 BUILD_OPEN_ABI="OFF"
 BUILD_PYTHON="ON"
 XPU_TYPE="NPU"
-BUILD_TEST="OFF"
 BUILD_HCOM="OFF"
 BUILD_HCOM_WITH_RDMA="ON"
 BUILD_HCOM_WITH_UB="OFF"
@@ -34,7 +33,6 @@ show_help() {
     echo "  --build_open_abi <ON/OFF>   Enable/disable new C++ ABI (_GLIBCXX_USE_CXX11_ABI), default: OFF"
     echo "  --build_python <ON/OFF>     Enable/disable Python build, default: ON"
     echo "  --xpu_type <GPU/NPU/NONE>   Set xpu dependency(GPU:CUDA, NPU:CANN), set none without xpu, default: NPU"
-    echo "  --build_test <ON/OFF>       Enable/disable build and package test utilities and examples, default: OFF"
     echo "  --build_hcom <ON/OFF>       Enable/disable build and package hcom, default: OFF"
     echo "  --build_hcom_rdma <ON/OFF>  Enable/disable build and package hcom with rdma, default: ON"
     echo "  --build_hcom_ub <ON/OFF>    Enable/disable build and package hcom with ub, default: OFF"
@@ -68,10 +66,6 @@ while [[ "$#" -gt 0 ]]; do
             ;;
         --xpu_type)
             XPU_TYPE="$2"
-            shift 2
-            ;;
-        --build_test)
-            BUILD_TEST="$2"
             shift 2
             ;;
         --build_hcom)
@@ -139,7 +133,6 @@ echo "BUILD_MODE: $BUILD_MODE"
 echo "BUILD_OPEN_ABI: $BUILD_OPEN_ABI"
 echo "BUILD_PYTHON: $BUILD_PYTHON"
 echo "XPU_TYPE: $XPU_TYPE"
-echo "BUILD_TEST: $BUILD_TEST"
 echo "BUILD_HCOM: $BUILD_HCOM"
 echo "BUILD_HCOM_RDMA: $BUILD_HCOM_WITH_RDMA"
 echo "BUILD_HCOM_WITH_UB: $BUILD_HCOM_WITH_UB"
@@ -151,8 +144,8 @@ echo "BUILD_DATE: ${BUILD_DATE:-current date}"
 
 cd ${ROOT_PATH}
 
-bash build.sh "${BUILD_MODE}" OFF "${BUILD_OPEN_ABI}" "${BUILD_PYTHON}" ON "${XPU_TYPE}" "${BUILD_TEST}" "${BUILD_HCOM}" "${BUILD_HCOM_WITH_RDMA}" "${BUILD_HCOM_WITH_UB}" "${BUILD_ETCD_BACKEND}" "${BUILD_TOOL}" "${BUILD_ZBAL}" "${LOWER_PYTHON_WHL_TYPE}" "${BUILD_DATE}"
+bash build.sh "${BUILD_MODE}" OFF "${BUILD_OPEN_ABI}" "${BUILD_PYTHON}" ON "${XPU_TYPE}" "${BUILD_HCOM}" "${BUILD_HCOM_WITH_RDMA}" "${BUILD_HCOM_WITH_UB}" "${BUILD_ETCD_BACKEND}" "${BUILD_TOOL}" "${BUILD_ZBAL}" "${LOWER_PYTHON_WHL_TYPE}" "${BUILD_DATE}"
 
-bash run_pkg_maker/make_run.sh "${BUILD_TEST}" "${XPU_TYPE}" "${BUILD_PYTHON}" "${BUILD_HCOM}" "${BUILD_ETCD_BACKEND}"
+bash run_pkg_maker/make_run.sh "${XPU_TYPE}" "${BUILD_PYTHON}" "${BUILD_HCOM}" "${BUILD_ETCD_BACKEND}"
 
 cd ${CURRENT_DIR}

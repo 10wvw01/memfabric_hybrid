@@ -29,7 +29,6 @@ fi
 
 build_wheel() {
     bash script/build_and_pack_run.sh \
-        --build_test ON \
         --build_hcom ON \
         --build_etcd_backend ON \
         "$@"

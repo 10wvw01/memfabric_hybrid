@@ -105,7 +105,6 @@ cmake -S . -B /tmp/build-smoke \
     -DBUILD_PYTHON=OFF \
     -DBUILD_OPEN_ABI=OFF \
     -DENABLE_PTRACER=OFF \
-    -DBUILD_TEST=OFF \
     -DBUILD_GIT_COMMIT=OFF \
 
 rm -rf /tmp/build-smoke

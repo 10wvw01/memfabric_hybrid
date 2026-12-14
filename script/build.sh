@@ -19,15 +19,14 @@ BUILD_OPEN_ABI=${3:-OFF}
 BUILD_PYTHON=${4:-ON}
 ENABLE_PTRACER=${5:-ON}
 export XPU_TYPE=${6:-NPU} # 导出环境变量用于后续构建whl包
-BUILD_TEST=${7:-OFF}
-BUILD_HCOM=${8:-OFF}
-BUILD_HCOM_WITH_RDMA=${9:-ON}
-BUILD_HCOM_WITH_UB=${10:-OFF}
-BUILD_ETCD_BACKEND=${11:-OFF}
-BUILD_TOOL=${12:-cmake}
-BUILD_ZBAL=${13:-OFF}
-BUILD_PYTHON_WHL_TYPE=${14:-release}
-BUILD_DATE=${15:-}
+BUILD_HCOM=${7:-OFF}
+BUILD_HCOM_WITH_RDMA=${8:-ON}
+BUILD_HCOM_WITH_UB=${9:-OFF}
+BUILD_ETCD_BACKEND=${10:-OFF}
+BUILD_TOOL=${11:-cmake}
+BUILD_ZBAL=${12:-OFF}
+BUILD_PYTHON_WHL_TYPE=${13:-release}
+BUILD_DATE=${14:-}
 
 if [ -n "${BUILD_DATE}" ]; then
     if [ "${BUILD_PYTHON_WHL_TYPE}" != "daily" ]; then
@@ -42,11 +41,11 @@ if [ -n "${BUILD_DATE}" ]; then
 fi
 
 # 导出环境变量用于后续构建whl包
-export MF_BUILD_HCOM=${8:-OFF}
-export MF_BUILD_HCOM_WITH_RDMA=${9:-ON}
-export MF_BUILD_HCOM_WITH_UB=${10:-OFF}
-export BUILD_ETCD_BACKEND=${11:-OFF}
-export BUILD_TOOL=${12:-cmake}
+export MF_BUILD_HCOM=${7:-OFF}
+export MF_BUILD_HCOM_WITH_RDMA=${8:-ON}
+export MF_BUILD_HCOM_WITH_UB=${9:-OFF}
+export BUILD_ETCD_BACKEND=${10:-OFF}
+export BUILD_TOOL=${11:-cmake}
 
 
 readonly SCRIPT_FULL_PATH=$(dirname $(readlink -f "$0"))
@@ -236,7 +235,6 @@ if [ "${BUILD_TOOL}" == "cmake" ]; then
         -DBUILD_PYTHON="${BUILD_PYTHON}" \
         -DENABLE_PTRACER="${ENABLE_PTRACER}" \
         -DXPU_TYPE="${XPU_TYPE}" \
-        -DBUILD_TEST="${BUILD_TEST}" \
         -DBUILD_HCOM="${BUILD_HCOM}" \
         -DBUILD_WITH_RDMA="${BUILD_HCOM_WITH_RDMA}" \
         -DBUILD_WITH_UB="${BUILD_HCOM_WITH_UB}" \

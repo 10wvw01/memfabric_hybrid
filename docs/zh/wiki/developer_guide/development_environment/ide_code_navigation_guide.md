@@ -38,7 +38,7 @@ cmake -G "$GENERATOR" -DCMAKE_BUILD_TYPE="${BUILD_MODE}" -DCMAKE_EXPORT_COMPILE_
 使用正常的编译命令编译项目：
 
 ```bash
-bash script/build_and_pack_run.sh --build_mode RELEASE --build_python ON --xpu_type NPU --build_test OFF --build_hcom OFF
+bash script/build_and_pack_run.sh --build_mode RELEASE --build_python ON --xpu_type NPU --build_hcom OFF
 ```
 
 编译完成后，`build/` 目录下会生成 `compile_commands.json` 文件。
