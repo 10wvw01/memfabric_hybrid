@@ -168,8 +168,6 @@ INFO [SMEM smem_ha_config_store.cpp:586 ConnectToLeaderAsFollower] No leader reg
 
 3. 使用 SIGSTOP 类 stop 注入时，被冻结的进程不会释放端口，属于最难恢复的场景，建议对 stop 与 kill 两种注入方式分别验证主备倒换。
 
-<a id="common-copy"></a>
-
 #### 1.1.5 HDK版本过低导致初始化失败
 
 **问题现象**
@@ -189,6 +187,8 @@ MF初始化时会校验HDK版本以保证后续流程正确，如果安装HDK版
 1. 使用`cat /usr/local/Ascend/driver/version.info`查看`compatible_version`的兼容性列表是否包含`V100R001C23`字段。
 
 2. 使用`npu-smi info`确认HDK版本[硬件支持](../user_guide/basic_configuration/hardware_support.md)。
+
+<a id="common-copy"></a>
 
 ### 1.2 Copy 报错
 
@@ -843,6 +843,64 @@ BuiltinFenceOnThread FAIL
 
 配置完成后，在使用相同网卡端口的 NPU 卡上运行 `rdma_demo` 即可验证通信是否正常。
 
+<a id="rdma-linkdown-no-selfheal"></a>
+
+#### 3.2.3 网卡 linkdown 后 device_rdma 无法自愈（独立部署 / 融合部署）
+
+**适用范围**
+
+- 部署模式：独立部署（`STANDALONE`）和融合部署（`IN_PROCESS`）
+- 传输协议：`device_rdma`
+- 发生阶段：运行期 Copy
+
+**问题现象**
+
+运行期数据面网卡 linkdown（本端端口 down、对端端口 down 或交换机侧 down），再 linkup 后，端口状态和上层健康检查可以恢复，但跨节点读写持续失败，重启相关进程前不会恢复。典型日志：
+
+```text
+cqeErrorCode:261
+RaSendWrV2 failed, ret: 128103
+```
+
+独立部署在 proxy 侧首次提交失败后，后续 IO 还会出现：
+
+```text
+no direct provider link for rank=N
+no usable direct provider link for rank=N
+```
+
+**问题根因**
+
+1. `device_rdma` 只在建链阶段创建 QP，运行期没有端口 down/up 监控，也没有传输错误后重建 QP 的流程。
+2. linkdown 后已建立的 QP 进入错误态；linkup 只恢复物理端口，不会重置已损坏的 QP，重试 IO 也不会恢复。
+3. 独立部署 proxy 在提交失败时会调用 `InvalidateLinkLocked` 尝试销毁并移除本端链路，但重新建链只在 Prepare/Join 阶段触发；链路被移除后，后续 IO 会报 `no direct provider link`，运行期不会自动重连。
+4. 因此 `device_rdma` 在 linkdown 后无法自愈，只能重启相关进程或重建会话。
+
+**解决方法**
+
+1. 先恢复物理链路并确认端口状态：
+
+   ```shell
+   ip link show <网卡名>
+   ethtool <网卡名>
+   ```
+
+2. 数据面不会自行恢复，需要重建会话。建议在维护窗口内重启链路两端使用 MemFabric 的进程：
+   - 独立部署：重启 Provider、Proxy 和业务进程；
+   - 融合部署：重启业务进程。
+
+   重启后重新初始化 MemFabric、执行 Join 并重新注册/导入内存。内存池中的数据会丢失，需要业务重新写入。若只重启故障端后仍无法 Join 或 Copy，再重启对端进程。
+
+3. 重新执行一次跨节点 Copy 并校验数据，确认日志中不再出现 `261`、`128103` 或 `no direct provider link`。
+
+**说明**
+
+重试 IO 或等待端口恢复不能使已进入错误态的 QP 自愈；linkdown 恢复后必须按上述步骤重建数据面会话。该问题与运行环境和 MemFabric 版本无关，当前版本均存在。
+
+**相关问题**
+
+`device_urma` 的同类问题见 [4.2.3 网卡 linkdown 后 device_urma 无法自愈](#urma-linkdown-no-selfheal)。
+
 <a id="device-urma"></a>
 
 ## 4. Device URMA
@@ -952,6 +1010,31 @@ URMA 通道默认使用 QoS 0，传输优先级较低。网络繁忙、存在高
 ```bash
 export MF_DEVICE_UB_QOS=4
 ```
+
+<a id="urma-linkdown-no-selfheal"></a>
+
+#### 4.2.3 网卡 linkdown 后 device_urma 无法自愈
+
+**问题现象**
+
+运行期数据面网卡 linkdown 后再 linkup，端口状态和上层健康检查可能恢复，但跨节点 Copy 持续失败，重启相关进程前不会恢复。典型日志：
+
+```text
+device_urma batch notify synchronize failed, waitRet: ... syncRet: 107020
+device_urma stream aborted on peer fault, treat as recoverable
+```
+
+**问题根因**
+
+`device_urma` 只在建链阶段创建 channel，运行期没有端口 down/up 监控，也没有传输错误后重建 channel 的流程；linkup 只恢复物理端口，已损坏的 channel 不会自愈。
+
+**解决方法**
+
+无法通过重试 IO 恢复。恢复步骤（重启相关进程、重新 Join 和导入内存）与 `device_rdma` 相同，详见 [3.2.3 网卡 linkdown 后 device_rdma 无法自愈](#rdma-linkdown-no-selfheal)。
+
+**说明**
+
+该问题与运行环境和 MemFabric 版本无关，当前版本均存在。
 
 <a id="maintenance"></a>
 
