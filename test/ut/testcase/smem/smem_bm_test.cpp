@@ -24,6 +24,7 @@
 #include "smem_bm.h"
 #include "hybm_big_mem.h"
 #include "smem_types.h"
+#include "smem_last_error.h"
 #include "ut_barrier_util.h"
 #include "hybm.h"
 
@@ -1342,6 +1343,120 @@ TEST_F(SmemBmTest, smem_batch_copy_success)
     free(mockHost);
 
     smem_bm_destroy(handle);
+}
+
+class SmemBmProviderCopyTest : public SmemBmTest {
+protected:
+    void SetUp() override
+    {
+        SmemBmTest::SetUp();
+        handle = MockInitAndCreateHandle(K_UT_ENTRY_ID_BATCH_COPY);
+        ASSERT_NE(handle, nullptr);
+        entry = static_cast<SmemBmEntry *>(handle);
+        entry->inited_ = true;
+        entry->joined_ = true;
+        entry->hostGva_ = localPool;
+        entry->coreOptions_.maxDRAMSize = K_GVA_SIZE;
+        entry->coreOptions_.rankCount = K_UT_WORLD_SIZE;
+        entry->coreOptions_.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
+        entry->coreOptions_.clusterRole = HYBM_CLUSTER_ROLE_PROVIDER;
+        entry->coreOptions_.bmDataOpType =
+            static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA);
+    }
+
+    void TearDown() override
+    {
+        smem_bm_destroy(handle);
+        SmemBmTest::TearDown();
+    }
+
+    smem_bm_t handle = nullptr;
+    SmemBmEntry *entry = nullptr;
+    void *localPool = reinterpret_cast<void *>(K_UT_TEST_ADDR);
+    void *peerPool = reinterpret_cast<void *>(K_UT_TEST_ADDR + K_GVA_SIZE);
+    smem_copy_params pull{peerPool, localPool, K_COPY_SIZE, nullptr};
+    smem_batch_copy_params push{&localPool, &peerPool, &K_COPY_SIZE, 1U, nullptr};
+};
+
+TEST_F(SmemBmProviderCopyTest, RejectsClientReadsAndWritesBeforeDispatch)
+{
+    MOCKER(hybm_data_copy).expects(never());
+    MOCKER(hybm_data_batch_copy).expects(never());
+    constexpr hybm_data_op_type protocols[] = {
+        HYBM_DOP_TYPE_DEVICE_RDMA,
+        static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_RDMA),
+        static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_DEVICE_URMA),
+        static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_HOST_SHM | HYBM_DOP_TYPE_HOST_RDMA),
+    };
+    SmLastError::GetAndClearCode(true);
+    for (auto protocol : protocols) {
+        SCOPED_TRACE(static_cast<uint32_t>(protocol));
+        entry->coreOptions_.bmDataOpType = protocol;
+        for (auto type : {SMEMB_COPY_L2G, SMEMB_COPY_G2L, SMEMB_COPY_G2H, SMEMB_COPY_H2G, SMEMB_COPY_L2GH,
+                          SMEMB_COPY_GH2L, SMEMB_COPY_GH2H, SMEMB_COPY_H2GH}) {
+            SCOPED_TRACE(static_cast<uint32_t>(type));
+            EXPECT_EQ(smem_bm_copy(handle, &pull, type, 0U), SMEM_INVALID_PARAM);
+            EXPECT_EQ(SmLastError::GetAndClearCode(true), SMEM_INVALID_PARAM);
+            EXPECT_EQ(smem_bm_copy_batch(handle, &push, type, 0U), SMEM_INVALID_PARAM);
+            EXPECT_EQ(SmLastError::GetAndClearCode(true), SMEM_INVALID_PARAM);
+        }
+    }
+}
+
+TEST_F(SmemBmProviderCopyTest, AllowsSynchronousUrmaMigration)
+{
+    for (auto type : {SMEMB_COPY_G2G, SMEMB_COPY_AUTO}) {
+        auto direction = type == SMEMB_COPY_G2G ? HYBM_GLOBAL_HOST_TO_GLOBAL_HOST : HYBM_DATA_COPY_DIRECTION_AUTO;
+        MOCKER(hybm_data_copy).expects(exactly(2)).with(any(), any(), eq(direction)).will(returnValue(BM_OK));
+        MOCKER(hybm_data_batch_copy).expects(once()).with(any(), any(), eq(direction)).will(returnValue(BM_OK));
+        smem_copy_params write{localPool, peerPool, K_COPY_SIZE, nullptr};
+        EXPECT_EQ(smem_bm_copy(handle, &pull, type, 0U), SMEM_OK);
+        EXPECT_EQ(smem_bm_copy(handle, &write, type, 0U), SMEM_OK);
+        EXPECT_EQ(smem_bm_copy_batch(handle, &push, type, 0U), SMEM_OK);
+    }
+}
+
+TEST_F(SmemBmProviderCopyTest, RejectsUnsupportedMigrationBeforeDispatch)
+{
+    MOCKER(hybm_data_copy).expects(never());
+    MOCKER(hybm_data_batch_copy).expects(never());
+    EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2G, ASYNC_COPY_FLAG), SMEM_INVALID_PARAM);
+    push.stream = handle;
+    EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_G2G, SMEM_BM_FLAG_USE_EXTERNAL_STREAM), SMEM_INVALID_PARAM);
+    entry->coreOptions_.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2G, 0U), SMEM_INVALID_PARAM);
+    EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_AUTO, 0U), SMEM_INVALID_PARAM);
+}
+
+TEST_F(SmemBmProviderCopyTest, RejectsAutoWithLocalBufferBeforeDispatch)
+{
+    MOCKER(hybm_data_copy).expects(never());
+    MOCKER(hybm_data_batch_copy).expects(never());
+    char buffer[K_COPY_SIZE]{};
+    pull.dest = buffer;
+    void *sources[] = {localPool, buffer};
+    void *destinations[] = {peerPool, peerPool};
+    const uint64_t sizes[] = {K_COPY_SIZE, K_COPY_SIZE};
+    smem_batch_copy_params mixed{sources, destinations, sizes, 2U, nullptr};
+    for (auto type : {SMEMB_COPY_AUTO, SMEMB_COPY_G2G}) {
+        EXPECT_EQ(smem_bm_copy(handle, &pull, type, 0U), SMEM_INVALID_PARAM);
+        SmLastError::GetAndClearCode(true);
+        EXPECT_EQ(smem_bm_copy_batch(handle, &mixed, type, 0U), SMEM_INVALID_PARAM);
+        EXPECT_EQ(SmLastError::GetAndClearCode(true), SMEM_INVALID_PARAM);
+    }
+}
+
+TEST_F(SmemBmProviderCopyTest, ProxyAndInProcessRankCanInitiateCopy)
+{
+    MOCKER(hybm_data_copy).expects(exactly(2)).will(returnValue(BM_OK));
+    MOCKER(hybm_data_batch_copy).expects(exactly(2)).will(returnValue(BM_OK));
+    entry->coreOptions_.clusterRole = HYBM_CLUSTER_ROLE_PROXY;
+    EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2H, 0U), SMEM_OK);
+    EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_H2GH, 0U), SMEM_OK);
+    entry->coreOptions_.deploymentMode = HYBM_DEPLOYMENT_MODE_IN_PROCESS;
+    entry->coreOptions_.clusterRole = HYBM_CLUSTER_ROLE_DEFAULT;
+    EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2H, 0U), SMEM_OK);
+    EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_H2GH, 0U), SMEM_OK);
 }
 
 TEST_F(SmemBmTest, smem_bm_copy_batch_not_joined)

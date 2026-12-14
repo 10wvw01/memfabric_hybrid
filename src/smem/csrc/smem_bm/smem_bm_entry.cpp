@@ -478,6 +478,25 @@ Result SmemBmEntry::CheckJoined() const
     return SM_OK;
 }
 
+bool SmemBmEntry::IsStandaloneProvider() const
+{
+    return coreOptions_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
+           coreOptions_.clusterRole == HYBM_CLUSTER_ROLE_PROVIDER;
+}
+
+Result SmemBmEntry::CheckProviderCopy(hybm_data_copy_direction direction, void *stream, uint32_t flags) const
+{
+    if ((coreOptions_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U && direction == HYBM_GLOBAL_HOST_TO_GLOBAL_HOST &&
+        stream == nullptr && flags == 0U) {
+        return SM_OK;
+    }
+    SM_LOG_AND_SET_LAST_ERROR_CODE(SMEM_INVALID_PARAM,
+                                   "Standalone Provider only supports synchronous Device URMA G2G copies, rankId="
+                                       << coreOptions_.rankId << ", bmDataOpType=" << coreOptions_.bmDataOpType
+                                       << ", direction=" << direction << ", flags=" << flags);
+    return SMEM_INVALID_PARAM;
+}
+
 hybm_data_copy_direction SmemBmEntry::TransToHybmDirection(const smem_bm_copy_type &smemDirect, const void *src,
                                                            uint64_t srcSize, const void *dest, uint64_t destSize)
 {
@@ -537,6 +556,10 @@ Result SmemBmEntry::DataCopy(const void *src, void *dest, uint64_t size, smem_bm
 
     hybm_data_copy_direction direct =
         (t == SMEMB_COPY_AUTO) ? HYBM_DATA_COPY_DIRECTION_AUTO : TransToHybmDirection(t, src, size, dest, size);
+    if (IsStandaloneProvider()) {
+        const auto direction = t == SMEMB_COPY_AUTO ? TransToHybmDirection(t, src, size, dest, size) : direct;
+        SM_RETURN_IT_IF_NOT_OK(CheckProviderCopy(direction, stream, flags));
+    }
     if (direct == HYBM_DATA_COPY_DIRECTION_BUTT) {
         SM_LOG_ERROR("Failed to trans to hybm direct, smem direct: " << t << " src: " << src << " dest: " << dest);
         return SM_INVALID_PARAM;
@@ -633,6 +656,16 @@ Result SmemBmEntry::DataCopyBatch(smem_batch_copy_params *params, smem_bm_copy_t
                                           ? HYBM_DATA_COPY_DIRECTION_AUTO
                                           : TransToHybmDirection(t, params->sources[0], params->dataSizes[0],
                                                                  params->destinations[0], params->dataSizes[0]);
+    if (IsStandaloneProvider()) {
+        for (uint32_t i = 0; i < params->batchSize; ++i) {
+            auto direction = direct;
+            if (i != 0U || t == SMEMB_COPY_AUTO) {
+                const auto size = params->dataSizes[i];
+                direction = TransToHybmDirection(t, params->sources[i], size, params->destinations[i], size);
+            }
+            SM_RETURN_IT_IF_NOT_OK(CheckProviderCopy(direction, params->stream, flags));
+        }
+    }
     if (direct == HYBM_DATA_COPY_DIRECTION_BUTT) {
         SM_LOG_ERROR("Failed to trans to hybm direct, smem direct: " << t << " src: " << params->sources[0]
                                                                      << " dest: " << params->destinations[0]);

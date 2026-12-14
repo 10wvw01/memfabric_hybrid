@@ -120,6 +120,8 @@ private:
 
     smem_bm_mem_type GetHybmMemTypeFromGva(const void *addr, uint64_t size);
     Result CheckJoined() const;
+    bool IsStandaloneProvider() const;
+    Result CheckProviderCopy(hybm_data_copy_direction direction, void *stream, uint32_t flags) const;
     hybm_data_copy_direction TransToHybmDirection(const smem_bm_copy_type &smemDirect, const void *src,
                                                   uint64_t srcSize, const void *dest, uint64_t destSize);
     int SetupGroupManagerCallbacks() noexcept;
