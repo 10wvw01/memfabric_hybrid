@@ -14,7 +14,7 @@ def memfabric_deps():
         git_repository,
         name = "hcom",
         remote = "https://atomgit.com/openeuler/ubs-comm.git",
-        tag = "tag_release_20260930_1",
+        branch = "br_release_20260930",
     )
 
     version_repo(
