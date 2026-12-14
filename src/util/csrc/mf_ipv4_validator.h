@@ -5,12 +5,17 @@
 #define MEMFABRIC_HYBRID_IPV4_VALIDATOR_H
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <cerrno>
 #include <climits>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include "mf_out_logger.h"
 #include "mf_str_util.h"
 
 namespace ock {
@@ -190,6 +195,29 @@ public:
         return addr_len_;
     }
 
+    [[nodiscard]] socklen_t GetBindAddress(sockaddr_storage &address)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!initialized_) {
+            MF_OUT_LOG("[MF ", ERROR_LEVEL, "cannot get bind address from an uninitialized parser");
+            return 0;
+        }
+        address = storage_;
+        if (is_ipv6_) {
+            auto *addr6 = reinterpret_cast<sockaddr_in6 *>(&address);
+            if (IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr)) {
+                addr6->sin6_scope_id = ResolveLinkLocalScopeId(addr6->sin6_addr, ip_, port_);
+                if (addr6->sin6_scope_id == 0) {
+                    MF_OUT_LOG("[MF ", ERROR_LEVEL,
+                               "could not resolve the local interface for IPv6 bind, ip: " << ip_
+                                                                                           << ", port: " << port_);
+                    return 0;
+                }
+            }
+        }
+        return addr_len_;
+    }
+
     [[nodiscard]] std::string GetProtocol()
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -223,6 +251,10 @@ public:
             }
             addr6->sin6_family = AF_INET6;
             addr6->sin6_port = htons(port);
+            if (IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr)) {
+                // Preserve same-host connections when the peer address belongs to a local interface.
+                addr6->sin6_scope_id = ResolveLinkLocalScopeId(addr6->sin6_addr, peerIp, port);
+            }
             return {reinterpret_cast<const sockaddr *>(&peerStorage), sizeof(sockaddr_in6)};
         }
         auto *addr4 = reinterpret_cast<struct sockaddr_in *>(&peerStorage);
@@ -319,6 +351,39 @@ private:
         addr4->sin_family = AF_INET;
         addr4->sin_port = htons(port_);
         return true;
+    }
+
+    [[nodiscard]] static uint32_t ResolveLinkLocalScopeId(const in6_addr &ip, const std::string &ipText, uint16_t port)
+    {
+        struct ifaddrs *ifaddr = nullptr;
+        if (getifaddrs(&ifaddr) != 0) {
+            const auto error = errno;
+            MF_OUT_LOG("[MF ", ERROR_LEVEL,
+                       "getifaddrs failed, ip: " << ipText << ", port: " << port << ", errno: " << error);
+            return 0;
+        }
+
+        uint32_t scopeId = 0;
+        for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+            if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET6) {
+                continue;
+            }
+            const auto *addr6 = reinterpret_cast<const struct sockaddr_in6 *>(ifa->ifa_addr);
+            if (std::memcmp(&addr6->sin6_addr, &ip, sizeof(ip)) != 0) {
+                continue;
+            }
+            scopeId = if_nametoindex(ifa->ifa_name);
+            if (scopeId != 0) {
+                break;
+            }
+            const auto error = errno;
+            MF_OUT_LOG("[MF ", ERROR_LEVEL,
+                       "if_nametoindex failed, interface: " << ifa->ifa_name << ", ip: " << ipText << ", port: " << port
+                                                            << ", errno: " << error);
+        }
+
+        freeifaddrs(ifaddr);
+        return scopeId;
     }
 
     std::mutex mutex_{};

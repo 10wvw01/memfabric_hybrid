@@ -11,6 +11,12 @@
 */
 #include <gtest/gtest.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+
+#include <algorithm>
+#include <cctype>
+#include <string>
 
 #include "mf_ipv4_validator.h"
 
@@ -20,6 +26,63 @@ using ock::mf::NetValidator;
 namespace {
 constexpr uint16_t TEST_PORT_MAX = 65535;
 constexpr uint16_t TEST_PORT_MIN = 1024;
+constexpr uint16_t TEST_PORT_IPV6_SCOPE = 8080;
+
+bool IsLocalIpv6Address(const std::string &ip)
+{
+    struct ifaddrs *ifaddr = nullptr;
+    if (getifaddrs(&ifaddr) != 0) {
+        return false;
+    }
+    bool found = false;
+    for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET6) {
+            continue;
+        }
+        char text[INET6_ADDRSTRLEN] = {};
+        const auto *addr6 = reinterpret_cast<const struct sockaddr_in6 *>(ifa->ifa_addr);
+        if (inet_ntop(AF_INET6, &addr6->sin6_addr, text, sizeof(text)) == nullptr) {
+            continue;
+        }
+        if (ip == text) {
+            found = true;
+            break;
+        }
+    }
+    freeifaddrs(ifaddr);
+    return found;
+}
+
+// 取本机已配置的链路本地地址及其网卡索引；环境没有时返回 false，调用方应跳过用例。
+bool FindLocalLinkLocalIp(std::string &ip, uint32_t &scopeId)
+{
+    struct ifaddrs *ifaddr = nullptr;
+    if (getifaddrs(&ifaddr) != 0) {
+        return false;
+    }
+    bool found = false;
+    for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET6) {
+            continue;
+        }
+        const auto *addr6 = reinterpret_cast<const struct sockaddr_in6 *>(ifa->ifa_addr);
+        if (!IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr)) {
+            continue;
+        }
+        char text[INET6_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET6, &addr6->sin6_addr, text, sizeof(text)) == nullptr) {
+            continue;
+        }
+        ip = text;
+        scopeId = if_nametoindex(ifa->ifa_name);
+        found = scopeId != 0;
+        if (found) {
+            break;
+        }
+    }
+    freeifaddrs(ifaddr);
+    return found;
+}
 } // namespace
 
 class MFUrlParserTest : public testing::Test {
@@ -617,4 +680,56 @@ TEST_F(MFUrlParserTest, NoRegexDependency)
     std::string port;
     EXPECT_TRUE(NetValidator::ParseNicUrl("tcp://1.2.3.4:5678", p, ip, m, port));
     EXPECT_EQ(port, "5678");
+}
+
+TEST_F(MFUrlParserTest, LinkLocalIpv6BindAndLocalPeerUseInterfaceIndex)
+{
+    std::string linkLocalIp;
+    uint32_t scopeId = 0;
+    if (!FindLocalLinkLocalIp(linkLocalIp, scopeId)) {
+        GTEST_SKIP() << "no link-local ipv6 address configured on this host";
+    }
+
+    auto uppercaseIp = linkLocalIp;
+    std::transform(uppercaseIp.begin(), uppercaseIp.end(), uppercaseIp.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    ASSERT_NE(uppercaseIp, linkLocalIp);
+
+    for (const auto &ip : {linkLocalIp, uppercaseIp}) {
+        SCOPED_TRACE(ip);
+        UrlParser parser;
+        ASSERT_TRUE(parser.Initialize("tcp://[" + ip + "]:" + std::to_string(TEST_PORT_IPV6_SCOPE)));
+        sockaddr_storage bindAddress{};
+        ASSERT_EQ(parser.GetBindAddress(bindAddress), sizeof(sockaddr_in6));
+        EXPECT_EQ(reinterpret_cast<const sockaddr_in6 *>(&bindAddress)->sin6_scope_id, scopeId);
+
+        const auto peer = parser.GetPeerAddress(ip, TEST_PORT_IPV6_SCOPE);
+        ASSERT_NE(peer.first, nullptr);
+        EXPECT_EQ(reinterpret_cast<const sockaddr_in6 *>(peer.first)->sin6_scope_id, scopeId);
+    }
+}
+
+TEST_F(MFUrlParserTest, NonLocalLinkLocalIpv6ParsesButCannotBind)
+{
+    const std::string absentIp = "fe80::ffff:ffff:ffff:fffe";
+    if (IsLocalIpv6Address(absentIp)) {
+        GTEST_SKIP() << "candidate address unexpectedly exists on this host";
+    }
+
+    UrlParser parser;
+    ASSERT_TRUE(parser.Initialize("tcp://[" + absentIp + "]:" + std::to_string(TEST_PORT_IPV6_SCOPE)));
+    sockaddr_storage bindAddress{};
+    EXPECT_EQ(parser.GetBindAddress(bindAddress), 0U);
+    const auto peer = parser.GetPeerAddress(absentIp, TEST_PORT_IPV6_SCOPE);
+    ASSERT_NE(peer.first, nullptr);
+    EXPECT_EQ(reinterpret_cast<const sockaddr_in6 *>(peer.first)->sin6_scope_id, 0U);
+}
+
+TEST_F(MFUrlParserTest, InitializeIpv6GlobalScopeIdStaysZero)
+{
+    UrlParser parser;
+    ASSERT_TRUE(parser.Initialize("tcp://[2001:db8::1]:" + std::to_string(TEST_PORT_IPV6_SCOPE)));
+    sockaddr_storage bindAddress{};
+    ASSERT_EQ(parser.GetBindAddress(bindAddress), sizeof(sockaddr_in6));
+    EXPECT_EQ(reinterpret_cast<const sockaddr_in6 *>(&bindAddress)->sin6_scope_id, 0U);
 }

@@ -33,6 +33,13 @@ std::string BuildListenUrl(const std::string &ip, uint16_t port)
     }
     return "tcp://" + ip + ":" + std::to_string(port);
 }
+
+socklen_t ResolveListenAddress(const std::string &ip, uint16_t port, sockaddr_storage &address)
+{
+    auto &mgr = mf::SocketAddressParserMgr::getInstance();
+    auto parser = mgr.CreateParser(BuildListenUrl(ip, port));
+    return parser == nullptr ? 0 : parser->GetBindAddress(address);
+}
 } // namespace
 
 Result AccTcpListener::Start() noexcept
@@ -44,15 +51,12 @@ Result AccTcpListener::Start() noexcept
 
     VALIDATE_RETURN(connHandler_ != nullptr, "connection handler not initialized", ACC_ERROR);
 
-    // 必须按本 listener 自己的 ip:port 解析地址：HA 主备场景下同一端口会先后出现不同 IP 的 parser，
-    // 若按端口复用会 bind 到其它节点的 IP，报 "Cannot assign requested address"(EADDRNOTAVAIL)，
-    // 本节点永远无法成为 leader。parser 管理器按完整 url（ip+port）缓存，不会出现该问题。
-    auto &mgr = mf::SocketAddressParserMgr::getInstance();
-    auto parser = mgr.CreateParser(BuildListenUrl(listenIp_, listenPort_));
-    VALIDATE_RETURN(parser != nullptr, "parser not initialized", ACC_ERROR);
+    sockaddr_storage address{};
+    const auto addrLen = ResolveListenAddress(listenIp_, listenPort_, address);
+    VALIDATE_RETURN(addrLen != 0, "Failed to resolve listen address for " << NameAndPort(), ACC_ERROR);
 
     /* create socket */
-    auto tmpFD = ::socket(parser->GetAddressFamily(), SOCK_STREAM, 0);
+    auto tmpFD = ::socket(address.ss_family, SOCK_STREAM, 0);
     if (tmpFD < 0) {
         LOG_ERROR("Failed to create listen socket, error " << strerror(errno)
                                                            << ", please check if running of fd limit");
@@ -69,7 +73,7 @@ Result AccTcpListener::Start() noexcept
         }
     }
 
-    if (::bind(tmpFD, parser->GetSockAddr(), parser->GetAddrLen()) < 0 || ::listen(tmpFD, 200L) < 0) {
+    if (::bind(tmpFD, reinterpret_cast<const sockaddr *>(&address), addrLen) < 0 || ::listen(tmpFD, 200L) < 0) {
         auto errorNum = errno;
         SafeCloseFd(tmpFD);
         if (errorNum == EADDRINUSE) {
