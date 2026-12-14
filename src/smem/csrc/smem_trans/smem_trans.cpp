@@ -101,8 +101,8 @@ SMEM_API void smem_trans_uninit(uint32_t flags)
     WriteGuard transLock(g_smemTransMutex_);
 
     SmemTransEntryManager::Instance().UnInitialize();
-    hybm_uninit();
     ock::smem::StoreFactory::DestroyStoreAll(false);
+    hybm_uninit();
     g_smemTransInited = false;
     SM_LOG_TRACE("smem_trans_uninit finished");
 }
