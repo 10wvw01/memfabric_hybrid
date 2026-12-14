@@ -324,6 +324,9 @@ int32_t MockAclrtSynchronizeStream(void *)
 int32_t MockAclrtMemcpyBatch(void **dsts, size_t *destMax, void **srcs, size_t *sizes, size_t numBatches,
                              aclrtMemcpyBatchAttr *, size_t *, size_t, size_t *)
 {
+    if (numBatches > 4096U) {
+        return BM_INVALID_PARAM;
+    }
     for (size_t i = 0; i < numBatches; ++i) {
         EXPECT_GE(destMax[i], sizes[i]);
         std::memcpy(dsts[i], srcs[i], sizes[i]);
@@ -677,6 +680,7 @@ TEST_F(HybmDataOpDeviceUrmaTest, MultiRankLocalOnlyDoesNotSubmitRemote)
     batch.options.groupMap.erase({LOCAL_RANK, REMOTE_RANK});
 
     EXPECT_EQ(dataOp->BatchDataCopy(batch.params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, batch.options), BM_OK);
+    EXPECT_TRUE(tm->multiRankBatchSizes.empty());
     EXPECT_EQ(tm->multiRankSubmitCount, 0U);
     EXPECT_EQ(tm->synchronizeCount, 0U);
     EXPECT_EQ(std::memcmp(batch.localDestination, batch.localSource, MixedRankBatch::COPY_SIZE), 0);
@@ -717,6 +721,59 @@ TEST_F(HybmDataOpDeviceUrmaTest, BatchDataCopyAllLocalDirectionsSucceed)
     for (auto direction : directions) {
         ExpectLocalBatchCopy(*dataOp, direction);
     }
+}
+
+TEST_F(HybmDataOpDeviceUrmaTest, BatchDataCopyLocalWithoutTransport)
+{
+    TestDataOpDeviceURMA localOp(LOCAL_RANK, nullptr);
+    ASSERT_EQ(localOp.Initialize(), BM_OK);
+
+    ExpectLocalBatchCopy(localOp, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST);
+    ExpectLocalBatchCopy(localOp, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE);
+}
+
+TEST_F(HybmDataOpDeviceUrmaTest, LocalBatchSynchronizesOnceAndLimitsOnlyAclFallback)
+{
+    constexpr uint32_t batchSize = 8193U;
+    std::vector<char> src(batchSize, 'a');
+    std::vector<char> dst(batchSize);
+    std::vector<void *> sources(batchSize);
+    std::vector<void *> destinations(batchSize);
+    std::vector<uint64_t> sizes(batchSize, 1U);
+    ExtOptions options{};
+    auto &indices = options.groupMap[{LOCAL_RANK, LOCAL_RANK}];
+    for (uint32_t i = 0; i < batchSize; ++i) {
+        sources[i] = &src[i];
+        destinations[i] = &dst[i];
+        indices.push_back(i);
+    }
+    hybm_batch_copy_params params{sources.data(), destinations.data(), sizes.data(), batchSize};
+    uint32_t syncCount = 0;
+    options.stream = &syncCount;
+    AscendRtApi().pAclrtSynchronizeStream_ = [](void *stream) -> int32_t {
+        ++*static_cast<uint32_t *>(stream);
+        return BM_OK;
+    };
+    ASSERT_EQ(dataOp->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
+    EXPECT_EQ(syncCount, 1U);
+    EXPECT_EQ(dst, src);
+
+    AscendRtApi().pAclrtMemcpyAsync_ = MockAclrtMemcpyAsyncFailed;
+    std::memset(dst.data(), 0, dst.size());
+    src[4096] = 'b';
+    src.back() = 'c';
+    ASSERT_EQ(dataOp->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
+    EXPECT_EQ(dst, src);
+}
+
+TEST_F(HybmDataOpDeviceUrmaTest, BatchDataCopyRejectsRemoteEntriesWithoutTransport)
+{
+    TestDataOpDeviceURMA localOp(LOCAL_RANK, nullptr);
+    ASSERT_EQ(localOp.Initialize(), BM_OK);
+
+    MixedRankBatch batch;
+    EXPECT_EQ(localOp.BatchDataCopy(batch.params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, batch.options), BM_NOT_INITIALIZED);
+    EXPECT_EQ(batch.localDestination[0], '\0');
 }
 
 TEST_F(HybmDataOpDeviceUrmaTest, BatchDataCopyDefaultUsesDataCopyWhenLocalMemoryIsNotRegistered)

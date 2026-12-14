@@ -13,6 +13,7 @@
 #include "urma_proxy_transport_manager.h"
 
 #include <sys/mman.h>
+#include <algorithm>
 #include <cstdint>
 #include <new>
 
@@ -605,35 +606,35 @@ Result DataOpDeviceURMA::BatchDataCopyLocalAsync(hybm_batch_copy_params &params,
 Result DataOpDeviceURMA::BatchDataCopyLocalBatch(hybm_batch_copy_params &params, int32_t direction,
                                                  const ExtOptions &options) noexcept
 {
-    uint32_t batchNum = params.batchSize;
-    std::vector<aclrtMemcpyBatchAttr> attrs(batchNum);
-    std::vector<size_t> attrsIds(batchNum);
-    std::vector<size_t> sizes(batchNum);
-    size_t idx = 0;
-    auto deviceLoc = aclrtMemLocation{static_cast<uint32_t>(HybmGetInitDeviceId()),
-                                      aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
-    auto hostLoc = aclrtMemLocation{0, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
-    for (size_t i = 0; i < batchNum; i++) {
-        if (direction == ACL_MEMCPY_HOST_TO_DEVICE) {
-            attrs[i] = aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}};
-        } else {
-            attrs[i] = aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
-        }
-        attrsIds[i] = idx++;
-        sizes[i] = params.dataSizes[i];
-    }
-    size_t fail_idx = 0;
     TP_TRACE_BEGIN(TP_HYBM_URMA_BATCH_DATA_COPY_LOCAL_ASYNC);
     auto ret = BatchDataCopyLocalAsync(params, direction, options);
     TP_TRACE_END(TP_HYBM_URMA_BATCH_DATA_COPY_LOCAL_ASYNC, ret);
-
-    if (ret != 0) {
-        TP_TRACE_BEGIN(TP_HYBM_URMA_ACLRT_MEMCPY_BATCH);
-        ret = VendorApi::Api()->MemcpyBatch(params.destinations, sizes.data(), params.sources, sizes.data(),
-                                            sizes.size(), attrs.data(), attrsIds.data(), attrs.size(), &fail_idx);
-        TP_TRACE_END(TP_HYBM_URMA_ACLRT_MEMCPY_BATCH, ret);
+    if (ret == BM_OK) {
+        return BM_OK;
     }
-    return ret;
+
+    constexpr uint32_t batchCap = 4096U;
+    const aclrtMemLocation deviceLoc{static_cast<uint32_t>(HybmGetInitDeviceId()),
+                                     aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
+    const aclrtMemLocation hostLoc{0, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
+    auto attr = direction == ACL_MEMCPY_HOST_TO_DEVICE ? aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}}
+                                                       : aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
+    size_t attrIndex = 0;
+    size_t failIndex = 0;
+    std::vector<size_t> sizes(std::min(batchCap, params.batchSize));
+    for (uint32_t offset = 0; offset < params.batchSize;) {
+        const auto count = std::min(batchCap, params.batchSize - offset);
+        std::copy_n(params.dataSizes + offset, count, sizes.begin());
+        TP_TRACE_BEGIN(TP_HYBM_URMA_ACLRT_MEMCPY_BATCH);
+        ret = VendorApi::Api()->MemcpyBatch(params.destinations + offset, sizes.data(), params.sources + offset,
+                                            sizes.data(), count, &attr, &attrIndex, 1, &failIndex);
+        TP_TRACE_END(TP_HYBM_URMA_ACLRT_MEMCPY_BATCH, ret);
+        if (ret != BM_OK) {
+            return ret;
+        }
+        offset += count;
+    }
+    return BM_OK;
 }
 
 Result DataOpDeviceURMA::CopyMultiRankLocal(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
@@ -710,10 +711,10 @@ Result DataOpDeviceURMA::CopyMultiRankUnregistered(hybm_batch_copy_params &param
 Result DataOpDeviceURMA::BatchDataCopyMultiRank(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                                 const ExtOptions &options) noexcept
 {
-    if (params.batchSize == 0 || params.sources == nullptr || params.destinations == nullptr ||
-        params.dataSizes == nullptr) {
-        BM_LOG_ERROR("invalid multi-rank batch params, batchSize: " << params.batchSize);
-        return BM_INVALID_PARAM;
+    if (transportManager_ == nullptr) {
+        BM_LOG_ERROR("URMA transport is unavailable for remote batch copy, localRank: "
+                     << rankId_ << " groupNum: " << options.groupMap.size() << " direction: " << direction);
+        return BM_NOT_INITIALIZED;
     }
     //按照kernel一次可以下发的最大数切分
     const uint32_t sliceCount = (params.batchSize - 1U) / HCOMM_BATCH_TRANSFER_MAX_DESC_NUM + 1U;
@@ -900,8 +901,17 @@ Result DataOpDeviceURMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data
         return BM_INVALID_PARAM;
     }
 
+    if (params.batchSize == 0 || params.sources == nullptr || params.destinations == nullptr ||
+        params.dataSizes == nullptr) {
+        BM_LOG_ERROR("invalid multi-rank batch params, batchSize: " << params.batchSize);
+        return BM_INVALID_PARAM;
+    }
+
     TP_TRACE_BEGIN(TP_HYBM_URMA_BATCH_MULTI_RANK);
-    auto ret = BatchDataCopyMultiRank(params, direction, options);
+    const auto localGroup = options.groupMap.find({rankId_, rankId_});
+    const bool localOnly = options.groupMap.size() == 1 && localGroup != options.groupMap.end();
+    auto ret = localOnly ? CopyMultiRankLocal(params, direction, options, localGroup->second)
+                         : BatchDataCopyMultiRank(params, direction, options);
     TP_TRACE_END(TP_HYBM_URMA_BATCH_MULTI_RANK, ret);
     return ret;
 }
