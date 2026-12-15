@@ -116,6 +116,7 @@ private:
     Result LoadKfcChannel(aclrtFuncHandle &fh); /* KFC 通道装载(临时 json→mode=0 加载→句柄) */
     /* 成功提交后sync返回507018表示结果未确认，由部署/清理调用方检查实际状态。 */
     Result KfcExec(const std::string &cmd);
+    Result RunKfcCommand(const std::string &cmd);
     Result VerifyDeployment(const std::string &hostSo);
     Result CheckDeploymentResult(const void *bytes, size_t size, bool allowPresent = false);
     Result CopyToSearchPath(const std::string &deviceSoName, uint64_t soSize); /* 提交设备内复制 */
@@ -146,7 +147,6 @@ private:
     aclrtBinHandle binHandle_{nullptr};   /* AICPU kernel 二进制句柄 */
     aclrtFuncHandle funcHandle_{nullptr}; /* HybmSdmaOrchEpoch 函数句柄 */
     aclrtBinHandle custBinHandle_{nullptr}; /* CUST 迁移句柄(保活: 持至进程退出) */
-    aclrtFuncHandle kfcFuncHandle_{nullptr}; /* KFC 通道句柄缓存(首次装载后复用, 免每次部署重装) */
     std::atomic<bool> ready_{false};       /* 就绪标志(原子: 无锁读与锁内写并发) */
     std::atomic<uint64_t> workspace_{0};   /* 工作区设备地址(原子: 同上) */
     std::atomic<bool> stopFlag_{false};    /* 监督线程退出标志(StopEpoch 置位) */
