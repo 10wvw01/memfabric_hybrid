@@ -12,7 +12,7 @@
 - `D` = 本地 HBM，`H` = 本地主机内存；`rD` = 对端 HBM，`rH` = 对端 DRAM。
 - 写方向 4 个：`D2rD`、`D2rH`、`H2rD`、`H2rH`；读方向 4 个：`rD2D`、`rH2D`、`rD2H`、`rH2H`。
 - BM 默认跑全部 8 个方向；Trans 默认只测 `D2rD`、`D2rH`、`rD2D`、`rH2D`，可用 `--direction all` 测全部方向。
-  `host_shm` 只支持对端 DRAM，默认只跑 `D2rH`、`H2rH`、`rH2D`、`rH2H`。
+  host 协议（`host_shm`、`host_rdma`、`host_urma`、`host_tcp`）只能访问对端 DRAM，默认只跑`D2rH`、`H2rH`、`rH2D`、`rH2H`。
   写方向由前一半卡发起，读方向由后一半卡发起，同一对卡轮流当发起端。
 
 ## 准备
@@ -53,13 +53,17 @@ mfcli benchmark trans --direction d2rd,rd2d --block-size 8M --batch-size 1500
 
 ## BM standalone 模式
 
-`--deployment-mode standalone` 启用 BM standalone 部署（A2 配 `device_rdma`，A5 配 `device_urma`）。
+`--deployment-mode standalone` 启用 BM standalone 部署（A2 配 `device_rdma`，A5 配 `device_urma`，
+各机型也可配 `host_rdma`）。
 每台机器启动一个提供 DRAM 的 Provider，每张选中的 NPU 启动一个 Proxy。
 支持单卡和奇数张卡。每个 Proxy 使用独立的 DRAM 分片，支持 `D2rH`（写）和 `rH2D`（读）。
 
 ```bash
 mfcli benchmark bm --deployment-mode standalone --protocol device_rdma --device 0
 mfcli benchmark bm --deployment-mode standalone --protocol device_urma --ip "tcp://<A_IP>:12060" --device 0-2
+# host_rdma：两台机器分别执行，--nic 填各自本机可达的网卡 IP
+mfcli benchmark bm --deployment-mode standalone --protocol host_rdma \
+    --nic "tcp://<本机IP>:10005" --ip "tcp://<A_IP>:12060" --device 0-2
 ```
 
 第一条命令在单机上访问本机 Provider。第二条命令在两台机器各执行一次，两端选卡数量须相同。
@@ -89,7 +93,7 @@ Trans 两端执行 `mfcli benchmark trans --ip "tcp://<A_IP>:12060"`。
 | --- | --- | --- |
 | `--backend` | `bm` | 兼容写法，推荐 `benchmark bm/trans`；两端后端必须一致 |
 | `--local-ip` | 按路由选择 | 仅 Trans：本机可绑定、对端可达的控制 IP；与传输 NIC 分开 |
-| `--direction` | BM：`all`；Trans：上述4方向 | `all`、`write`、`read`，或逗号列表如 `D2rD,rD2D`，不区分大小写 |
+| `--direction` | BM：`all`；host 协议：`D2rH,H2rH,rH2D,rH2H`；Trans：上述4方向 | `all`、`write`、`read`，或逗号列表如 `D2rD,rD2D`，不区分大小写 |
 | `--device` | 全部可见卡 | 要使用的卡，如 `2,3` 或 `0-3,6`；卡号是 `ASCEND_RT_VISIBLE_DEVICES` 下的序号 |
 | `--block-size` | BM：`16K:2M`；Trans：`16K:8M` | 单值 `2M`、列表 `4K,64K,1M`，或倍增区间 `16K:8M`；任意正值，上限 1G |
 | `--batch-size` | 自动 | 每次复制的块数；与显式 `--transfer-size` 互斥 |

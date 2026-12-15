@@ -240,7 +240,10 @@ def _add_benchmark_transport_args(benchmark):
         "--direction",
         type=str,
         default=None,
-        help="all, write, read, or a comma list (default: BM all; Trans D2rD,D2rH,rD2D,rH2D)",
+        help=(
+            "all, write, read, or a comma list (default: BM all; host protocols "
+            "D2rH,H2rH,rH2D,rH2H; Trans D2rD,D2rH,rD2D,rH2D)"
+        ),
     )
     benchmark.add_argument(
         "--device",

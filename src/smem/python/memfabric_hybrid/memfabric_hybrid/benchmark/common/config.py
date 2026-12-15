@@ -88,10 +88,13 @@ def _resolve_protocol(args):
 
 
 def validate_standalone_protocol(protocol):
+    # host_rdma uses the host NIC and does not depend on the NPU generation.
+    if protocol == "host_rdma":
+        return
     soc, generation = get_benchmark_soc()
     allowed = {"A2": ("device_rdma",), "A5": ("device_urma",)}
     if protocol not in allowed.get(generation, ()):
         raise ValueError(
             f"unsupported standalone protocol: soc={soc!r} generation={generation} protocol={protocol}; "
-            f"allowed protocols by generation: {allowed}"
+            f"allowed protocols by generation: {allowed}, or host_rdma"
         )

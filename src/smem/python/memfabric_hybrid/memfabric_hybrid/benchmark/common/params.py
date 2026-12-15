@@ -54,7 +54,7 @@ class Phase:
 
 ALL_PHASES = tuple(Phase(op, local, peer) for op in ("write", "read") for local, peer in _WRITE_PAIRS)
 _STANDALONE_PHASES = tuple(phase for phase in ALL_PHASES if phase.name in ("D2rH", "rH2D"))
-_HOST_SHM_PHASES = tuple(phase for phase in ALL_PHASES if phase.peer_mem == "host")
+_HOST_PEER_PHASES = tuple(phase for phase in ALL_PHASES if phase.peer_mem == "host")
 
 
 @dataclass(frozen=True)
@@ -305,8 +305,10 @@ def _resolve_phases(args, standalone, backend):
         if backend != "bm":
             raise ValueError("standalone deployment requires --backend bm")
         return parse_directions(args.direction or "all", _STANDALONE_PHASES)
-    if args.protocol == "host_shm":
-        return parse_directions(args.direction or "all", _HOST_SHM_PHASES)
+    # Host protocols can only target peer DRAM, so drop the peer-HBM directions by default instead of
+    # failing later during validation when the user does not pass --direction explicitly.
+    if args.protocol.startswith("host_"):
+        return parse_directions(args.direction or "all", _HOST_PEER_PHASES)
     return parse_directions(args.direction or ("D2rD,D2rH,rD2D,rH2D" if backend == "trans" else "all"))
 
 
@@ -392,6 +394,30 @@ def _validate_standalone_dram(params):
         )
 
 
+def _validate_standalone_host_nic(params):
+    # The Provider publishes its HCOM listen address from --nic, and both sides bind the HCOM service to it.
+    # Require a concrete local IPv4 address even for a single-machine run: only the cross-machine run actually
+    # exercises host_rdma, while the single-machine run accesses the local Provider through HOST_SHM.
+    if not (params.is_standalone and params.protocol == "host_rdma"):
+        return
+    endpoint = urlsplit(params.nic)
+    try:
+        address = ipaddress.ip_address(endpoint.hostname or "")
+    except ValueError:
+        address = None
+    if (
+        endpoint.scheme != "tcp"
+        or endpoint.port is None
+        or not isinstance(address, ipaddress.IPv4Address)
+        or address.is_unspecified
+        or address.is_loopback
+    ):
+        raise ValueError(
+            "standalone host_rdma requires --nic tcp://<local-ip>:<port> "
+            f"with a reachable non-loopback IPv4 address (current: {params.nic!r})"
+        )
+
+
 def _validate_host_shm(params):
     if params.protocol != "host_shm":
         return
@@ -403,6 +429,7 @@ def _validate_host_shm(params):
 
 def _validate(params):
     _validate_standalone_dram(params)
+    _validate_standalone_host_nic(params)
     _validate_host_shm(params)
     if params.copy_count <= 0 or params.warmup_count < 0:
         raise ValueError("--copy-count must be positive and --warmup-count must be nonnegative")
