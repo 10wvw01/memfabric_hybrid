@@ -68,7 +68,7 @@ mfcli kernel uninstall
 
 ## acc_offload 扩展库
 
-NPU 类型的 wheel 包内置 acc_offload 算子源码，安装编译为扩展库 `libmf_hybm_accoffload.so` 后，`memfabric_hybrid.offload` 的稀疏拷贝等能力才可用。
+NPU 类型的 wheel 包内置 acc_offload 算子源码，安装编译为扩展库 `libmf_hybm_accoffload.so` 后，`memfabric_hybrid.offload` 的稀疏拷贝、Engram 查表等能力才可用。
 
 `mfcli kernel install` 会在安装 AICPU 算子的同时编译安装该扩展库；缺少 torch/torch_npu 或 SoC 类型不受支持时自动跳过，不影响 AICPU 算子安装。A2 会编译描述符算子和传输启动适配层。
 

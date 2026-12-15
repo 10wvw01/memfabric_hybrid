@@ -6,3 +6,4 @@
 - [三方 GPU 设备通过 RDMA 直连鲲鹏服务器](三方GPU设备通过RDMA直连鲲鹏服务器的MemFabric内存池.md)
 - [Mooncake（MemFabric版）完整指南](Mooncake-MemFabric-Guide.md)
 - [Mooncake官方MemFabric Transport设计文档](https://kvcache-ai.github.io/Mooncake/design/transfer-engine/transport/memfabric_transport.html)
+- [vLLM Ascend / SGLang Engram Offload 集成](Engram-Offload集成指南.md)

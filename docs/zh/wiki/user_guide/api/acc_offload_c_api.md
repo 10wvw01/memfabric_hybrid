@@ -356,6 +356,76 @@ int32_t offload_sparse_copy(uint64_t srcPtr, uint64_t dstPtr, uint64_t lenPtr, u
 |deviceId|执行拷贝的device id|
 |返回值|成功返回0，其他为错误码|
 
+### 5. Engram 查表
+
+Engram 权重存放在共享 DRAM 池，device 侧按全局 entry id 直接读取。本节接口仅适用于
+`OFFLOAD_SCENE_SHARED` 场景，接入步骤与约束见 [Engram权重卸载Host内存](../examples/engram-offload/engram-offload.md)。
+
+多实例组池时可先通过实例接口完成成员发现与表就绪同步，再调用本节接口注册布局并查表。
+
+#### offload_register_entry_table
+
+注册全池统一的行网格布局，供 `offload_entry_gather` 寻址。
+
+```c
+int32_t offload_register_entry_table(uint32_t entryBytes, uint32_t rowsPerSlot);
+```
+
+|参数/返回值|含义|
+|-|-|
+|entryBytes|一行权重的字节数，取值范围(0, 65536]|
+|rowsPerSlot|每个槽位容纳的行数|
+|返回值|成功返回0，其他为错误码|
+
+寻址公式：`src = poolGva + (id / rowsPerSlot) * slotStride + (id % rowsPerSlot) * entryBytes`。
+
+约束：
+
+- 一个池生命周期只能注册一次，`offload_uninit` 后清空；
+- `rowsPerSlot * entryBytes` 不得超过 `reserveSize`；
+- 所有 rank 必须注册相同布局。
+
+#### offload_entry_gather
+
+按 device 上的全局行 id 执行稀疏查表，结果连续打包到输出窗口。
+
+```c
+int32_t offload_entry_gather(uint64_t dstPtr, uint64_t idsPtr, uint64_t countPtr, uint16_t deviceId);
+```
+
+|参数/返回值|含义|
+|-|-|
+|dstPtr|device 上的输出窗口首地址，需按 entryBytes 对齐|
+|idsPtr|device 上的 int64 全局行 id 数组|
+|countPtr|device 上的 uint32 标量，表示本次查表条数|
+|deviceId|执行查表的device id|
+|返回值|成功返回0，其他为错误码|
+
+约束：
+
+- 输出容量不得小于 `count * entryBytes`，`count` 为 0 时不搬运；
+- id 按 uint32 使用，必须小于 2^32；A2 RDMA 单次最多 65536 条；
+- `count` 在算子执行时从 device 读取，支持图捕获与重放期间动态改变条数；
+- A2/A5 场景需先注册输出 HBM（通过 Python 接口 `offload.register_memory` 或实例 `pool.register_memory` 提供），
+  且同一实例的调用与图重放需串行。
+
+#### offload_get_mapped_pool
+
+查询 device 可读的共享池基址与 rank 槽位步长，供框架自行完成融合直读与反量化。
+
+```c
+int32_t offload_get_mapped_pool(uint64_t *base, uint64_t *rankStride);
+```
+
+|参数/返回值|含义|
+|-|-|
+|base|输出全池 GVA 基址|
+|rankStride|输出 rank 槽位字节步长，等于 reserveSize|
+|返回值|成功返回0，其他为错误码|
+
+仅 A3 的 `SHARED + MTE` 池返回有效值；A2、A5 及其他后端返回成功且两个输出均为 0。
+只能访问已分配的 slice，地址在 `offload_uninit` 前有效；销毁前需完成所有图重放。
+
 ## 环境变量
 
 |环境变量|含义|

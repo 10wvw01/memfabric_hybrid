@@ -27,6 +27,8 @@ MemFabric是一款开源内存池化软件，提供跨节点DRAM与HBM统一池�
 
 ## 🔄 最新动态
 
+- **2026/12**：MemFabric Engram 权重卸载已合入 vLLM-Ascend 与 SGLang，将大规模 Engram 表从 HBM 卸载到 Host DRAM。
+  详见[使用指南][engram-guide]、[vLLM-Ascend 合入PR][vllm-ascend-engram-pr]和[SGLang 合入PR][sglang-engram-pr]。
 - **2026/10**：Mooncake TENT 已合入 MemFabric Transport 后端，可通过 MemFabric 在昇腾 NPU 上进行数据传输。
   详见[使用指南][mooncake-guide]和[合入PR][mooncake-pr]。
 - **2026/09**：MemFabric Offload基于GVA统一编址内存直访，加速离散小数据块从DRAM池加载到HBM，优化SGLang HiCache L2加速。
@@ -140,8 +142,8 @@ Transfer面向跨节点数据传输场景，应用注册已有内存后，可通
 
 ### Acc Offload
 
-Acc Offload面向KV Cache卸载等场景，提供DRAM内存池与卡侧批量稀疏拷贝能力，
-用于搬移DRAM与HBM之间的离散数据块。使用流程与本地、共享内存池配置参见[Acc Offload使用简介][offload-guide]。
+Acc Offload面向KV Cache卸载、Engram权重卸载等场景，提供DRAM内存池、卡侧批量稀疏拷贝与稀疏查表能力，
+用于在DRAM与HBM之间搬移或直接读取离散数据块。使用流程与本地、共享内存池配置参见[Acc Offload使用简介][offload-guide]。
 
 <details>
 <summary>核心特性</summary>
@@ -156,13 +158,14 @@ Acc Offload面向KV Cache卸载等场景，提供DRAM内存池与卡侧批量稀
 
 ## 🌐 生态集成
 
-MemFabric已用于数据传输、KV Cache池化和分离式训练场景，以下入口提供对应的集成说明。
+MemFabric已用于数据传输、KV Cache池化、权重卸载和分离式训练场景，以下入口提供对应的集成说明。
 
 | 项目 | 集成场景 | 文档或实现 |
 | --- | --- | --- |
 | Mooncake TENT | 通过MemFabric Transport在昇腾NPU上进行数据传输 | [使用指南][mooncake-guide]、[合入PR][mooncake-pr] |
 | SGLang HiCache | L2 KV Cache搬移与基于MemCache的L3缓存池化 | [使用指南][sglang-guide]、[合入PR][sglang-pr] |
 | vLLM-Ascend + MemCache | 通过MemCache后端提供KV Pool | [使用指南][vllm-ascend-kv-pool]、[合入PR][vllm-ascend-pr] |
+| vLLM-Ascend / SGLang Engram | 将Engram表卸载到Host DRAM共享池 | [使用指南][engram-guide]、[vLLM-Ascend PR][vllm-ascend-engram-pr]、[SGLang PR][sglang-engram-pr] |
 | FlowTrain | 多模态训练中编码器与主干网络之间的数据交换 | [技术解读][flowtrain-blog]、[论文][flowtrain-paper] |
 
 各集成的版本、环境与部署要求请参见对应文档。
@@ -195,7 +198,7 @@ pip install memfabric-hybrid
 
 - [BM使用简介][bm-guide]：了解内存池创建、全局编址与数据复制流程。
 - [Transfer使用简介][trans-guide]：了解内存注册与跨节点读写流程。
-- [Acc Offload使用简介][offload-guide]：配置本地或共享DRAM池并执行稀疏拷贝。
+- [Acc Offload使用简介][offload-guide]：配置本地或共享DRAM池，执行稀疏拷贝或稀疏查表。
 - [DevContainer快速入门][devcontainer]：搭建开发与测试环境。
 
 ## 📦 工具与文档
@@ -232,6 +235,9 @@ pip install memfabric-hybrid
 [vllm-ascend-kv-pool]:
   https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/kv_cache_pool_ascend_store.html#scenario-2-memcache-backend
 [vllm-ascend-pr]: https://github.com/vllm-project/vllm-ascend/pull/4438
+[engram-guide]: https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/integration/Engram-Offload集成指南/
+[vllm-ascend-engram-pr]: https://github.com/vllm-project/vllm-ascend/pull/23117
+[sglang-engram-pr]: https://github.com/sgl-project/sglang/pull/52723
 [flowtrain-blog]: https://developer.jdcloud.com/article/4562
 [flowtrain-paper]: https://aclanthology.org/2026.emnlp-industry.101/
 [features]: https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/quick_start/feature/

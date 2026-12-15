@@ -45,6 +45,7 @@ nav:
           - vllm-ascend 镜像 MemFabric 版本升级指导: wiki/user_guide/integration/vllm-ascend镜像MemFabric版本升级指导.md
           - 三方 GPU 设备通过 RDMA 直连鲲鹏服务器: wiki/user_guide/integration/三方GPU设备通过RDMA直连鲲鹏服务器的MemFabric内存池.md
           - Mooncake（MemFabric版）完整指南: wiki/user_guide/integration/Mooncake-MemFabric-Guide.md
+          - vLLM Ascend / SGLang Engram Offload 集成: wiki/user_guide/integration/Engram-Offload集成指南.md
       - 💡 应用案例:
           - wiki/user_guide/examples/index.md
           - Engram权重卸载Host内存: wiki/user_guide/examples/engram-offload/engram-offload.md

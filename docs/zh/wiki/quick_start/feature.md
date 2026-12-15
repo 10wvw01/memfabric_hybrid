@@ -67,7 +67,9 @@ G2G: copy data from global memory space to global memory space
 
 ## 3. Acc Offload
 
-面向KV Cache卸载等场景，提供DRAM内存池及卡侧稀疏拷贝加速能力，支持单卡本地（LOCAL）与多卡共享（SHARED）两种场景。
+面向KV Cache卸载、Engram 权重卸载等场景，提供DRAM内存池、卡侧稀疏拷贝与稀疏查表能力，支持单卡本地（LOCAL）与多卡共享（SHARED）两种场景。
+
+### 3.1 稀疏拷贝（KV Cache卸载等）
 
 * 支持从预留的DRAM内存池中分配/释放host内存（参见offload_malloc和offload_free接口）。
 * 提供卡侧批量稀疏拷贝接口，加速多个不连续地址间的数据搬移（参见offload_sparse_copy接口）。
@@ -76,7 +78,7 @@ G2G: copy data from global memory space to global memory space
 * Python侧提供torch友好的empty和sparse_copy封装。
 * 接口支持的语言：C和Python。
 
-### 使用简介
+#### 使用简介
 
 LOCAL场景详情参考[local_dram_offload示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/local_dram_offload/local_dram_offload.py)，SHARED场景详情参考[shared_dram_offload示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/shared_dram_offload/shared_dram_offload.py)。
 简单概述如下。
@@ -91,3 +93,29 @@ LOCAL场景详情参考[local_dram_offload示例](https://gitcode.com/Ascend/mem
 4. 调用offload.sparse_copy接口在device上执行批量稀疏拷贝。
 5. 调用offload.free释放内存，调用offload.uninitialize退出。
    SHARED场景下initialize/uninitialize为集合操作，需所有rank同步进入与退出。
+
+### 3.2 稀疏查表（Engram 权重卸载等）
+
+按离散 entry id 命中 Engram 表中的少量行；这里的"稀疏"指访问形态，权重本身是稠密的。
+
+* 支持将 Engram 等大规模只读权重存放在 Host DRAM，并映射为全局连续 GVA，device 侧可直接读取。
+* SHARED 场景：多 rank 共享整池，各 rank 贡献大小可不同，只读消费者贡献 0。
+* 提供行网格注册接口，一个池生命周期注册一次（参见 offload_register_entry_table 接口）。
+* 提供稀疏查表接口，按 entry id 在算子内直接寻址，Host 侧不构建描述符表；查表条数从 device 读取，支持图重放（参见 offload_entry_gather 接口）。
+* A3 可查询池映射，由框架完成融合直读与反量化；A2/A5 需先注册查表输出 HBM（参见 offload_get_mapped_pool、register_memory 接口）。
+* 接口支持的语言：C和Python。
+
+#### 使用简介
+
+A3 场景详情参考[shared_engram_offload示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/shared_dram_offload/shared_engram_offload.py)，
+A5 场景详情参考[shared_engram_aicpu示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/aicpu_offload/shared_engram_aicpu.py)，
+简单概述如下。
+
+**Python接口使用方式**
+
+1. `from memfabric_hybrid import offload`。
+2. 构造OffloadConfig并调用offload.initialize初始化：scene设为offload.Scene.SHARED，设置device_id、executor、reserve_size（全池一致）、world_size和store_url（同组rank一致，多机需各节点可达）；贡献者alloc_size传实际值，只读消费者传0；多实例可先调用Offload实例的join()获取rank。
+3. 调用offload.malloc分配本rank分片并写入权重；A2/A5调用register_memory注册查表输出HBM。
+4. 调用offload.register_entry_table(entryBytes, rowsPerSlot)注册全池统一行网格。
+5. 准备device上的ids与count，调用offload.entry_gather完成查表；A3可调用offload.get_mapped_pool()获取池映射。
+6. 调用offload.free与offload.uninitialize退出；SHARED场景下initialize/uninitialize为集合操作，需所有rank同步进入与退出。

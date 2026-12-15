@@ -28,6 +28,7 @@
 
 - 单机至少 4 张可用 NPU（device id 0/1/2/3）
 - 已安装 **`memfabric_hybrid`**、`torch`、`torch_npu`、`numpy`
+- 已执行 `mfcli kernel install` 安装 `acc_offload` 扩展库；Engram 查表依赖其中的 AIV 算子
 - `SHARED` 场景底层依赖 smem_bm 组网，`offload.initialize` 与 `offload.uninitialize` 均为**集合操作**，需所有 rank 同步进入
 
 ## 验收标准

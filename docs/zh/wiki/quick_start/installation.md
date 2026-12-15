@@ -48,7 +48,7 @@ A3 上同步 G2G 拷贝默认走 AICPU SDMA，因此同样需要安装该算子�
 
 ### 4. acc_offload扩展库安装
 
-NPU 类型的 wheel 包内置 acc_offload 算子源码，安装编译为扩展库 `libmf_hybm_accoffload.so` 后，`memfabric_hybrid.offload` 的稀疏拷贝等能力才可用。
+NPU 类型的 wheel 包内置 acc_offload 算子源码，安装编译为扩展库 `libmf_hybm_accoffload.so` 后，`memfabric_hybrid.offload` 的稀疏拷贝、Engram 查表等能力才可用。
 
 `.run` 包安装时不再编译该扩展库。安装 MemFabric Hybrid whl包后，执行 `mfcli kernel install` 完成编译安装；环境不支持时（如 910B 芯片）自动跳过。
 

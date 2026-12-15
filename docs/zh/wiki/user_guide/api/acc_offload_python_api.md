@@ -5,8 +5,8 @@
 ### 多实例调用
 
 `offload.Offload()` 创建独立的 offload 对象。对象的 `initialize`、`uninitialize`、`malloc`、`free`、
-`get_dva`、`empty`、`sparse_copy`、`group_pack_copy`、`kv_exchange_copy`、`register_entry_table` 和
-`entry_gather` 与下述模块级接口使用相同的参数，无需传递实例句柄。
+`get_dva`、`empty`、`sparse_copy`、`group_pack_copy`、`kv_exchange_copy`、`register_memory`、
+`get_mapped_pool`、`register_entry_table` 和 `entry_gather` 与下述模块级接口使用相同的参数，无需传递实例句柄。
 除实例 `free` 返回状态码外，返回值与模块级接口一致。
 实例还提供 `host_register` 和 `host_get_device_pointer`，直接使用LOCAL或SHARED内存池。
 
@@ -180,7 +180,90 @@ def sparse_copy(srcPtrs, dstPtrs, lenPtrs, sizePtr, deviceId) -> int
 |deviceId|torch.device，执行拷贝的设备|
 |返回值|成功返回0，其他为错误码|
 
-### 4. 常用类型
+### 4. Engram 查表
+
+Engram 权重存放在共享 DRAM 池，按全局 entry id 直接读取。本节接口仅适用于 `SHARED` 场景，
+背景与部署形态见 [Engram权重卸载Host内存](../examples/engram-offload/engram-offload.md)。
+
+多实例场景可先调用上文「自动编号的共享池」中的 `join` 与 `synchronize` 完成组池和表就绪同步，
+再使用本节接口注册布局并查表。
+
+#### register_memory
+
+注册外部 device 内存。A2/A5 的 Engram 查表输出必须是已注册的 HBM。
+
+```python
+def register_memory(address: int, size: int) -> int        # 模块级（默认实例）
+pool.register_memory(address: int, size: int) -> int       # Offload 实例
+```
+
+|参数/返回值|含义|
+|-|-|
+|address|device 内存起始地址|
+|size|注册大小，单位字节|
+|返回值|成功返回0，其他为错误码|
+
+注册应发生在图捕获之前，缓冲区可被多次查表复用；注册内存在实例销毁前保持有效。
+
+#### get_mapped_pool
+
+查询 device 可读的共享池基址与 rank 槽位步长，供框架自行完成融合直读与反量化。
+
+```python
+def get_mapped_pool() -> (int, int)
+```
+
+|参数/返回值|含义|
+|-|-|
+|返回值|(base, rankStride)：全池 GVA 基址与 rank 槽位字节步长|
+
+仅 A3 的 `SHARED + MTE` 池返回有效值；A2、A5 及其他后端返回 (0, 0)。
+只能访问已分配的 slice，地址在 `uninitialize` 前有效；查询失败时抛出 RuntimeError。
+
+#### register_entry_table
+
+注册全池统一的行网格布局，供 `entry_gather` 寻址。
+
+```python
+def register_entry_table(entryBytes: int, rowsPerSlot: int) -> int
+```
+
+|参数/返回值|含义|
+|-|-|
+|entryBytes|一行权重的字节数，取值范围(0, 65536]|
+|rowsPerSlot|每个槽位容纳的行数|
+|返回值|成功返回0，其他为错误码|
+
+一个池生命周期只能注册一次，`uninitialize` 后清空；`rowsPerSlot * entryBytes` 不得超过
+`reserve_size`；所有 rank 必须注册相同布局。
+
+#### entry_gather
+
+按 device 上的全局行 id 执行稀疏查表，结果连续打包到输出。
+
+```python
+def entry_gather(dst, ids, count, deviceId) -> int
+```
+
+|参数/返回值|含义|
+|-|-|
+|dst|NPU 上的连续 Tensor，或设备地址整数；需按 entryBytes 对齐|
+|ids|连续一维 int64 NPU Tensor，元素为全局行 id（需小于 2^32）|
+|count|单元素 int32 NPU Tensor，表示本次查表条数；内核按 uint32 解释，取值需非负且小于 2^31|
+|deviceId|执行查表的 torch.device，需与初始化时的 device_id 一致|
+|返回值|成功返回0，其他为错误码|
+
+寻址公式：`src = poolGva + (id / rowsPerSlot) * slotStride + (id % rowsPerSlot) * entryBytes`。
+
+约束：
+
+- 输出容量不得小于 `count * entryBytes`，`count` 为 0 时不搬运；
+- A2 RDMA 单次最多 65536 条；
+- `count` 在算子执行时从 device 读取，支持图捕获与重放期间动态改变条数；
+- A2/A5 的 `dst` 必须先通过 `register_memory` 注册为 HBM，同一实例的调用与图重放需串行；
+- ids、count、dst、池与实例必须存活到引用它们的图销毁之后。
+
+### 5. 常用类型
 
 #### Scene枚举类
 
