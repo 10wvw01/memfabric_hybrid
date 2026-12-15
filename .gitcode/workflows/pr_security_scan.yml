@@ -37,7 +37,7 @@ stages:
 
       # 黄蓝协同
       Sync:
-        if: ${{ atomgit.base_ref != 'release/1.3' }}
+        if: ${{ atomgit.base_ref != 'release/1.3' && !startsWith(atomgit.base_ref, 'release/1.3.') }}
         select: selected_by_default
         continue-on-error: true
         permissions:
