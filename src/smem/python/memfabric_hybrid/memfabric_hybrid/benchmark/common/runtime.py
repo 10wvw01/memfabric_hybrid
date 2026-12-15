@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from queue import Empty
 
 from . import output
+from .progress import ProgressBar, _DirectRelay
 from .result import write_result
 
 LOGGER = logging.getLogger(__name__)
@@ -47,28 +48,35 @@ class BenchmarkRunner:
 
     def __init__(self, params, worker):
         self.params = params
-        self.worker = worker  # top-level function(params, rank_id, local_index, queue); spawn pickles it
+        self.worker = worker
         self.ctx = mp.get_context("spawn")
         self.queue = self.ctx.Queue()
         self.processes = []
         self.provider_process = None
         self.proxy_processes = []
         self.proxies_exited = None
+        self.progress = ProgressBar(total=len(params.phases) * len(params.block_sizes), log_level=params.log)
 
     def run(self, result_path=None, requested=None):
+        relay = _DirectRelay()
         try:
             output.print_start(self.params)
             if self.params.group == 1 and not _store_reachable(self.params.sync_host, self.params.sync_port):
                 output.print_peer_hint(self.params.sync_host)
-            self._spawn()
+            relay = self.progress.open_relay(self.ctx, self.worker)
+            self._spawn(relay)
+            self.progress.start()
             results, errors = self._collect()
         except BaseException:
+            self.progress.clear()
             LOGGER.exception("benchmark parent failed while starting or collecting rank processes")
             raise
         finally:
+            self.progress.clear()
             try:
                 self._reap_processes()
             finally:
+                relay.finish()
                 self.queue.close()
                 self.queue.join_thread()
         if errors:
@@ -86,25 +94,30 @@ class BenchmarkRunner:
         output.print_matrix(self.params, matrix)
         return 0
 
-    def _spawn(self):
-        if self.params.is_standalone:
-            self.proxies_exited = self.ctx.Event()
-            provider = self.ctx.Process(
-                target=self.worker, args=(self.params, self.params.rank_start, 0, self.queue, self.proxies_exited)
-            )
-            with _scoped_env(
-                "ASCEND_RT_VISIBLE_DEVICES", ",".join(str(device) for device in sorted(self.params.devices))
-            ):
-                provider.start()
-            self.provider_process = provider
-            self.processes.append(provider)
-        for index in range(len(self.processes), self.params.local_rank_size):
-            rank_id = self.params.rank_start + index
-            process = self.ctx.Process(target=self.worker, args=(self.params, rank_id, index, self.queue))
-            process.start()
-            self.processes.append(process)
+    def _spawn(self, relay=None):
+        if relay is None:
+            relay = _DirectRelay()
+        try:
             if self.params.is_standalone:
-                self.proxy_processes.append(process)
+                self.proxies_exited = self.ctx.Event()
+                provider = relay.process(
+                    self.ctx, self.worker, (self.params, self.params.rank_start, 0, self.queue, self.proxies_exited)
+                )
+                with _scoped_env(
+                    "ASCEND_RT_VISIBLE_DEVICES", ",".join(str(device) for device in sorted(self.params.devices))
+                ):
+                    provider.start()
+                self.provider_process = provider
+                self.processes.append(provider)
+            for index in range(len(self.processes), self.params.local_rank_size):
+                rank_id = self.params.rank_start + index
+                process = relay.process(self.ctx, self.worker, (self.params, rank_id, index, self.queue))
+                process.start()
+                self.processes.append(process)
+                if self.params.is_standalone:
+                    self.proxy_processes.append(process)
+        finally:
+            relay.close_worker_ends()
 
     def _collect(self):
         results, errors = [], []
@@ -124,6 +137,7 @@ class BenchmarkRunner:
         teardown_at = None
         while any(process.exitcode is None for process in self.processes):
             self._drain(results, errors, reported, timeout=_POLL_SEC)
+            self.progress.tick()
             now = time.monotonic()
             if abort_at is None:
                 if self._has_worker_failure(errors):
@@ -131,10 +145,12 @@ class BenchmarkRunner:
                 else:
                     teardown_at = self._step_standalone_teardown(now, teardown_at, errors)
                     if errors:
+                        self.progress.clear()
                         self._reap_processes()
                         break
             if abort_at is not None and now >= abort_at:
                 # SIGTERM alone may leave a surviving rank stuck in a native call.
+                self.progress.clear()
                 self._reap_processes()
                 break
 
@@ -212,6 +228,10 @@ class BenchmarkRunner:
                 message = self.queue.get(timeout=timeout) if timeout else self.queue.get_nowait()
             except Empty:
                 return
+            timeout = 0
+            if message.get("type") == "progress":
+                self.progress.handle(message)
+                continue
             rank = message["rank_id"]
             if (
                 rank in reported
@@ -223,7 +243,6 @@ class BenchmarkRunner:
             else:
                 results.extend(message["results"])
             reported.add(rank)
-            timeout = 0
 
 
 def _store_reachable(host, port):

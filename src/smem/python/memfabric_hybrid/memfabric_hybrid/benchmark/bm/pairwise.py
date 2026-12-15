@@ -23,6 +23,7 @@ from memfabric_hybrid import bm
 from ..common.data import generate_data, wrong_bytes
 from ..common.native import configure_worker_logging, require_ok
 from ..common.pairwise import PairwiseBenchmark, rows_to_report
+from ..common.progress import progress_reporter
 from ..common.sync import BenchmarkSync, PeerFailedError
 from .rank import BmRank
 
@@ -167,8 +168,10 @@ def run_rank(params, rank_id, local_index, queue, proxies_exited=None):
         sync.agree(params.signature())
         rank = BmRank(params, rank_id, local_index)
         rank.initialize()
-        bench = PairwiseBenchmark(rank, sync, params, _Case)
+        report = progress_reporter(queue, local_index)
+        bench = PairwiseBenchmark(rank, sync, params, _Case, on_progress=report)
         results = bench.run()
+        report("finishing")
         sync.publish(results)
         sync.barrier("results published")
         rows = rows_to_report(params, rank_id, sync, results)

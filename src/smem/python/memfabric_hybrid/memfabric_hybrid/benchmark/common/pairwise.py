@@ -12,13 +12,15 @@
 
 import time
 
+from .progress import _noop
 from .sync import PeerFailedError
 
 
 class PairwiseBenchmark:
     """All phases of one rank. Every rank walks the same barriers; only initiators submit copies."""
 
-    def __init__(self, rank, sync, params, case_type):
+    def __init__(self, rank, sync, params, case_type, on_progress=None):
+        self.on_progress = _noop if on_progress is None else on_progress
         self.case_type = case_type
         self.rank, self.sync, self.params = rank, sync, params
         self.rank_id = rank.rank_id
@@ -29,6 +31,7 @@ class PairwiseBenchmark:
         turns = (0, 1) if self.params.is_standalone and self.params.group >= 0 else (None,)
         for phase in self.params.phases:
             for size in self.params.block_sizes:
+                self.on_progress("case_start", phase.name, size)
                 try:
                     for turn in turns:
                         row = self._run_case(phase, size, turn)
@@ -38,6 +41,7 @@ class PairwiseBenchmark:
                     raise
                 except Exception as error:
                     raise RuntimeError(f"direction={phase.name} block_size={size} peer={self.peer}: {error}") from error
+                self.on_progress("case_done", phase.name, size)
         return results
 
     def _run_case(self, phase, size, initiator_group=None):

@@ -18,6 +18,7 @@ import torch
 from ..common.data import generate_data, wrong_bytes
 from ..common.native import configure_worker_logging
 from ..common.pairwise import PairwiseBenchmark, rows_to_report
+from ..common.progress import progress_reporter
 from ..common.sync import BenchmarkSync, PeerFailedError
 from .params import peer_buffer
 from .rank import TransRank
@@ -156,8 +157,11 @@ def run_rank(params, rank_id, local_index, queue):
         sync = BenchmarkSync(params, rank_id)
         sync.agree(params.signature())
         rank.initialize(sync)
-        bench = PairwiseBenchmark(rank, sync, params, TransCase)
-        sync.publish(bench.run())
+        report = progress_reporter(queue, local_index)
+        bench = PairwiseBenchmark(rank, sync, params, TransCase, on_progress=report)
+        results = bench.run()
+        report("finishing")
+        sync.publish(results)
         sync.barrier("results published")
         rows = rows_to_report(params, rank_id, sync)
         sync.barrier("finished")
