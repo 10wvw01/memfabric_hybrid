@@ -40,7 +40,6 @@ constexpr uint8_t SMEM_GROUP_RANK_ROLE_PROXY = 1;    // no memory, proxy only
 // 会如实显示 unknown，避免把“不知道”报成“贡献内存”。
 constexpr uint8_t SMEM_GROUP_RANK_ROLE_UNKNOWN = 2;
 
-// 日志用角色名：客户端上报与服务端落库两侧共用，保证排查角色问题的日志口径一致。
 inline const char *RankRoleName(uint8_t role) noexcept
 {
     switch (role) {

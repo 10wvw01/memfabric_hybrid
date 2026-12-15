@@ -32,23 +32,6 @@ namespace smem {
 class SmemTransEntry;
 using SmemTransEntryPtr = SmRef<SmemTransEntry>;
 
-/*
- * Outer transfer object created by smem_trans_create:
- *  - owns the config store server built from config.url (port 0 means auto detection)
- *  - owns two hybm entities (both rankCount=SMEM_TRANS_RANK_COUNT_MAX; send entity rankId=MAX-1,
- *    recv entity rankId=0 so the transport deterministically assigns client to the send entity and
- *    server to the recv entity):
- *    the send entity backs actively created connections (initiating copies), the
- *    recv entity backs the self connection (passive group membership so remote
- *    peers can exchange info with this process); every registered memory goes
- *    to both entities, and one unified uniqueId -> override-rank map grants the
- *    same peer window ([1, SMEM_TRANS_RANK_COUNT_MAX-2]) on both entities
- *    (reference counted; the rank is recycled when the last reference goes)
- *  - maintains the uniqueId -> SmemTransConnection map of actively created
- *    connections (lazy creation; a broken store link removes its record) plus
- *    one special self connection to the local store server (kept outside the map)
- *  - runs the ExecutorService executing asynchronous batch copy tasks
- */
 class SmemTransEntry : public SmReferable {
 public:
     static SmemTransEntryPtr Create(const smem_trans_config_t &config);
@@ -76,7 +59,6 @@ public:
     Result SubmitBatchCopy(const smem_trans_batch_params_t &param, uint64_t &batchId);
     int32_t QueryBatchStatus(uint64_t batchId, int32_t *result, uint32_t flags);
 
-    // Pure helpers (no instance state); exposed public so unit tests can cover align/merge logic
     static void AlignMemory(const void *&address, uint64_t &size);
     static std::vector<std::pair<const void *, size_t>>
     CombineMemories(std::vector<std::pair<const void *, size_t>> &input);
@@ -106,7 +88,6 @@ private:
     };
 
 private:
-    // bootstrap helpers of Initialize
     Result CreateStoreServer();
     Result CreateStoreServerWithAutoPort(const std::string &ip);
     Result StartExecutor();
@@ -115,7 +96,6 @@ private:
                                uint32_t rankId);
     Result CreateSelfConnection();
 
-    // shared-entity helpers
     hybm_options GenerateHybmOptions(uint32_t entityId, uint32_t rankId);
     bool ApplyDataOpType(hybm_options &options, uint32_t flag, hybm_data_op_type hybmFlag, const char *opName) noexcept;
     // 在统一映射表中为 uniqueId 分配 override rank 窗口；send/recv 两个 entity 的 rankCount 相同
@@ -128,7 +108,6 @@ private:
     // 主动建链在从 connections_ 移除该 uniqueId 记录（断链/反初始化）时释放引用
     void ReleaseOverrideRank(const std::string &uniqueId);
 
-    // connection management
     SmemTransConnectionPtr GetOrCreateConnection(const std::string &uniqueId);
     // isSelf=true 创建连接本地 store server 的 self connection（recv entity），否则主动建链（send entity）
     SmemTransConnectionPtr CreateAndJoinConnection(const std::string &uniqueId, bool isSelf);
@@ -143,29 +122,28 @@ private:
     Result RegisterAndExportSlice(hybm_entity_t entity, std::unordered_set<uint64_t> &sliceIds, const void *address,
                                   uint64_t size, SliceRecord &record);
 
-    // batch tasks
     Result ValidateBatchParams(const smem_trans_batch_params_t &param, uint64_t &batchSize);
     void ExecuteBatchTask(uint64_t batchId, const std::shared_ptr<BatchTask> &task, const SmemTransConnectionPtr &conn);
     void FinishBatchTask(uint64_t batchId, int32_t ret);
 
 private:
     smem_trans_config_t config_{};
-    std::string name_;                /* normalized local unique id, format: ip:port */
-    std::string selfUrl_;             /* "tcp://ip:port" of the own config store server */
-    uint16_t rpcPort_ = 0;            /* actual listening port */
+    std::string name_;    /* normalized local unique id, format: ip:port */
+    std::string selfUrl_; /* "tcp://ip:port" of the own config store server */
+    uint16_t rpcPort_ = 0;
     WorkerUniqueId workerUniqueId_{}; /* local worker session parsed from name_ */
 
-    hybm_entity_t sendEntity_ = nullptr;     /* 主动建链（发起 copy）使用的 entity */
-    hybm_entity_t recvEntity_ = nullptr;     /* self connection（被动建链信息交互）使用的 entity */
-    uint32_t sendEntityId_ = 0;              /* process-level entity id of sendEntity_ */
-    uint32_t recvEntityId_ = 0;              /* process-level entity id of recvEntity_ */
+    hybm_entity_t sendEntity_ = nullptr; /* 主动建链（发起 copy）使用的 entity */
+    hybm_entity_t recvEntity_ = nullptr; /* self connection（被动建链信息交互）使用的 entity */
+    uint32_t sendEntityId_ = 0;
+    uint32_t recvEntityId_ = 0;
     SmemTransExchangeInfo sendEntityInfo_{}; /* send entity export info serialized into Join baseInfo */
     SmemTransExchangeInfo recvEntityInfo_{}; /* recv entity export info serialized into Join baseInfo */
 
     // override rank 映射表条目：同一 uniqueId 始终分配相同窗口（send/recv entity 共用），refCount 归零后映射删除、rank 可复用
     struct OverrideRankEntry {
-        uint32_t rank = 0;     /* 分配给该 uniqueId 的 override rank 窗口 */
-        uint32_t refCount = 0; /* 引用计数 */
+        uint32_t rank = 0;
+        uint32_t refCount = 0;
     };
 
     std::mutex overrideRankMutex_;
@@ -173,8 +151,8 @@ private:
         uniqueIdToRank_; /* uniqueId -> override rank 窗口（send/recv 共用），0 保留本地 */
 
     std::mutex memMutex_;
-    std::unordered_set<uint64_t> sendSliceIds_; /* send entity 已导出的 slice ID 去重 */
-    std::unordered_set<uint64_t> recvSliceIds_; /* recv entity 已导出的 slice ID 去重 */
+    std::unordered_set<uint64_t> sendSliceIds_;
+    std::unordered_set<uint64_t> recvSliceIds_;
     MultiBytes sendExportedSlices_; /* send entity 已注册 slice 记录，作为主动建链 Join externalInfo 的数据源 */
     MultiBytes recvExportedSlices_; /* recv entity 已注册 slice 记录，作为 self connection Join externalInfo 的数据源 */
 

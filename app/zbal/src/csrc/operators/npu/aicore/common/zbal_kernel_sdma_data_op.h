@@ -296,7 +296,6 @@ ZBAL_KERNEL void zbal_stars_submit_notify_record(AscendC::LocalTensor<uint32_t> 
         AscendC::DataCacheCleanAndInvalid<uint8_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
                                           AscendC::DcciDst::CACHELINE_OUT>(write_info);
 
-        // Ring Doorbell
         zbal_set_value<uint32_t>((__gm__ uint8_t *)(channel_info->sq_reg_base) + 8, sq_tail, tmp_local, sync_id);
         zbal_set_value<uint32_t>(((__gm__ uint8_t *)channel_info) + 4, sq_tail, tmp_local, sync_id);
     }
@@ -321,7 +320,6 @@ ZBAL_KERNEL void zbal_sdma_submit_data_sqes(__gm__ stars_channel_info_t *batch_w
         uint32_t queue_idx = idx % config.queue_num;
         __gm__ stars_channel_info_t *channel_info = batch_write_channel_info + queue_idx;
 
-        // This transfer data length
         uint32_t transfer_bytes = config.block_bytes;
         if (idx == config.iter_num - 1) {
             transfer_bytes = config.per_core_bytes - idx * config.block_bytes;
@@ -344,7 +342,6 @@ ZBAL_KERNEL void zbal_sdma_post_send(__gm__ uint8_t *recv_buffer, __gm__ uint8_t
     __gm__ uint8_t *channel_base = zbal_sdma_get_channel_base();
 
     const auto cur_block_idx = AscendC::GetBlockIdx();
-    // 1. Initialize per-core parameters, including channel count, etc.
     sdma_config_t config;
     config.queue_num = 1;
     config.block_bytes = 8 * 1024 * 1024; // Set to 8M for now, maybe change it later
@@ -356,11 +353,9 @@ ZBAL_KERNEL void zbal_sdma_post_send(__gm__ uint8_t *recv_buffer, __gm__ uint8_t
         return;
     }
 
-    // 2. Calculate base channel index for the current core
     __gm__ stars_channel_info_t *batch_write_channel_base = (__gm__ stars_channel_info_t *)(channel_base);
     __gm__ stars_channel_info_t *batch_write_channel_info = batch_write_channel_base + cur_block_idx * config.queue_num;
 
-    // 3. Calculate base addresses of send and receive flags
     __gm__ uint8_t *workspace = channel_base + ZBAL_SDMA_MAX_CHANNELS * sizeof(stars_channel_info_t);
     workspace_layout_t workspace_layout;
     uint64_t per_core_workspace_size = config.queue_num * ZBAL_SDMA_CHANNEL_FLAG_SIZE;
@@ -373,7 +368,6 @@ ZBAL_KERNEL void zbal_sdma_post_send(__gm__ uint8_t *recv_buffer, __gm__ uint8_t
     // Set the send workspace address, notify remote peer to start sending data
     zbal_set_value<uint32_t>((__gm__ uint8_t *)workspace_layout.send_workspace, config.queue_num, tmp_local, sync_id);
 
-    // 4. Initialize the sq_tail array
     uint32_t sq_tail[ZBAL_SDMA_MAX_CHANNELS] = {0};
     for (uint32_t queue_id = 0U; queue_id < config.queue_num; ++queue_id) {
         __gm__ stars_channel_info_t *channel_info = batch_write_channel_info + queue_id;
@@ -382,10 +376,8 @@ ZBAL_KERNEL void zbal_sdma_post_send(__gm__ uint8_t *recv_buffer, __gm__ uint8_t
         sq_tail[queue_id] = *((__gm__ uint32_t *)(((__gm__ uint8_t *)channel_info) + 4));
     }
 
-    // 5. Submit data transfer SQE
     zbal_sdma_submit_data_sqes(batch_write_channel_info, send_buffer, recv_buffer, config, sq_tail, opCode);
 
-    // 6. Ring doorbell
     auto item_size = config.iter_num * sizeof(stars_sdma_sqe_t);
     for (uint8_t queue_id = 0; queue_id < config.queue_num; queue_id++) {
         __gm__ stars_channel_info_t *channel_info = batch_write_channel_info + queue_id;
@@ -396,7 +388,6 @@ ZBAL_KERNEL void zbal_sdma_post_send(__gm__ uint8_t *recv_buffer, __gm__ uint8_t
         AscendC::DataCacheCleanAndInvalid<uint8_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
                                           AscendC::DcciDst::CACHELINE_OUT>(write_info);
 
-        // Ring Doorbell
         zbal_set_value<uint32_t>((__gm__ uint8_t *)(channel_info->sq_reg_base) + 8, sq_tail[queue_id], tmp_local,
                                  sync_id);
         zbal_set_value<uint32_t>(((__gm__ uint8_t *)channel_info) + 4, sq_tail[queue_id], tmp_local, sync_id);
@@ -409,7 +400,6 @@ template<typename T>
 ZBAL_KERNEL void zbal_sdma_get_nbi(__gm__ T *dst, __gm__ T *src, __ubuf__ T *buf, uint32_t ub_size, uint32_t elem_size,
                                    uint32_t sync_id, uint8_t opCode)
 {
-    // Create LocalTensor from buf pointer and ub_size
     AscendC::LocalTensor<uint32_t> ub_tensor;
     ub_tensor.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECOUT);
     ub_tensor.address_.bufferAddr = reinterpret_cast<uint64_t>(buf);
@@ -456,7 +446,6 @@ ZBAL_KERNEL void zbal_sdma_submit_flag_sqes(__gm__ stars_channel_info_t *batch_w
         AscendC::DataCacheCleanAndInvalid<uint8_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
                                           AscendC::DcciDst::CACHELINE_OUT>(write_info);
 
-        // Ring Doorbell
         zbal_set_value<uint32_t>((__gm__ uint8_t *)(channel_info->sq_reg_base) + 8, sq_tail, tmp_local, sync_id);
         zbal_set_value<uint32_t>(((__gm__ uint8_t *)channel_info) + 4, sq_tail, tmp_local, sync_id);
     }
@@ -495,14 +484,12 @@ ZBAL_KERNEL void zbal_sdma_poll_for_completion(const workspace_layout_t &layout,
         uint32_t send_value = 0;
         uint32_t times = 0;
 
-        // Poll until flag is received or timeout occurs
         while (send_value == 0 && times < max_times) {
             copy_gm_to_gm<uint32_t>(local_recv_workspace, remote_recv_workspace, 1, tmp_local, sync_id);
             send_value = tmp_local.GetValue(0);
             times++;
         }
 
-        // Clear
         zbal_set_value<uint32_t>(remote_recv_workspace, 0, tmp_local, sync_id);
         zbal_set_value<uint32_t>(local_recv_workspace, 0, tmp_local, sync_id);
     }

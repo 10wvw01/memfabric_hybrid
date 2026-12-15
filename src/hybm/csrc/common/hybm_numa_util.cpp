@@ -37,9 +37,7 @@ namespace {
 
 constexpr const char *CPU_SYSFS_ROOT = "/sys/devices/system/cpu";
 constexpr const char *NODE_SYSFS_ROOT = "/sys/devices/system/node";
-// 输入：path 为 sysfs 文件路径，value 用于接收文件第一行内容。
-// 输出：成功读取到非空内容时返回 true，否则返回 false。
-// 功能：统一读取只包含单个值的 sysfs 文件。
+
 bool ReadFirstLineImpl(const std::string &path, std::string &value)
 {
     std::ifstream file(path);
@@ -56,9 +54,6 @@ bool ReadFirstLineImpl(const std::string &path, std::string &value)
     return true;
 }
 
-// 输入：cpuList 为 Linux cpulist 字符串，例如 "0-3,8,10-12"。
-// 输出：cpus 接收排序并去重后的 CPU ID，解析成功返回 true。
-// 功能：将 Linux cpulist 字符串展开为明确的 CPU ID 列表。
 bool ParseCpuListImpl(const std::string &cpuList, std::vector<int32_t> &cpus)
 {
     cpus.clear();
@@ -94,18 +89,12 @@ bool ParseCpuListImpl(const std::string &cpuList, std::vector<int32_t> &cpus)
     return !cpus.empty();
 }
 
-// 输入：path 为保存 Linux cpulist 的 sysfs 文件路径。
-// 输出：cpus 接收解析后的 CPU ID，读取并解析成功返回 true。
-// 功能：将 sysfs 文件读取和 cpulist 解析封装为一个通用操作。
 bool ReadCpuListFileImpl(const std::string &path, std::vector<int32_t> &cpus)
 {
     std::string cpuList;
     return ReadFirstLineImpl(path, cpuList) && ParseCpuListImpl(cpuList, cpus);
 }
 
-// 输入：cpu 为逻辑 CPU ID。
-// 输出：socketId 接收 physical_package_id，读取成功返回 true。
-// 功能：查询指定逻辑 CPU 所属的物理 CPU socket。
 bool ReadSocketIdImpl(int32_t cpu, int32_t &socketId)
 {
     const std::string path =
@@ -124,9 +113,6 @@ bool ReadSocketIdImpl(int32_t cpu, int32_t &socketId)
     }
 }
 
-// 输入：numaIndex 为用户在 MANUAL 策略下指定的 NUMA node。
-// 输出：cpus 接收该 NUMA node 包含的 CPU ID，获取成功返回 true。
-// 功能：从 NUMA sysfs cpulist 获取 MANUAL 策略使用的初始 CPU 列表。
 bool GetNumaCpuListImpl(uint32_t numaIndex, std::vector<int32_t> &cpus)
 {
     const std::string path = std::string(NODE_SYSFS_ROOT) + "/node" + std::to_string(numaIndex) + "/cpulist";
@@ -137,9 +123,6 @@ bool GetNumaCpuListImpl(uint32_t numaIndex, std::vector<int32_t> &cpus)
     return true;
 }
 
-// 输入：deviceId 为 AUTO 策略需要查询的 Ascend 设备 ID。
-// 输出：cpus 接收 DCMI 返回的设备亲和 CPU ID，获取成功返回 true。
-// 功能：动态获取 AUTO 策略使用的初始 CPU 列表，避免硬编码设备拓扑。
 bool GetDeviceAffinityCpuListImpl(int32_t deviceId, std::vector<int32_t> &cpus)
 {
     std::string cpuList;
@@ -156,9 +139,6 @@ bool GetDeviceAffinityCpuListImpl(int32_t deviceId, std::vector<int32_t> &cpus)
     return true;
 }
 
-// 输入：seedCpus 为从 DCMI 或 NUMA node 获取的初始 CPU 列表。
-// 输出：socketCpus 接收这些 CPU 所属物理 socket 中的全部 online CPU。
-// 功能：将初始 CPU 列表扩展为亲和绑定所需的完整 socket CPU 列表。
 bool ExpandToSocketCpuListImpl(const std::vector<int32_t> &seedCpus, std::vector<int32_t> &socketCpus)
 {
     std::set<int32_t> socketIds;
@@ -192,9 +172,6 @@ bool ExpandToSocketCpuListImpl(const std::vector<int32_t> &seedCpus, std::vector
     return !socketCpus.empty();
 }
 
-// 输入：policy 指定 AUTO 或 MANUAL，numaIndex 和 deviceId 提供对应策略的查询参数。
-// 输出：socketCpus 接收最终解析出的完整 socket CPU 列表。
-// 功能：统一 AUTO 和 MANUAL 的拓扑解析流程，简化上层调用逻辑。
 bool ResolveSocketCpuListImpl(NumaBindPolicy policy, uint32_t numaIndex, int32_t deviceId,
                               std::vector<int32_t> &socketCpus, std::vector<int32_t> &numaCpus)
 {
@@ -208,9 +185,6 @@ bool ResolveSocketCpuListImpl(NumaBindPolicy policy, uint32_t numaIndex, int32_t
     return ExpandToSocketCpuListImpl(numaCpus, socketCpus);
 }
 
-// 输入：cpus 为目标 socket CPU 列表，allowedMask 为当前线程允许使用的 CPU 集合。
-// 输出：mask 接收两者交集，没有可用 CPU 时返回 false。
-// 功能：构造符合 cgroup、cpuset 和 taskset 限制的安全 CPU 亲和掩码。
 bool BuildCpuMaskImpl(const std::vector<int32_t> &cpus, const cpu_set_t &allowedMask, cpu_set_t &mask)
 {
     CPU_ZERO(&mask);
@@ -235,9 +209,6 @@ bool BuildCpuMaskImpl(const std::vector<int32_t> &cpus, const cpu_set_t &allowed
     return hasCpu;
 }
 
-// 输入：cpus 为已排序的 CPU ID 列表。
-// 输出：返回 Linux cpulist 格式字符串，例如 "0-3,8,10-12"。
-// 功能：将 CPU ID 列表压缩为可读的 cpulist 格式，用于日志输出。
 std::string FormatCpuListImpl(const std::vector<int32_t> &cpus)
 {
     if (cpus.empty()) {
@@ -273,9 +244,6 @@ std::string FormatCpuListImpl(const std::vector<int32_t> &cpus)
 
 } // namespace
 
-// 输入：flags 包含性能模式和 NUMA 策略位，deviceId 供 AUTO 策略查询使用。
-// 输出：返回解析后的策略信息以及最终 socket CPU 列表。
-// 功能：解析 flags、动态解析系统拓扑，并向调用方返回统一结果。
 NumaBindPolicyInfo HybmNumaUtil::GetNumaBindPolicyInfo(uint32_t flags, int32_t deviceId)
 {
     NumaBindPolicyInfo info{};
@@ -323,9 +291,6 @@ NumaBindPolicyInfo HybmNumaUtil::GetNumaBindPolicyInfo(uint32_t flags, int32_t d
     return info;
 }
 
-// 输入：policyInfo 包含策略模式、NUMA CPU 列表和 socket CPU 列表。
-// 输出：无直接返回值，可通过 Enabled() 判断亲和绑定是否成功。
-// 功能：保存当前线程原有亲和性，并临时将调用线程绑定到目标 CPU。
 CpuAffinityGuard::CpuAffinityGuard(const NumaBindPolicyInfo &policyInfo)
 {
     const auto &socketCpus = policyInfo.socketCpus;
@@ -357,7 +322,6 @@ CpuAffinityGuard::CpuAffinityGuard(const NumaBindPolicyInfo &policyInfo)
                 << ", socketCpus=" << FormatCpuListImpl(socketCpus) << ", cpuCount=" << CPU_COUNT(&newMask));
 }
 
-// 功能：Guard 离开作用域时恢复调用线程原有的 CPU 亲和性。
 CpuAffinityGuard::~CpuAffinityGuard()
 {
     if (!enabled_) {
@@ -369,8 +333,6 @@ CpuAffinityGuard::~CpuAffinityGuard()
     }
 }
 
-// 输出：Guard 成功修改 CPU 亲和性时返回 true，否则返回 false。
-// 功能：供调用方判断临时 CPU 亲和绑定当前是否生效。
 bool CpuAffinityGuard::Enabled() const
 {
     return enabled_;

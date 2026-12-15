@@ -56,7 +56,6 @@ int32_t ZBALOpNotifyDispatch(const zbal_tensor_info_t *sendTokensPerExpert, int6
     GM_ADDR putOffsetAddr = reinterpret_cast<uint8_t *>(pushTargetOffset->data);
     GM_ADDR balanceMatrixAddr = reinterpret_cast<uint8_t *>(balanceMatrix->data);
 
-    // launch kernel
     notify_dispatch<<<blockDim, nullptr, stream>>>(fftsAddr, metaAddr, tokenPerExpertAddr, sendCount, numTopk, rank,
                                                    recvDataAddr, totalRecvTokensAddr, recvTokensPerExpertAddr,
                                                    putOffsetAddr, balanceMatrixAddr, factorHigh, factorLow);

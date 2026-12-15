@@ -24,9 +24,6 @@
 #include "executor/zbal_aicpu_debug.h"
 #include "executor/zbal_aicpu_thread.h"
 
-/* ================================================================
-* NullExchange — no-op for single-rank, Init, Finalize
-* ================================================================ */
 class NullExchange {
 public:
     static const char *Name()
@@ -40,12 +37,12 @@ public:
     }
 };
 
-/* ================================================================
+/*
 * FullMeshExchange — all-to-all SDMA write of sendBuf GVA
 *
 * Each core handles a subset of dstRanks; SQEs distributed across channels
 * (round-robin). Scratch at ringBuf end holds (sendBuf GVA, waitSymbol).
-* ================================================================ */
+*/
 class FullMeshExchange {
 public:
     static const char *Name()
@@ -71,7 +68,6 @@ public:
         const uint32_t myRank = ctx.aicpuCtx->rankId;
         const uint32_t numCh = ctx.numChPerCore;
 
-        /* ── Step 1: divide ranks across cores ── */
         const uint32_t ranksPerCore = (rankNum + numCores - 1) / numCores;
         const uint32_t startRank = myCore * ranksPerCore;
         uint32_t endRank = startRank + ranksPerCore;
@@ -100,11 +96,9 @@ public:
         uint64_t dataSrcGva = reinterpret_cast<uint64_t>(&scratch[0]);
         uint64_t flagSrcGva = reinterpret_cast<uint64_t>(&scratch[1]);
 
-        /* ── Step 3: initialize per-channel ring buffers ── */
         SqeLocalRingBuffer chBufs[ZBAL_AICPU_MAX_CH_PER_CORE];
         AicpuCoreRingbufsInit(chBufs, ctx.workspace, myCore);
 
-        /* ── Step 4: distribute GVA exchange SQEs across channels (round-robin) ── */
         const uint32_t strideBytes = ZBAL_AICPU_EXCHANGE_STRIDE * (uint32_t)sizeof(uint64_t);
         const uint64_t flagAreaOff = static_cast<uint64_t>(rankNum) * strideBytes;
 
@@ -123,7 +117,6 @@ public:
             }
         }
 
-        /* Step 5: Mc submit GVA exchange (with flag), then wait for GVA flags */
         bool submitted[ZBAL_AICPU_MAX_CH_PER_CORE] = {};
         for (uint32_t s = 0; s < numCh; s++) {
             submitted[s] = chBufs[s].HasWork();
@@ -166,7 +159,7 @@ public:
     }
 };
 
-/* ================================================================
+/*
 * AllReduceExchange — publish sendBuf (slot 0) + buffer (slot 1) GVA
 *
 * AllReduce uses ReduceScatter + AllGather decomposition:
@@ -175,7 +168,7 @@ public:
 *
 * Both GVAs are published in a single full-mesh exchange. The 8-slot
 * per-rank stride provides room for both data slots plus flags.
-* ================================================================ */
+*/
 /* AllReduceExchange scratch slot indices */
 constexpr uint32_t AR_SCRATCH_SENDBUF = 0; /* sendBuf GVA (for RS phase) */
 constexpr uint32_t AR_SCRATCH_BUFFER = 1;  /* buffer GVA (for AG phase) */
@@ -278,11 +271,11 @@ public:
     }
 };
 
-/* ================================================================
+/*
 * RingExchange — neighbor-only exchange (multi-core)
 *
 * Core 0 → prev, Core 1 → next, other cores barrier-only.
-* ================================================================ */
+*/
 class RingExchange {
 public:
     static const char *Name()
@@ -331,7 +324,6 @@ public:
         SqeLocalRingBuffer eb;
         eb.Init(const_cast<uint8_t *>(myBuf));
 
-        /* ── Step 3: build data + flag SQE ── */
         const uint32_t strideBytes = ZBAL_AICPU_EXCHANGE_STRIDE * (uint32_t)sizeof(uint64_t);
         const uint64_t flagAreaOff = static_cast<uint64_t>(rankNum) * strideBytes;
 
@@ -346,7 +338,6 @@ public:
             AicpuDispatcher::CopyData(&eb, 0U, flagSrcGva, flagDst, sizeof(uint64_t), ctx.channels[0]) != 0)
             return BUILD_ERROR;
 
-        /* ── Step 4: submit + wait ── */
         uint32_t fid = AicpuWorkspace::FlagIdx(myCore, ctx.numChPerCore, 0);
         int dbr = AicpuLaunchTaskMc(&eb, ctx.channels[0], ctx.workspace, myCore, 1, 0, fid);
         if (dbr == 0 && CompletionFlag(ctx.workspace, fid).Wait() < 0) {

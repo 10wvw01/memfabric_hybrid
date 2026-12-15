@@ -23,9 +23,7 @@ extern "C" {
 
 ZBAL_API const char *zbal_version()
 {
-    /* log full version */
     ZBAL_LOG_INFO("full version: " << ZBAL_LIB_VERSION_FULL);
-    /* return short version */
     return ZBAL_LIB_VERSION;
 }
 

@@ -356,7 +356,7 @@ hybm_options SmemTransEntry::GenerateHybmOptions(uint32_t entityId, uint32_t ran
     options.devId = config_.deviceId;
     options.scene = HYBM_SCENE_TRANS;
     options.dramShmFd = -1;
-    options.enable56BitsGva = true; // trans enabled
+    options.enable56BitsGva = true;
     bzero(options.tag, sizeof(options.tag));
     bzero(options.tagOpInfo, sizeof(options.tagOpInfo));
 
@@ -514,7 +514,7 @@ void SmemTransEntry::UnInitialize()
     }
     conns.clear();
     if (selfConn != nullptr) {
-        selfConn->UnInitialize(); // self connection 先离开本地组并回收窗口
+        selfConn->UnInitialize();
     }
     selfConn = nullptr; // self connection leaves the local group and recycles its windows
     {
@@ -860,13 +860,12 @@ Result SmemTransEntry::RegisterOneMemory(const void *address, uint64_t size, uin
         return ret;
     }
     if (sendRecord.serialized.empty()) {
-        return SM_OK; // fake 重复注册，两侧此前均已记录
+        return SM_OK;
     }
 
     SliceRecord recvRecord;
     ret = RegisterAndExportSlice(recvEntity_, recvSliceIds_, address, size, recvRecord);
     if (ret != SM_OK || recvRecord.serialized.empty()) {
-        // recv 侧失败或状态异常，回滚 send 侧注册与去重登记，允许同区间注册重试
         hybm_free_local_memory(sendEntity_, sendRecord.slice, size, 0);
         sendSliceIds_.erase(reinterpret_cast<uint64_t>(sendRecord.slice));
         if (ret == SM_OK) {

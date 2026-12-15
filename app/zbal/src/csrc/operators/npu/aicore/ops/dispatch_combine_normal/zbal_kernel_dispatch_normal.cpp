@@ -95,7 +95,6 @@ int32_t ZBALOpDispatchNormal(const zbal_tensor_info_t *srcTokens, const zbal_ten
                              const zbal_tensor_info_t *destTokens, const zbal_tensor_info_t *destScale,
                              bool enableBalance, aclrtStream stream, const CommGroupInfo &groupInfo, int64_t flags)
 {
-    // blockDim: directly use the current-thread AIV count
     uint32_t blockDim = 0;
     auto ret = zbal::underapi::DlCannApi::AclrtGetAIVCountInCurrentThread(&blockDim);
     if (ret != 0 || blockDim == 0U) {
@@ -121,7 +120,6 @@ int32_t ZBALOpDispatchNormal(const zbal_tensor_info_t *srcTokens, const zbal_ten
     zbal_datatype_t srcDataType = static_cast<zbal_datatype_t>(srcTokens->dataType);
     zbal_datatype_t dstDataType = static_cast<zbal_datatype_t>(destTokens->dataType);
 
-    // launch kernel
     dispatch_normal<<<blockDim, nullptr, stream>>>(fftsAddr, metaAddr, srcTokensAddr, topkIndexAddr,
                                                    sendTokensIndexAddr, putOffsetAddr, balanceMatrixAddr, rank,
                                                    numExperts, bs, hidden, topK, quantMode, enableBalance,

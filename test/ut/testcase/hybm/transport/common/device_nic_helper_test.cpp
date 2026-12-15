@@ -24,16 +24,12 @@ TEST(DeviceNicHelperTest, ParseDeviceNicPortRejectsInvalidAndAcceptsValid)
 {
     uint16_t port = 0;
 
-    // regex mismatch
     EXPECT_EQ(ParseDeviceNic("bad-nic", port), BM_INVALID_PARAM);
 
-    // port invalid (0)
     EXPECT_EQ(ParseDeviceNic("tcp://127.0.0.1:0", port), BM_INVALID_PARAM);
 
-    // port too large
     EXPECT_EQ(ParseDeviceNic("tcp://127.0.0.1:70000", port), BM_INVALID_PARAM);
 
-    // ok
     EXPECT_EQ(ParseDeviceNic("tcp://127.0.0.1:12345", port), BM_OK);
     EXPECT_EQ(port, 12345);
 }

@@ -175,7 +175,6 @@ private:
 };
 } // namespace zbal
 
-// macro for log
 #ifndef UT_ENABLED
 #define ZBAL_LOG_FILENAME_SHORT (strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
 #else

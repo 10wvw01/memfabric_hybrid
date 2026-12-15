@@ -49,7 +49,6 @@ protected:
     void ReleaseBackendResources() override;
 
 private:
-    // rdma
     int32_t InitializePoolRdma(const offload_config_t &config);
     int32_t EntryGatherRdma(uint64_t dstPtr, uint64_t idsPtr, uint64_t countPtr, uint8_t devIdx);
     int32_t PrepareSharedCopyRdma();
@@ -58,7 +57,6 @@ private:
     int32_t GetPoolBacking(PoolBacking &backing) const;
     int32_t SelectLocalPeers(const std::vector<PoolBacking> &pools);
 
-    // urma
     int32_t InitializePoolUrma(const offload_config_t &config);
     int32_t RegisterEntryTableUrma(uint32_t entryBytes, uint32_t rowsPerSlot);
     int32_t EntryGatherUrma(uint64_t dstPtr, uint64_t idsPtr, uint64_t countPtr, uint8_t devIdx);

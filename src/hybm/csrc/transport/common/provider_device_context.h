@@ -22,7 +22,6 @@
 #include "vendor/ascend/dl_hcomm_api.h"
 #include "hybm_common_include.h"
 namespace ock::mf::transport::device {
-// Defined in rdma_provider_completion.h and only held through unique_ptr here, so this header stays protocol-light.
 class RdmaProviderSignal;
 class RdmaProviderCompletion;
 
@@ -47,7 +46,6 @@ public:
             BM_LOG_ERROR("URMA provider cannot activate ACL context, ret=" << ret);
             return ret;
         }
-        // HCCL caches the device per thread independently of the ACL context.
         ret = DlHcommApi::RefreshCurrentDevice();
         if (ret != BM_OK) {
             BM_LOG_ERROR("URMA provider cannot refresh HCCL current device, ret=" << ret);

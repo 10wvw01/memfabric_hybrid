@@ -17,7 +17,6 @@ add_library(pymf_acc_offload OBJECT pymf_acc_offload.cpp)
 if ((BUILD_PYTHON STREQUAL "ON") AND (NOT BUILD_UT STREQUAL "ON"))
     find_program(PYTHON_EXECUTABLE NAMES python3 python)
 
-    # python
     message(STATUS "PYTHON_EXECUTABLE:${PYTHON_EXECUTABLE}")
     execute_process(
             COMMAND ${PYTHON_EXECUTABLE} "-c"
@@ -31,7 +30,6 @@ print(os.path.dirname(pybind11.__file__),end='');"
         message(FATAL_ERROR "Pybind11 config Error.")
     endif ()
 
-    # pybind11
     message(STATUS "PYBIND11_DIR = ${PYBIND11_DIR}")
     list(APPEND CMAKE_PREFIX_PATH ${PYBIND11_DIR})
 

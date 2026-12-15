@@ -17,7 +17,7 @@
 #include <memory>
 #include <thread>
 
-#define private public // NOLINT(google-runtime-int) test hack: expose private members
+#define private public
 #include "smem_group_command_async_dispatcher.h"
 #undef private
 
@@ -149,10 +149,6 @@ protected:
     std::unique_ptr<SmemGroupCommandAsyncDispatcher> dispatcher_;
 };
 
-/* ================================================================== */
-/*  Start / Stop                                                      */
-/* ================================================================== */
-
 TEST_F(AsyncDispatcherTest, StartWithNullGroupManagerFails)
 {
     auto dispatcher = std::make_unique<SmemGroupCommandAsyncDispatcher>(nullptr);
@@ -215,10 +211,6 @@ TEST_F(AsyncDispatcherTest, EnqueueBeforeStartThenStartProcessesQueue)
     // add/remove/connection each send an ack; query does not.
     EXPECT_GE(counters.ack.load(), K_EXPECTED_ACK_COUNT);
 }
-
-/* ================================================================== */
-/*  Background handlers (direct invocation)                           */
-/* ================================================================== */
 
 TEST_F(AsyncDispatcherTest, BackgroundAddWhitelistEmptyOthersSkips)
 {
@@ -311,10 +303,6 @@ TEST_F(AsyncDispatcherTest, BackgroundAddSlicesInvokesCallback)
     dispatcher_->BackgroundAddSlices(req, 1);
     EXPECT_EQ(slicesCalls.load(), 1);
 }
-
-/* ================================================================== */
-/*  Enqueue request-id bookkeeping                                    */
-/* ================================================================== */
 
 TEST_F(AsyncDispatcherTest, EnqueueKeepsReqIdPerRequest)
 {

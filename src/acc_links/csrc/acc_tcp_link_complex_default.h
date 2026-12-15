@@ -21,9 +21,6 @@ namespace ock {
 namespace acc {
 class AccTcpWorker;
 
-/**
- * @brief Message node of message queue
- */
 struct AccLinkedMessageNode {
     AccLinkedMessageNode *next = nullptr;
     AccMsgHeader header{};
@@ -85,16 +82,12 @@ struct AccLinkedMessageNode {
     }
 };
 
-/**
- * @brief Message queue using linked list
- */
 class AccLinkedMessageQueue : public AccReferable {
 public:
     explicit AccLinkedMessageQueue(uint32_t queueCap) : sizeCap_(queueCap) {}
 
     ~AccLinkedMessageQueue() override
     {
-        /* set the tmp node */
         AccLinkedMessageNode *tmpNode = nullptr;
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -108,7 +101,6 @@ public:
             return;
         }
 
-        /* loop and delete */
         while (tmpNode != nullptr) {
             auto nodeToBeDelete = tmpNode;
             tmpNode = tmpNode->next;
@@ -134,13 +126,11 @@ public:
     {
         ASSERT_RETURN(d.Get() != nullptr, ACC_INVALID_PARAM);
 
-        /* create new node */
         auto tmpNode = new (std::nothrow) AccLinkedMessageNode(h, d, cbCtx);
         ASSERT_RETURN(tmpNode != nullptr, ACC_NEW_OBJECT_FAIL);
         tmpNode->dataRemain = d->DataLen();
 
         {
-            /* check and add */
             std::lock_guard<std::mutex> guard(mutex_);
             if (size_ >= sizeCap_) {
                 delete tmpNode;
@@ -148,7 +138,6 @@ public:
                 return ACC_QUEUE_IS_FULL;
             }
 
-            /* if the empty */
             if (headNode_ == nullptr) {
                 headNode_ = tmpNode;
                 tailNode_ = tmpNode;
@@ -156,7 +145,6 @@ public:
                 return ACC_OK;
             }
 
-            /* if not empty */
             auto currentTail = tailNode_;
             tailNode_ = tmpNode;
             currentTail->next = tmpNode;
@@ -165,21 +153,14 @@ public:
         }
     }
 
-    /**
-     * @brief Dequeue a node from front
-     *
-     * @return node ptr if not empty, nullptr if empty
-     */
     AccLinkedMessageNode *DequeueFront()
     {
-        /* check and */
         std::lock_guard<std::mutex> guard(mutex_);
         if (size_ == 0) {
             return nullptr;
         }
 
         auto tmpNode = headNode_;
-        /* only one node */
         if (size_ == 1) {
             headNode_ = nullptr;
             tailNode_ = nullptr;
@@ -187,7 +168,6 @@ public:
             return tmpNode;
         }
 
-        /* a lot of nodes */
         headNode_ = tmpNode->next;
         --size_;
         return tmpNode;
@@ -204,9 +184,7 @@ public:
         ASSERT_RETURN(node != nullptr, ACC_INVALID_PARAM);
 
         std::lock_guard<std::mutex> guard(mutex_);
-        /* no need to consider the cap */
 
-        /* if the empty */
         if (headNode_ == nullptr) {
             headNode_ = node;
             tailNode_ = node;
@@ -214,7 +192,6 @@ public:
             return ACC_OK;
         }
 
-        /* if not empty */
         node->next = headNode_;
         headNode_ = node;
         ++size_;
@@ -237,7 +214,6 @@ public:
         node->next = nullptr;
 
         std::lock_guard<std::mutex> guard(mutex_);
-        /* no need to consider the cap */
         if (headNode_ == nullptr) {
             headNode_ = node;
             tailNode_ = node;
@@ -265,11 +241,11 @@ public:
     }
 
 private:
-    uint32_t sizeCap_ = UNO_256;               /* cap of the send queue */
-    uint32_t size_ = 0;                        /* size */
-    AccLinkedMessageNode *headNode_ = nullptr; /* headerNode of message */
-    AccLinkedMessageNode *tailNode_ = nullptr; /* headerNode of message */
-    std::mutex mutex_;                         /* send queue mutex */
+    uint32_t sizeCap_ = UNO_256;
+    uint32_t size_ = 0;
+    AccLinkedMessageNode *headNode_ = nullptr;
+    AccLinkedMessageNode *tailNode_ = nullptr;
+    std::mutex mutex_;
 };
 using AccLinkedMessageQueuePtr = AccRef<AccLinkedMessageQueue>;
 
@@ -308,9 +284,9 @@ protected:
 
     AccLinkedMessageNode *TakeAwayMessages() override;
 
-    AccLinkReceiveState receiveState_{};      /* state of receiving message for worker polling only */
-    AccLinkedMessageQueuePtr queue_{nullptr}; /* send message queue */
-    std::atomic<uint32_t> seqNo_{0};          /* seqNo */
+    AccLinkReceiveState receiveState_{}; /* state of receiving message for worker polling only */
+    AccLinkedMessageQueuePtr queue_{nullptr};
+    std::atomic<uint32_t> seqNo_{0};
 
     friend class AccTcpWorker;
     friend class AccTcpRequestContext;
@@ -340,32 +316,28 @@ inline Result AccTcpLinkComplexDefault::HandlePollIn() noexcept
 {
     const auto headDataPtr = reinterpret_cast<uintptr_t>(&header_);
 
-    /* receive header */
     ssize_t result = 0;
     if (receiveState_.ShouldReceiveHeader()) {
         result = PollInRecv(reinterpret_cast<void *>(headDataPtr + receiveState_.ReceivedHeaderLen()),
                             receiveState_.headerToBeReceived);
         if (LIKELY((result) > 0)) {
-            if (receiveState_.HeaderSatisfied(result)) { /* header is full, continue to receive body */
-                // validate header
+            if (receiveState_.HeaderSatisfied(result)) {
                 if (UNLIKELY(!data_->AllocIfNeed(header_.bodyLen))) {
                     LOG_ERROR("Failed to expand receive buffer to " << header_.bodyLen << ", probably out of memory");
                     receiveState_.ResetHeader();
                     return ACC_MALLOC_FAIL;
                 }
-                receiveState_.bodyToBeReceived = header_.bodyLen; /* expand memory size */
+                receiveState_.bodyToBeReceived = header_.bodyLen;
                 data_->SetDataSize(0);
-            } else { /* header is not fully, need to continue to receive */
+            } else {
                 return ACC_LINK_EAGAIN;
             }
-        } else {                            /* ECONNRESET is broken during io, SUCCESS is broken during idle time. */
+        } else {
             const auto errorNumber = errno; // avoid errno writed by log
             if (result == 0 || errorNumber == ECONNRESET || errorNumber == 0) {
                 LOG_DEBUG("Link " << id_ << " receive header failed, reset by peer, errno " << errorNumber);
-                return ACC_LINK_ERROR; /* socket is closed by peer, socket is error */
+                return ACC_LINK_ERROR;
             }
-            /* if errno is eagain is normal, need to continue to receive */
-            /* else meaning failed to read from socket, socket is error */
             if (errorNumber != EAGAIN) {
                 LOG_WARN("Link " << id_ << " receive header not successful, reason " << errorNumber);
             }
@@ -374,27 +346,23 @@ inline Result AccTcpLinkComplexDefault::HandlePollIn() noexcept
         }
     }
 
-    /* receive body */
     auto dataPtr = data_->DataIntPtr() + (header_.bodyLen - static_cast<size_t>(receiveState_.bodyToBeReceived));
     result = PollInRecv(reinterpret_cast<void *>(dataPtr), receiveState_.bodyToBeReceived);
     if (LIKELY((result) > 0)) {
-        if (receiveState_.BodySatisfied(result)) { /* body is full */
+        if (receiveState_.BodySatisfied(result)) {
             receiveState_.ResetHeader();
             data_->SetDataSize(header_.bodyLen);
-            return ACC_LINK_MSG_READY; /* message fully received, we can do the upper call */
+            return ACC_LINK_MSG_READY;
         }
 
         LOG_DEBUG("Receive sock " << id_ << " not full body size: " << receiveState_.bodyToBeReceived);
-        /* body is not fully received, continue to receive */
         return ACC_LINK_EAGAIN;
-    } else {                            /* ECONNRESET is broken during io, SUCCESS is broken during idle time. */
+    } else {
         const auto errorNumber = errno; // avoid errno writed by log
         if (result == 0 || errorNumber == ECONNRESET || errorNumber == 0) {
             LOG_DEBUG("Link " << id_ << " receive body failed, reset by peer, errno " << errorNumber);
-            return ACC_LINK_ERROR; /* socket is closed by peer, socket is error */
+            return ACC_LINK_ERROR;
         }
-        /* if errno is eagain is normal, need to continue to receive */
-        /* else meaning failed to read from socket,socket is error */
         if (errorNumber != EAGAIN) {
             LOG_WARN("Link " << id_ << " receive body not successful, reason " << errorNumber);
         }
@@ -415,22 +383,19 @@ inline Result AccTcpLinkComplexDefault::HandlePollOut(AccMsgHeader &header, AccD
     header = oneMsg->header;
     cbCtx = oneMsg->cbCtx;
 
-    /* send header if not sent */
     if (!oneMsg->HeaderSent()) {
         auto result = PollOutWrite(oneMsg->HeaderPtrToBeSend(), oneMsg->headerRemain);
         if (LIKELY(result > 0)) {
-            if (!oneMsg->HeaderAllSent(result)) { /* not all sent */
+            if (!oneMsg->HeaderAllSent(result)) {
                 queue_->EnqueueFront(oneMsg);
                 return ACC_LINK_EAGAIN;
             }
-            /* if no data body send finished */
             if (oneMsg->DataSent()) {
                 delete oneMsg;
                 oneMsg = nullptr;
                 return ACC_LINK_MSG_SENT;
             }
 
-            /* continue to send data part */
         } else {
             delete oneMsg;
             oneMsg = nullptr;
@@ -438,11 +403,10 @@ inline Result AccTcpLinkComplexDefault::HandlePollOut(AccMsgHeader &header, AccD
         }
     }
 
-    /* send data if not sent */
     if (!oneMsg->DataSent()) {
         auto result = PollOutWrite(oneMsg->DataPtrToBeSend(), oneMsg->dataRemain);
         if (LIKELY(result > 0)) {
-            if (!oneMsg->DataAllSent(result)) { /* not all sent */
+            if (!oneMsg->DataAllSent(result)) {
                 queue_->EnqueueFront(oneMsg);
                 return ACC_LINK_EAGAIN;
             }

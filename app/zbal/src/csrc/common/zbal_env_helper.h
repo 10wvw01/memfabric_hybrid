@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <string>
 
-/* env variable for perf */
 #define ENV_NAME_PROF_SWITCH        "ZBAL_PROF_ENABLE"
 #define ENV_NAME_PROF_TRACING_COUNT "ZBAL_PROF_MAX_TRACING_COUNT"
 #define ENV_NAME_PROF_DIR           "ZBAL_PROF_DIR"
@@ -32,11 +31,11 @@ public:
     static void DumpEnv() noexcept;
 
 public:
-    static bool PROF_ENABLED;               /* if the perf enabled, any str is ok */
-    static bool OP_DEFAULT_STREAM;          /* aiv comm with default stream */
-    static uint32_t PROF_TRACING_MAX_COUNT; /* max tracing count of perf */
-    static std::string PROF_DIR;            /* the dir of zbal perf */
-    static bool OP_DEBUG_FUSED_MOE;         /* whether print tiling for fused-moe ops */
+    static bool PROF_ENABLED;      /* if the perf enabled, any str is ok */
+    static bool OP_DEFAULT_STREAM; /* aiv comm with default stream */
+    static uint32_t PROF_TRACING_MAX_COUNT;
+    static std::string PROF_DIR;
+    static bool OP_DEBUG_FUSED_MOE;
 };
 } // namespace zbal
 

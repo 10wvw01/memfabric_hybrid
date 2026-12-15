@@ -16,11 +16,7 @@
 #
 # 签名命令：./client --config ./client.toml add --file-type p7s --key-type x509 --key-name SignCert --detached infile
 # 传入签名文件
-# 解析参数
-# 验证参数
-# 执行签名命令
 # 判断.p7s文件是否生成，没有生成则签名失败
-# 返回执行结果
 # Purpose:
 
 import os

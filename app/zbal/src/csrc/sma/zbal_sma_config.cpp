@@ -27,7 +27,6 @@ static const std::string UseVMMForStaticMemory = "use_vmm_for_static_memory";
 
 void SMAConfig::parseEnv(const char *env)
 {
-    // If empty, set the default values
     max_split_size_ = std::numeric_limits<size_t>::max();
     garbage_collection_threshold_ = 0;
 

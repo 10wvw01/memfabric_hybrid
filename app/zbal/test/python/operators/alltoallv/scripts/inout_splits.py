@@ -15,28 +15,24 @@ output_shapes = []
 input_splits = []
 output_splits = []
 
-######################### rank=2, input has same shape, 0 in splits #########################
 h = 7168
 input_shapes.append([[8, h], [8, h]])
 output_shapes.append([[9, h], [7, h]])
 input_splits.append([[8, 0], [1, 7]])
 output_splits.append([[8, 1], [0, 7]])
 
-######################### rank=2, input has same shape, no 0 in splits #########################
 h = 7168
 input_shapes.append([[8, h], [8, h]])
 output_shapes.append([[4, h], [12, h]])
 input_splits.append([[3, 5], [1, 7]])
 output_splits.append([[3, 1], [5, 7]])
 
-######################### rank=2, input has same shape, split equals #########################
 h = 7168
 input_shapes.append([[8, h], [8, h]])
 output_shapes.append([[8, h], [8, h]])
 input_splits.append([[4, 4], [4, 4]])
 output_splits.append([[4, 4], [4, 4]])
 
-###################### rank=4, input has same shape, no 0 in splits #########################
 h = 7168
 input_shapes.append([[10, h], [10, h], [10, h], [10, h]])
 output_shapes.append([[11, h], [8, h], [10, h], [11, h]])
@@ -57,26 +53,22 @@ output_splits.append(
     ]
 )
 
-######################## rank=4, input has same shape, 0 in splits #########################
 h = 7168
 input_shapes.append([[8, h], [8, h], [8, h], [8, h]])
 output_shapes.append([[6, h], [10, h], [1, h], [15, h]])
 input_splits.append([[1, 2, 0, 5], [2, 2, 0, 4], [0, 3, 0, 5], [3, 3, 1, 1]])
 output_splits.append([[1, 2, 0, 3], [2, 2, 3, 3], [0, 0, 0, 1], [5, 4, 5, 1]])
 
-######################### input has only 1 dimension and different length #########################
 input_shapes.append([[6], [9], [5], [7]])
 output_shapes.append([[9], [7], [6], [5]])
 input_splits.append([[2, 2, 1, 1], [3, 2, 2, 2], [2, 1, 1, 1], [2, 2, 2, 1]])
 output_splits.append([[2, 3, 2, 2], [2, 2, 1, 2], [1, 2, 1, 2], [1, 2, 1, 1]])
 
-######################### input has only 1 dimension and different length, 0 in splits #########################
 input_shapes.append([[6], [9], [5], [7]])
 output_shapes.append([[5], [9], [5], [8]])
 input_splits.append([[2, 2, 0, 2], [3, 2, 2, 2], [0, 3, 1, 1], [0, 2, 2, 3]])
 output_splits.append([[2, 3, 0, 0], [2, 2, 3, 2], [0, 2, 1, 2], [2, 2, 1, 3]])
 
-######################### output splits first is 0  #########################
 h = 7168
 input_shapes.append([[10, h], [10, h], [10, h], [10, h]])
 output_shapes.append([[11, h], [6, h], [9, h], [14, h]])
@@ -98,7 +90,6 @@ output_splits.append(
 )
 
 
-######################### output splits first or last is 0  #########################
 h = 7168
 input_shapes.append([[10, h], [10, h], [10, h], [10, h]])
 output_shapes.append([[11, h], [4, h], [14, h], [11, h]])
@@ -119,7 +110,6 @@ output_splits.append(
     ]
 )
 
-######################### input has different shape  #########################
 h = 7168
 input_shapes.append([[10, h], [11, h], [12, h], [13, h]])
 output_shapes.append([[16, h], [5, h], [14, h], [11, h]])
@@ -140,7 +130,6 @@ output_splits.append(
     ]
 )
 
-# # ######################### output splits has all 0 in one line  #########################
 h = 7168
 input_shapes.append([[10, h], [11, h], [12, h], [13, h]])
 output_shapes.append([[15, h], [16, h], [0, h], [15, h]])
@@ -162,7 +151,6 @@ output_splits.append(
 )
 
 
-######################## output splits has 0 in line mid  #########################
 h = 7168
 input_shapes.append([[9, h], [9, h], [8, h], [17, h]])
 output_shapes.append([[15, h], [16, h], [4, h], [8, h]])
@@ -183,7 +171,6 @@ output_splits.append(
     ]
 )
 
-######################## output sum less than aiv num  #########################
 h = 1
 input_shapes.append([[9, h], [9, h], [7, h], [17, h]])
 output_shapes.append([[15, h], [16, h], [3, h], [8, h]])
@@ -204,7 +191,6 @@ output_splits.append(
     ]
 )
 
-######################## split equals #########################
 h = 7168
 input_shapes.append([[8, h], [8, h], [8, h], [8, h]])
 output_shapes.append([[8, h], [8, h], [8, h], [8, h]])
@@ -225,7 +211,6 @@ output_splits.append(
     ]
 )
 
-######################### rank=8, split equal #########################
 h = 7168
 input_shapes.append([[32, h], [32, h], [32, h], [32, h], [32, h], [32, h], [32, h], [32, h]])
 output_shapes.append([[32, h], [32, h], [32, h], [32, h], [32, h], [32, h], [32, h], [32, h]])
@@ -254,7 +239,6 @@ output_splits.append(
     ]
 )
 
-######################### rank=8, input has same shape, splits has 0 #########################
 h = 7168
 input_shapes.append([[30, h], [30, h], [30, h], [30, h], [30, h], [30, h], [30, h], [30, h]])
 output_shapes.append([[27, h], [21, h], [26, h], [29, h], [32, h], [35, h], [38, h], [32, h]])
@@ -283,7 +267,6 @@ output_splits.append(
     ]
 )
 
-######################### rank=8, input has same shape, splits has none 0 #########################
 h = 7168
 input_shapes.append([[100, h], [100, h], [100, h], [100, h], [100, h], [100, h], [100, h], [100, h]])
 output_shapes.append([[106, h], [95, h], [93, h], [102, h], [107, h], [84, h], [103, h], [110, h]])
@@ -313,7 +296,6 @@ output_splits.append(
 )
 
 
-######################### rank=16, input has same shape #########################
 h = 7000
 input_shapes.append(
     [
@@ -396,7 +378,6 @@ output_splits.append(
     ]
 )
 
-######################### rank=16, split equal #########################
 h = 7000
 input_shapes.append(
     [
@@ -479,7 +460,6 @@ output_splits.append(
     ]
 )
 
-######################### rank=32, input has same shape #########################
 h = 7168
 input_shapes.append(
     [
@@ -626,9 +606,6 @@ output_splits.append(
     ]
 )
 
-
-######################### rank=32, input has same shape #########################
-
 h = 7168
 input_shapes.append(
     [
@@ -774,8 +751,6 @@ output_splits.append(
         [8, 7, 7, 10, 10, 6, 6, 9, 12, 6, 9, 9, 7, 8, 10, 5, 5, 7, 6, 8, 8, 9, 11, 4, 8, 7, 5, 7, 7, 10, 13, 10],
     ]
 )
-
-######################### rank=64, input has same shape #########################
 
 h = 7168
 input_shapes.append(

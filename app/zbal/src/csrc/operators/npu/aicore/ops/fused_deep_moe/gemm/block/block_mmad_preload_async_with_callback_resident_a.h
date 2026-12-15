@@ -30,7 +30,6 @@ struct BlockMmad<
                                                  L0C_STAGES_, ENABLE_UNIT_FLAG_, ENABLE_SHUFFLE_K_>,
     L1TileShape_, L0TileShape_, AType_, BType_, CType_, BiasType_, TileCopy_, TileMmad_> {
 public:
-    // Type Aliases
     using DispatchPolicy =
         MmadAtlasA2PreloadAsyncWithCallbackResidentA<PRELOAD_STAGES_, L1A_STAGES_, L1B_STAGES_, L0A_STAGES_,
                                                      L0B_STAGES_, L0C_STAGES_, ENABLE_UNIT_FLAG_, ENABLE_SHUFFLE_K_>;
@@ -78,14 +77,11 @@ public:
     static constexpr uint32_t L0B_TILE_SIZE = L0TileShape::K * L0TileShape::N * sizeof(ElementB);
     static constexpr uint32_t L0C_TILE_SIZE = L1TileShape::M * L1TileShape::N * sizeof(ElementAccumulator);
 
-    // Check LayoutC
     static_assert(std::is_same_v<LayoutC, layout::RowMajor>, "LayoutC only support RowMajor yet!");
 
-    // Check L1TileShape
     static_assert(L1A_TILE_SIZE * L1A_STAGES + L1B_TILE_SIZE * L1B_STAGES <= ArchTag::L1_SIZE,
                   "L1TileShape exceeding the L1 space!");
 
-    // Check L0TileShape
     static_assert(L0A_TILE_SIZE * L0A_STAGES <= ArchTag::L0A_SIZE, "L0TileShape exceeding the L0A space!");
     static_assert(L0B_TILE_SIZE * L0B_STAGES <= ArchTag::L0B_SIZE, "L0TileShape exceeding the L0B space!");
     static_assert(L0C_TILE_SIZE * L0C_STAGES <= ArchTag::L0C_SIZE, "L0TileShape exceeding the L0C space!");
@@ -154,19 +150,16 @@ public:
             uint32_t kActual =
                 (kTileIdx < kTileCount - 1) ? L1TileShape::K : (actualShape.k() - kTileIdx * L1TileShape::K);
 
-            // Emission load instruction from GM to L1
             MatrixCoord gmTileAOffset{0, kTileIdx * L1TileShape::K};
             MatrixCoord gmTileBOffset{kTileIdx * L1TileShape::K, 0};
             auto gmTileA = gmBlockA[layoutA.GetOffset(gmTileAOffset)];
             auto gmTileB = gmBlockB[layoutB.GetOffset(gmTileBOffset)];
-            // Load first matrix A tile from GM to L1
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1AEventList[l1AListId]);
             if (!useResidentA) {
                 auto layoutTileA = layoutA.GetTileLayout(MakeCoord(actualShape.m(), kActual));
                 copyGmToL1A(l1ATensorList[l1AListId], gmTileA, L1A_LAYOUT, layoutTileA);
             }
             AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEventList[l1AListId]);
-            // Load first matrix B tile from GM to L1
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList[l1BListId]);
             auto layoutTileB = layoutB.GetTileLayout(MakeCoord(kActual, actualShape.n()));
             copyGmToL1B(l1BTensorList[l1BListId], gmTileB, L1B_LAYOUT, layoutTileB);
@@ -177,7 +170,6 @@ public:
                 L1TileMmad(l1TileMmadParamsList[l1TileMmadParamsId]);
             }
 
-            // Store the current load status
             uint32_t preloadL1TileMmadParamsId = (l1TileMmadParamsId + preloadCount < PRELOAD_STAGES)
                                                      ? (l1TileMmadParamsId + preloadCount)
                                                      : (l1TileMmadParamsId + preloadCount - PRELOAD_STAGES);

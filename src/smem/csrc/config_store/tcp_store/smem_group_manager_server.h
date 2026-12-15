@@ -178,8 +178,6 @@ public:
     void OnLinkBroken(uint32_t rankId) noexcept;
     void MarkRankReconnected(uint32_t rankId) noexcept;
 
-    // ── 状态访问（供 etcd 持久化使用） ──
-
     /**
      * @brief 单条链路的转换观测信息。
      *
@@ -246,8 +244,6 @@ public:
         roles = rankRole_;
     }
 
-    // ── 状态恢复（供 EtcdStateStore 使用） ──
-
     void RestoreState(const std::vector<RankState> &states, const std::vector<LinkState> &links,
                       const std::unordered_set<uint32_t> &alive) noexcept;
     void RestoreState(const std::vector<RankState> &states, const std::unordered_set<uint32_t> &alive) noexcept;
@@ -260,8 +256,6 @@ public:
     void SetRankRoles(const std::vector<uint8_t> &roles) noexcept;
     std::vector<uint8_t> GetRoles() const noexcept;
     void RebuildActiveLinks() noexcept;
-
-    // ── 状态变更回调（供 AccStoreServer 监听内部状态变化） ──
 
     using StateChangeCallback = std::function<void()>;
     void SetOnStateChangeCallback(StateChangeCallback cb) noexcept
@@ -325,10 +319,8 @@ private:
     void UpdateLinkTransitionOnFailure(LinkState st, size_t linkIdx, LinkTransition &tr,
                                        const std::chrono::steady_clock::time_point &now) noexcept;
 
-    // Apply a per-target ACK to the link state machine (extracted from OnControlAck)
     bool ApplyAckToLink(ControlOp ackOp, uint32_t senderRankId, uint32_t targetRankId,
                         const std::chrono::steady_clock::time_point &now) noexcept;
-    // Pack + send one control message
     int SendPackedMessage(uint32_t srcRank, const SmemMessage &msg) const noexcept;
 
     enum class SendOp { ADD, REMOVE, ESTABLISH, QUERY_LINK_STATE };
@@ -361,14 +353,14 @@ private:
 
     mutable std::mutex mutex_;
     SmemGroupCommandSender sender_;
-    StateChangeCallback onStateChange_;            // fired after Promote/OnControlAck
-    std::vector<RankState> states_;                // index = rankId, fixed size after construction
-    std::vector<LinkState> links_;                 // row-major: [src * maxRanks_ + dst]
-    std::vector<LinkTransition> transitions_;      // parallel to links_, tracks timestamp & retry
-    std::vector<Bytes> rankBase_;                  // base info per rank (e.g. endpoint)
-    std::vector<std::vector<Bytes>> rankExternal_; // external addresses per rank
-    std::vector<uint8_t> rankRole_;                // SMEM_GROUP_RANK_ROLE_* per rank (link-mesh pruning)
-    std::vector<uint32_t> rankLayerMask_;          // 0 = legacy rank without layer metadata
+    StateChangeCallback onStateChange_;       // fired after Promote/OnControlAck
+    std::vector<RankState> states_;           // index = rankId, fixed size after construction
+    std::vector<LinkState> links_;            // row-major: [src * maxRanks_ + dst]
+    std::vector<LinkTransition> transitions_; // parallel to links_, tracks timestamp & retry
+    std::vector<Bytes> rankBase_;
+    std::vector<std::vector<Bytes>> rankExternal_;
+    std::vector<uint8_t> rankRole_;       // SMEM_GROUP_RANK_ROLE_* per rank (link-mesh pruning)
+    std::vector<uint32_t> rankLayerMask_; // 0 = legacy rank without layer metadata
     std::vector<uint32_t> rankSuperPodId_;
     std::vector<uint32_t> rankServerId_;
     std::vector<bool> rankLinkInfoValid_;

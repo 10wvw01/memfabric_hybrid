@@ -56,7 +56,6 @@ namespace {
 
 // 仅用于 doorbell 提交的 ACL 流（与 device RDMA AICPU 路径使用的流属性一致）。
 constexpr uint32_t ACL_STREAM_DEVICE_USE_ONLY = 0x00000020U;
-// doorbell 寄存器地址换算（与 DeviceRDMA AICPU 路径一致）
 constexpr uint32_t DB_DIE_ID_MASK = 0x00FF0000U;
 constexpr uint32_t DB_DIE_ID_SHIFT = 16U;
 constexpr unsigned long RT_ASCEND910B1_ROCEE_BASE_ADDR = 0x2000000000UL;

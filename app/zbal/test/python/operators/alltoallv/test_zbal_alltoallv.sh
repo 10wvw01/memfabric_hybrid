@@ -33,7 +33,6 @@ DATA_OP_TYPE=${3:-0}
 SUITE_MODE=${4:-perf}
 rank_size=${WORLD_SIZE}
 
-# Select Python script and data_gen args based on mode
 if [ "$SUITE_MODE" = "smoke" ]; then
     PY_SCRIPT="test_zbal_alltoallv_smoke.py"
     python3 ${CURRENT_DIR}/scripts/data_gen.py $TEST_TYPE $rank_size
@@ -45,7 +44,6 @@ else
 fi
 
 export ENABLE_PROFILING=1
-# export HCCL_OP_EXPANSION_MODE="AIV"
 
 nnodes=$(((rank_size + RANK_PER_NODE - 1) / RANK_PER_NODE))
 node_rank=$(get_node_idx)

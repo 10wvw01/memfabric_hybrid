@@ -22,7 +22,6 @@ using namespace underapi;
 
 using StreamSet = ska::flat_hash_set<c10_npu::NPUStream>;
 
-// DeviceBlock
 bool DeviceBlock::isSplit() const
 {
     return (prev_ != nullptr) || (next_ != nullptr);
@@ -42,7 +41,6 @@ void DeviceBlock::splice(DeviceBlock *before, DeviceBlock *after)
     next_ = after;
 }
 
-// DeviceBlockPool
 void DeviceBlockPool::eraseBlock(DeviceBlockType block_type, DeviceBlock *block)
 {
     if (block_type == BT_SMALL)
@@ -69,7 +67,6 @@ ZEvent EventController::get(int device)
         pool.event_pool_.push_back(std::unique_ptr<c10_npu::NPUEvent>(event));
     };
 
-    // Try to acquire an event from the per-device pool.
     {
         std::lock_guard<std::mutex> g(pool.mutex_);
         if (!pool.event_pool_.empty()) {
@@ -94,7 +91,6 @@ void EventController::synchronizeAndFreeEvents(DeviceSMACachingAllocator *alloca
                                                const std::shared_ptr<c10::GatheredContext> &context)
 {
     (void)check_error;
-    // Synchronize on outstanding events and then free associated-blocks.
     for (auto &st : npu_events_) {
         for (auto &e : st.second) {
             ZEvent event = std::move(e.first);

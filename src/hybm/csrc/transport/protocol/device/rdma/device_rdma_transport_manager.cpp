@@ -80,7 +80,6 @@ RdmaTransportManager::~RdmaTransportManager()
 Result RdmaTransportManager::OpenDevice(const TransportOptions &options)
 {
     if ((options.protocol & HYBM_DOP_TYPE_HOST_SHM) != 0U) {
-        // provider/proxy 组合由 entity 直接构造 RdmaProxyTransportManager，本类不再接管。
         BM_LOG_ERROR("host shm device rdma requires RdmaProxyTransportManager, rankId: " << options.rankId);
         return BM_INVALID_PARAM;
     }
@@ -311,7 +310,7 @@ Result RdmaTransportManager::RemoveRanks(const std::vector<uint32_t> &removedRan
     std::unordered_set<uint32_t> ranksSet;
     std::unordered_map<uint32_t, MemoryRegionMap> removedRankRegions;
 
-    HybmStreamManager::DestroyAllThreadHybmStream(); // clean all stream, maybe has some task on stream
+    HybmStreamManager::DestroyAllThreadHybmStream();
 
     {
         WriteGuard lockGuard(lock_);
@@ -809,7 +808,7 @@ int RdmaTransportManager::RemoteIO(uint32_t rankId, uint64_t lAddr, uint64_t rAd
     struct send_wr_v2 wr = {};
     struct sg_list sgList = {.addr = lAddr, .len = (uint32_t)size, .lkey = 0};
     wr.buf_list = &sgList;
-    wr.buf_num = 1; // 此处list只有一个，设置为1
+    wr.buf_num = 1;
     wr.dst_addr = rAddr;
     wr.op = write ? 0 : 4; /* RDMA_WRITE: 0  RDMA_READ: 4 */
     wr.send_flag = RA_SEND_SIGNALED;
@@ -1086,7 +1085,7 @@ int32_t RdmaTransportManager::Synchronize(void *qpHandle, uint32_t rankId)
         .addr = notifyInfo_.notifyAddr + notify_->GetOffset(), .len = notifyInfo_.len, .lkey = notifyInfo_.notifyLkey};
     wr.wr_id = wrIdx_.fetch_add(1U);
     wr.buf_list = &sgList;
-    wr.buf_num = 1; // 此处list只有一个，设置为1
+    wr.buf_num = 1;
     wr.dst_addr = remoteMr.first;
     wr.rkey = remoteMr.second;
     wr.op = 4; /* RDMA_WRITE: 0  RDMA_READ: 4 */

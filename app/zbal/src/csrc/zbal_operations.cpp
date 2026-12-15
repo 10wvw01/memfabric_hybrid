@@ -48,13 +48,11 @@ ZBAL_API int32_t zbal_comm_create(zbal_comm_options_t *options, zbal_comm_t *com
         return Z_NOT_BOOTSTRAPPED;
     }
 
-    /* create one comm */
     auto result = Communicator::Create(*options, comm, state.ext_);
     if (result != Z_OK) {
         return result;
     }
 
-    /* update init state */
     state.CommunicatorCreated(1);
 
     return Z_OK;
@@ -95,13 +93,11 @@ ZBAL_API int32_t zbal_comm_destroy(zbal_comm_t comm, uint32_t flags)
 {
     ZBAL_VALIDATE_RETURN(comm != nullptr, "Destroy communicator failed as comm is null", Z_INVALID_PARAM);
 
-    /* destroy one */
     auto result = Communicator::Destroy(comm, flags);
     if (result != Z_OK) {
         return result;
     }
 
-    /* update init state */
     ZBALInitState::Instance().CommunicatorDestroy(1);
 
     return Z_OK;
@@ -129,7 +125,6 @@ ZBAL_API int32_t zbal_all_reduce(const void *send_buff, void *recv_buff, void *b
     ZBAL_VALIDATE_RETURN(comm != nullptr, "AllReduce failed as comm is null", Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(buffer != nullptr, "Allreduce tmp buffer is null", Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->AllReduce(send_buff, recv_buff, buffer, count, data_type, op, stream);
 }
@@ -150,7 +145,6 @@ ZBAL_API int32_t zbal_reduce_scatter(const void *send_buff, void *recv_buff, siz
                          Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(comm != nullptr, "ReduceScatter failed as comm is null", Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->ReduceScatter(send_buff, recv_buff, recv_count, data_type, op, stream);
 }
@@ -168,7 +162,6 @@ ZBAL_API int32_t zbal_all_gather(const void *send_buff, void *recv_buff, size_t 
                          "AllGather failed as data_type " << data_type << " is invalid", Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(comm != nullptr, "AllGather failed as comm is null", Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->AllGather(send_buff, recv_buff, send_count, data_type, stream);
 }
@@ -279,7 +272,6 @@ ZBAL_API int32_t zbal_dispatch_normal_notify(const zbal_tensor_info_t *sendToken
                          Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(balanceMatrix != nullptr, "NotifyDispatch failed as balanceMatrix is null", Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->DispatchNormalNotify(sendTokensPerExpert, sendCount, topKNum, recvBuff, totalRecvTokens,
                                            recvTokensPerExpert, pushTargetOffset, balanceMatrix, stream, flags);
@@ -304,7 +296,6 @@ ZBAL_API int32_t zbal_dispatch_normal_layout(const zbal_tensor_info_t *topkIndex
                          Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(topkNum > 0, "DispatchLayout failed as topkNum " << topkNum << " is invalid", Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->DispatchNormalLayout(topkIndex, tokens, expertNum, topkNum, tokensPerRank, tokensPerExpert,
                                            sendTokensIndex, notifySendData, stream, flags);
@@ -332,7 +323,6 @@ ZBAL_API int32_t zbal_dispatch_normal(const zbal_tensor_info_t *srcTokens, const
     ZBAL_VALIDATE_RETURN(expertNum > 0, "DispatchNormal failed as expertNum " << expertNum << " is invalid",
                          Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->DispatchNormal(srcTokens, topkIndex, sendTokensIndex, pushTargetOffset, balanceMatrix, expertNum,
                                      quantMode, destTokens, destScale, stream, flags);
@@ -355,7 +345,6 @@ ZBAL_API int32_t zbal_combine_normal(const zbal_tensor_info_t *srcTokens, const 
     ZBAL_VALIDATE_RETURN(expertNum > 0, "CombineNormal failed as expertNum " << expertNum << " is invalid",
                          Z_INVALID_PARAM);
 
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->CombineNormal(srcTokens, putOffset, topKWeight, topkIndex, sendTokensIndex, balanceMatrix,
                                     expertNum, destTokens, stream, flags);
@@ -394,7 +383,6 @@ ZBAL_API int32_t zbal_dispatch_low_latency(
     ZBAL_VALIDATE_RETURN(putOffset != nullptr, "DispatchLowlatency failed as putOffset is null", Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(putOffsetStatus != nullptr, "DispatchLowlatency failed as putOffsetStatus is null",
                          Z_INVALID_PARAM);
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->DispatchLowLatency(x, expertIds, moeExpertNum, sharedExpertNum, sharedExpertRankNum, quantMode,
                                          globalBs, magicVal, expertTokenNumsType, expandXOut, dynamicScalesOut,
@@ -415,7 +403,6 @@ ZBAL_API int32_t zbal_combine_low_latency(const zbal_tensor_info_t *expandX, con
     ZBAL_VALIDATE_RETURN(xOut != nullptr, "CombineLowlatency failed as xOut is null", Z_INVALID_PARAM);
     ZBAL_VALIDATE_RETURN(moeExpertNum > 0, "CombineLowlatency failed as moeExpertNum " << moeExpertNum << " is invalid",
                          Z_INVALID_PARAM);
-    /* covert inner object ptr and execute op */
     auto innerComm = reinterpret_cast<Communicator *>(comm);
     return innerComm->CombineLowLatency(expandX, expertIds, expertIdx, epSendCounts, expertScales, xOut, moeExpertNum,
                                         stream, flags);

@@ -25,12 +25,6 @@ protected:
     void TearDown() override {}
 };
 
-// ======================== ExtractIpPortFromUrl Tests ========================
-
-/**
- * ExtractIpPortFromUrl_TcpUrl_Success
- *  - Parse a valid tcp:// URL with standard port.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_Success)
 {
     UrlExtraction extraction;
@@ -40,10 +34,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_Success)
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-/**
- * ExtractIpPortFromUrl_TcpUrl_DefaultPort
- *  - When port is not specified in URL, the default port should be used.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_DefaultPort)
 {
     UrlExtraction extraction;
@@ -53,11 +43,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_DefaultPort)
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-/**
- * ExtractIpPortFromUrl_TcpUrl_ClusterFragment_Rejected
- *  - Cluster fragments (#cluster-name) are only supported for etcd/reg protocols,
- *    not for tcp:// URLs. Verify they are rejected with SM_INVALID_PARAM.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_ClusterFragment_Rejected)
 {
     UrlExtraction extraction;
@@ -65,10 +50,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_ClusterFragment_Rejected)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_TcpUrl_ClusterFragmentHyphen_Rejected
- *  - Same as above, fragments with hyphens/underscores are also rejected for tcp://.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_ClusterFragmentHyphen_Rejected)
 {
     UrlExtraction extraction;
@@ -76,11 +57,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_TcpUrl_ClusterFragmentHyphen_Reje
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_EtcdUrl_WithClusterFragment_Success
- *  - etcd:// URLs support cluster fragments. Verify the fragment is stripped
- *    and the IP:port is correctly extracted.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EtcdUrl_WithClusterFragment_Success)
 {
     UrlExtraction extraction;
@@ -90,10 +66,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EtcdUrl_WithClusterFragment_Succe
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-/**
- * ExtractIpPortFromUrl_EmptyFragment_Invalid
- *  - A URL ending with '#' (empty fragment) should be rejected.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EmptyFragment_Invalid)
 {
     UrlExtraction extraction;
@@ -101,10 +73,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EmptyFragment_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_MultipleFragments_Invalid
- *  - More than one '#' in the URL should be rejected.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_MultipleFragments_Invalid)
 {
     UrlExtraction extraction;
@@ -112,10 +80,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_MultipleFragments_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_InvalidIpAddress_Invalid
- *  - An invalid IP address (out of range) should be rejected.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_InvalidIpAddress_Invalid)
 {
     UrlExtraction extraction;
@@ -123,10 +87,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_InvalidIpAddress_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_PrivatePort_Invalid
- *  - Port 1024 (N1024) should be invalid (must be > 1024).
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_PrivatePort_Invalid)
 {
     UrlExtraction extraction;
@@ -134,10 +94,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_PrivatePort_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_PortTooHigh_Invalid
- *  - Port greater than UINT16_MAX (65535) should be invalid.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_PortTooHigh_Invalid)
 {
     UrlExtraction extraction;
@@ -145,10 +101,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_PortTooHigh_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_NonNumericPort_Invalid
- *  - Non-numeric port should be rejected.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_NonNumericPort_Invalid)
 {
     UrlExtraction extraction;
@@ -156,10 +108,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_NonNumericPort_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_IpV6Url_Success
- *  - IPv6 URLs should be parsed successfully.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_IpV6Url_Valid)
 {
     UrlExtraction extraction;
@@ -170,10 +118,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_IpV6Url_Valid)
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-/**
- * ExtractIpPortFromUrl_IpV6GlobalUnicast_Valid
- *  - A typical global unicast IPv6 address should parse.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_IpV6GlobalUnicast_Valid)
 {
     UrlExtraction extraction;
@@ -182,10 +126,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_IpV6GlobalUnicast_Valid)
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-/**
- * ExtractIpPortFromUrl_InvalidUrl_EmptyString_Invalid
- *  - Empty string should fail.
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EmptyString_Invalid)
 {
     UrlExtraction extraction;
@@ -193,10 +133,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_EmptyString_Invalid)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * ExtractIpPortFromUrl_ZeroIp_Valid
- *  - 0.0.0.0 is accepted by the validator (IsValidIpV4OrZero allows zero IP).
- */
 TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_ZeroIp_Valid)
 {
     UrlExtraction extraction;
@@ -206,12 +142,6 @@ TEST_F(SmemNetCommonTest, ExtractIpPortFromUrl_ZeroIp_Valid)
     EXPECT_EQ(extraction.port, 9980); // 9980
 }
 
-// ======================== GetLocalIpWithTarget Tests ========================
-
-/**
- * GetLocalIpWithTarget_InvalidIp_ReturnsError
- *  - Passing a completely invalid string as target should fail.
- */
 TEST_F(SmemNetCommonTest, GetLocalIpWithTarget_InvalidIp_ReturnsError)
 {
     std::string local;
@@ -219,10 +149,6 @@ TEST_F(SmemNetCommonTest, GetLocalIpWithTarget_InvalidIp_ReturnsError)
     EXPECT_NE(ret, SM_OK);
 }
 
-/**
- * GetLocalIpWithTarget_EmptyTarget_ReturnsError
- *  - Empty target should fail.
- */
 TEST_F(SmemNetCommonTest, GetLocalIpWithTarget_EmptyTarget_ReturnsError)
 {
     std::string local;
@@ -247,10 +173,6 @@ TEST_F(SmemNetCommonTest, GetLocalIpWithTarget_Localhost_Valid)
     EXPECT_TRUE(ret == SM_OK || ret == SM_ERROR);
 }
 
-/**
- * GetLocalIpWithTarget_InvalidIpV6_ReturnsError
- *  - An invalid IPv6 string should be rejected.
- */
 TEST_F(SmemNetCommonTest, GetLocalIpWithTarget_InvalidIpV6_ReturnsError)
 {
     std::string local;

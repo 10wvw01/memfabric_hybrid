@@ -132,7 +132,6 @@ private:
     Result StartHcomServiceWithPortRetry();
     static constexpr uint32_t OOB_PORT_ATTEMPTS = 64U;
 
-    // ---- per-instance callback routing ----
     // HCOM's static callbacks carry no instance context, so every instance gets a slot and a per-slot
     // trampoline table routes to the matching instance.
     static constexpr size_t MAX_INSTANCES = 64U;

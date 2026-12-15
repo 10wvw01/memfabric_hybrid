@@ -59,13 +59,11 @@ ALWAYS_INLINE void ZBLastError::Set(const char *msg)
 
 ALWAYS_INLINE const char *ZBLastError::GetAndClear(bool clear)
 {
-    /* have last error, just set the flag to false */
     if (have_) {
         have_ = !clear;
         return msg_.c_str();
     }
 
-    /* empty string */
     static std::string emptyString;
 
     return emptyString.c_str();

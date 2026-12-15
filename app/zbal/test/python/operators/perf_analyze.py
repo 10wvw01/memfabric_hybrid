@@ -87,7 +87,6 @@ def parse_csv(filepath, keyword, exact_match=True):
     if not values:
         return None
     avg = sum(values) / len(values)
-    # Debug: print count and first/last few values for verification
     logger.info(
         "parse_csv %s: %d rows, avg=%.2f, first=%s, last=%s",
         keyword,
@@ -103,13 +102,11 @@ def cmd_collect(op_name, csv_path):
     """Collect timing from a single profiling CSV and append to results file."""
     os.makedirs(PERF_DIR, exist_ok=True)
 
-    # Load existing data
     data = {}
     if os.path.exists(DATA_FILE):
         with open(DATA_FILE, 'r') as f:
             data = json.load(f)
 
-    # Parse CSV for both zbal and hccl keywords
     zbal_kw, hccl_kw = PERF_KEYWORDS[op_name]
     for backend, kws, exact in [("zbal", zbal_kw, True), ("hccl", hccl_kw, False)]:
         if isinstance(kws, str):
@@ -169,7 +166,6 @@ def write_md_table(out, rows, columns, data, title, backend):
             cells.append(f"{val:.2f}" if val else "N/A")
         table_rows.append(cells)
 
-    # Compute max width per column
     ncols = len(col_headers)
     widths = [max(len(row[i]) for row in table_rows) for i in range(ncols)]
 
@@ -267,7 +263,6 @@ def cmd_report(world_size=None):
             columns = discover_columns(data, backend)
             write_md_table(sys.stdout, ops_with_data, columns, data, f"{title}{ws_suffix}", backend)
 
-    # Clean up data file
     if os.path.exists(DATA_FILE):
         os.remove(DATA_FILE)
 

@@ -44,10 +44,10 @@ constexpr uint32_t ZBAL_AICPU_IDX_2 = 2;
 constexpr uint32_t ZBAL_AICPU_ITER_SHIFT = 2;
 constexpr uint32_t ZBAL_AICPU_RS_DATATYE_SHIFT = 4;
 
-/* ================================================================
+/*
  * Cache / barrier utilities — centralized for readability and tuning.
  * All use dsb ish (inner-shareable): AICPU + SDMA are in same domain.
- * ================================================================ */
+ */
 
 /* Invalidate cache line at addr, then barrier — ensures subsequent load sees DMA-written value */
 inline void AicpuCacheInvalidate(uintptr_t addr)

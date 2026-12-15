@@ -97,7 +97,6 @@ public:
 
     ZBAL_KERNEL void ReAssignmentCoreNum()
     {
-        // get min(aivNum, groupSize, outputElement) as coreNum
         aivNum = groupSize;
         if (outputElement < aivNum) {
             aivNum = outputElement;
@@ -110,19 +109,15 @@ public:
 
     ZBAL_KERNEL void Exchange(uint16_t offset)
     {
-        // exchange input addr
         auto ptr = ZbalPtr(this->inputAddr, offset);
         ZBALSetFlag(ptr, reinterpret_cast<uint64_t>(input), myGroupRank);
 
-        // exchange inputCount
         ptr = ZbalPtr(this->inputCumSumAddr, offset);
         ZBALSetFlag(ptr, reinterpret_cast<uint64_t>(inputCumSum), myGroupRank);
 
-        // exchange input elements
         ptr = ZbalPtr(this->inputElementAddr, offset);
         ZBALSetFlag(ptr, inputElement, myGroupRank);
 
-        // write exchangeFlag
         AscendC::PipeBarrier<PIPE_ALL>();
         ptr = ZbalPtr(this->flagAddr, offset);
         ZBALSetFlag(ptr, waitSymbol, myGroupRank);
@@ -294,7 +289,7 @@ public:
                         }
                         core += 1;
                         if (core >= aivNum) {
-                            k += groupSize; // exit outer loop
+                            k += groupSize;
                             break;
                         }
                         coreRight += avgElement;

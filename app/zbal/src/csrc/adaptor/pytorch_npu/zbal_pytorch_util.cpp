@@ -197,7 +197,6 @@ std::vector<at::Tensor> FlattenForScatterGather(std::vector<std::vector<at::Tens
                 ZBAL_CHECK_S(false, "All tensor operands to scatter/gather must have the same size");
             }
         }
-        // Flatten the tensors (from all ranks) into a single big tensor.
         flattened[i] = ZbalNewLikeFlat(tensorLists, i);
     }
     return flattened;

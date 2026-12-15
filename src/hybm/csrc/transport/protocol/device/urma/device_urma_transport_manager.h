@@ -77,7 +77,6 @@ public:
 
     ~DeviceUrmaTransportManager() override;
 
-    // Initialization/open/close lifecycle
     Result OpenDevice(const TransportOptions &options) override;
 
     Result CloseDevice() override;
@@ -107,7 +106,6 @@ public:
     // Called after users stop submitting work, before runtime libraries are unloaded.
     static void ReleaseThreadLocalBuffers();
 
-    // Local/remote registration and key export/import
     Result RegisterMemoryRegion(const TransportMemoryRegion &mr) override;
 
     Result UnregisterMemoryRegion(uint64_t addr) override;
@@ -118,7 +116,6 @@ public:
 
     void UpdateMemoryKey(TransportMemoryKey &key, void *addr) override;
 
-    // Prepare/rank/connection/private data
     Result Prepare(const HybmTransPrepareOptions &options) override;
     Result Prepare(const HybmTransPrepareOptions &options, uint16_t channelPort);
 
@@ -132,7 +129,6 @@ public:
 
     const TransportPrivateData GetPrivateData() const override;
 
-    // Data transfer/copy
     Result ReadRemote(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size) override;
 
     Result WriteRemote(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size) override;
@@ -155,7 +151,6 @@ public:
                                     const RankGroupMap &groupMap, std::vector<uint32_t> &localIndices,
                                     RankGroupMap &unregisteredGroups, std::set<uint32_t> &batchRanks) override;
 
-    // Sync stream
     Result Synchronize(uint32_t rankId) override;
 
     Result SynchronizeRanks(const std::set<uint32_t> &rankIds) override;
@@ -200,7 +195,6 @@ private:
 
     using RankTransferDescriptors = std::unordered_map<uint32_t, std::vector<HcommBatchTransferDesc>>;
 
-    // Device kernel launch helpers (moved from removed HcomUrmaTransportAdapter)
     struct PinnedHostBufferDeleter {
         PinnedHostBufferDeleter() : pendingStream(nullptr) {}
         void *pendingStream;
@@ -308,7 +302,6 @@ private:
     void CleanupDeviceCopyResourcesLocked();
     std::unique_ptr<UrmaDeviceCopyResources> deviceCopy_;
 
-    // Initialization/open/close helpers and lifecycle
     Result RegisterMemoryRegionLocked(const TransportMemoryRegion &mr, uint64_t deviceVa);
     Result InitLocalDeviceInfoLocked(const TransportOptions &options);
     Result OpenEndpointResourcesLocked(const TransportOptions &options);
@@ -326,7 +319,6 @@ private:
     Result CleanupPeerRankState(RemoteRankState &state, uint32_t peerRank);
     Result CleanupLocalRegistrationsLocked();
 
-    // Local/remote registration and key export/import
     Result FindLocalRegistrationLocked(uint64_t addr, uint64_t size, LocalRegistration *registration) const;
     Result CorrectLocalRegAddressLocked(uint64_t addr, uint64_t size, uint64_t &correctedAddr) const;
     Result FindRemoteRegistrationLocked(uint32_t rankId, uint64_t addr, uint64_t size,
@@ -334,7 +326,6 @@ private:
     Result ImportRemoteMemKeysLocked(uint32_t peerRank, RemoteRankState &state,
                                      const std::vector<TransportMemoryKey> &memKeys);
 
-    // Prepare/rank/connection/private data
     Result PreparePeerChannelsLocked(uint32_t peerRank, const TransportPrivateData &privateData, uint16_t channelPort,
                                      std::set<uint32_t> &pendingRanks);
     HcommChannelDesc BuildPeerChannelDesc(uint32_t peerRank, const UrmaHostEndpointDesc &peer,
@@ -344,7 +335,6 @@ private:
     void RollbackPendingPrepareResourcesLocked(const std::set<uint32_t> &peerRanks);
     Result RemoveRankLocked(uint32_t rankId);
 
-    // Data transfer/copy
     Result RemoteIo(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size, bool write);
     Result StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state, bool isRead,
                                   const std::vector<uint64_t> &localVec, const std::vector<uint64_t> &remoteVec,
@@ -401,7 +391,6 @@ private:
     static thread_local std::unordered_map<uint64_t, std::weak_ptr<CompletionContext>> threadContexts_;
     CompletionContext &GetCompletionContext();
 
-    // Per-thread context lifecycle.
     CompletionContext *LookupOrCreateContextLocked();
     Result InitThreadContextLocked(CompletionContext &ctx);
 
@@ -419,10 +408,8 @@ private:
     Result AcquireNotifyResource(NotifyResource *&resource);
     void ReleaseNotifyResource(NotifyResource &resource);
 
-    // CloseDevice helpers
     Result CloseDeviceCleanupResourcesLocked();
 
-    // Device kernel buffer management
     aclrtFuncHandle GetDeviceKernelFunc() const;
     static Result ReleaseDeviceTransferBuffers(DeviceTransferBuffers &buffers);
     static Result EnsureKernelLaunchBufferCapacity(DeviceTransferBuffers &buffers, size_t requiredBytes);
@@ -432,14 +419,12 @@ private:
                                    std::vector<PendingTransfer> &dst);
     Result SynchronizePreSubmittedNotifiesLocked(CompletionContext &ctx, const std::set<uint32_t> &rankIds);
 
-    // Device kernel launch helpers
     Result PrepareKernelLaunchBuffers(
         const std::vector<HcommBatchTransferDesc> &transferDescs, size_t transferOffset, size_t transferCount,
         const std::vector<uint32_t> &rankIds, const std::vector<uint32_t> &rankStartIdx,
         const std::vector<uint32_t> &rankListNum, const std::vector<HcommThreadHandle> &threads,
         const std::vector<HcommChannelHandle> &channels, DeviceTransferBuffers &outBuffers,
         const std::vector<HcommBatchTransferDesc> *markerDescs = nullptr, void *copyStream = nullptr);
-    // Device kernel launch (builds args, configures and launches)
     Result LaunchDeviceKernelBatch(DeviceTransferBuffers &buffers, size_t batchSize, size_t rankNum,
                                    bool &mayHaveSubmitted);
     mutable std::shared_mutex mutex_{};
@@ -471,7 +456,6 @@ private:
     std::vector<HcommEndpointHandle> localEndpoint_;
     std::vector<UrmaEndpointDesc> localEndpointDesc_;
 
-    // Device kernel launch state
     bool deviceKernelLoaded_{false};
     aclrtBinHandle deviceKernelHandle_{nullptr};
     DeviceFuncHandles deviceFuncHandles_{};

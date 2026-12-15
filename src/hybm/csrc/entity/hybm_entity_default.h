@@ -126,8 +126,6 @@ private:
     Result LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo,
                              const HybmConnBasedSegment *connSegment) noexcept;
     bool IsLocalCopyAddress(void *addr, const HybmConnBasedSegment &segment) noexcept;
-    // 仅“独立部署 + RDMA-only（无 HOST_SHM/URMA 位）”这一种新配置为 true；
-    // 老配置（HOST_SHM 组合、融合部署）恒为 false，便于把新增逻辑与存量行为隔离开。
     bool IsStandaloneRdmaOnly() const noexcept;
     bool IsStandaloneTransportPath() const noexcept;
 
@@ -162,7 +160,7 @@ private:
 
 private:
     bool initialized_{false};
-    const int32_t id_; /* id of the engine */
+    const int32_t id_;
     hybm_options options_{};
     void *hbmGva_{nullptr};  // the hbm medium, started gva, no rankId offset
     void *dramGva_{nullptr}; // the dram medium, started gva, no rankId offset
@@ -171,7 +169,6 @@ private:
     std::unordered_map<void *, std::shared_ptr<void>> managedAllocations_;
     // trans 场景：装载 AsymmetricMemSegment，单段同时管理 HBM/DRAM
     // 用户注册内存（段内按地址分流）；非 trans 场景：装载纯 HBM 段。
-    // 两种场景共用此槽位，成员名保持不变（见 doc/asymmetric_mem_segment_改造方案.md 3.5）
     std::shared_ptr<MemSegment> hbmSegment_{nullptr};
     std::shared_ptr<MemSegment> dramSegment_{nullptr};
     std::shared_ptr<DataOperator> dataOperator_;

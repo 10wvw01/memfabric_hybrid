@@ -98,10 +98,6 @@ protected:
     }
 };
 
-/**
- * ValidateOptions_ChecksTypeAlignAndOverflow
- *  - 验证 DRAM 段的类型、页对齐和总大小溢出约束。
- */
 TEST_F(HybmConnBasedSegmentTest, ValidateOptions_ChecksTypeAlignAndOverflow)
 {
     auto options = MakeOptions();
@@ -125,10 +121,6 @@ TEST_F(HybmConnBasedSegmentTest, ValidateOptions_ChecksTypeAlignAndOverflow)
     EXPECT_EQ(overflow.ValidateOptions(), BM_INVALID_PARAM);
 }
 
-/**
- * ReserveAndUnreserveMemorySpace_ManageAddressWindow
- *  - 验证预留地址窗口成功，重复预留被拦截，并且可通过 UnReserve 回收。
- */
 TEST_F(HybmConnBasedSegmentTest, ReserveAndUnreserveMemorySpace_ManageAddressWindow)
 {
     auto options = MakeOptions(2U, 1U);
@@ -268,10 +260,6 @@ TEST_F(HybmConnBasedSegmentTest, FailedProviderImportPreservesReservedWindow)
     EXPECT_EQ(errno, EEXIST);
 }
 
-/**
- * LvaShmReservePhysicalMemory_TouchesEachLargePage
- *  - 验证按大页步长触碰物理页，并补写最后一个字节。
- */
 TEST_F(HybmConnBasedSegmentTest, LvaShmReservePhysicalMemory_TouchesEachLargePage)
 {
     std::vector<uint8_t> buffer(HYBM_LARGE_PAGE_SIZE * 2UL, 0x5AU);
@@ -284,10 +272,6 @@ TEST_F(HybmConnBasedSegmentTest, LvaShmReservePhysicalMemory_TouchesEachLargePag
     EXPECT_EQ(buffer[1UL], 0x5AU);
 }
 
-/**
- * AllocLocalMemory_MapsOneSliceAndTracksVa
- *  - 验证本地分配会映射 slice、登记 VA，并更新内部计数。
- */
 TEST_F(HybmConnBasedSegmentTest, AllocLocalMemory_MapsOneSliceAndTracksVa)
 {
     auto options = MakeOptions(2U, 1U);
@@ -313,10 +297,6 @@ TEST_F(HybmConnBasedSegmentTest, AllocLocalMemory_MapsOneSliceAndTracksVa)
     segment.FreeMemory();
 }
 
-/**
- * Export
- *  - 验证段级 Export、slice Export、序列化字段和 exportMap_ 缓存命中。
- */
 TEST_F(HybmConnBasedSegmentTest, Export)
 {
     auto options = MakeOptions(2U, 1U);
@@ -379,10 +359,6 @@ TEST_F(HybmConnBasedSegmentTest, Export_AfterRereserveUsesCurrentSlice)
     }
 }
 
-/**
- * Import_StoresDeserializedHostExportInfo
- *  - 验证导入信息会被反序列化后落入 imports_。
- */
 TEST_F(HybmConnBasedSegmentTest, Import_StoresDeserializedHostExportInfo)
 {
     HybmConnBasedSegment segment(MakeOptions(), 0);
@@ -406,10 +382,6 @@ TEST_F(HybmConnBasedSegmentTest, Import_StoresDeserializedHostExportInfo)
     EXPECT_EQ(segment.imports_[0].size, info.size);
 }
 
-/**
- * MmapAndUnmap_RegisterAndClearImportedGva
- *  - 验证只为远端 rank 建立 VA 映射，并在 Unmap 时清空登记。
- */
 TEST_F(HybmConnBasedSegmentTest, MmapAndUnmap_RegisterAndClearImportedGva)
 {
     auto options = MakeOptions(3U, 1U);
@@ -449,10 +421,6 @@ TEST_F(HybmConnBasedSegmentTest, MmapAndUnmap_RegisterAndClearImportedGva)
     EXPECT_FALSE(HybmVaManager::GetInstance().FindAllocByVa(remote.gva, HVM_GVA).second);
 }
 
-/**
- * GetMemSlice_ValidatesIdBeforeReturningSlice
- *  - 验证索引命中后还会校验 slice id，避免错误对象冒用。
- */
 TEST_F(HybmConnBasedSegmentTest, GetMemSlice_ValidatesIdBeforeReturningSlice)
 {
     HybmConnBasedSegment segment(MakeOptions(), 0);
@@ -467,10 +435,6 @@ TEST_F(HybmConnBasedSegmentTest, GetMemSlice_ValidatesIdBeforeReturningSlice)
     EXPECT_EQ(segment.GetMemSlice(nullptr, true), nullptr);
 }
 
-/**
- * MemoryInRange_ChecksBeginAndEndBounds
- *  - 验证范围判断既检查起点，也检查尾部是否越界。
- */
 TEST_F(HybmConnBasedSegmentTest, MemoryInRange_ChecksBeginAndEndBounds)
 {
     HybmConnBasedSegment segment(MakeOptions(), 0);
@@ -487,10 +451,6 @@ TEST_F(HybmConnBasedSegmentTest, MemoryInRange_ChecksBeginAndEndBounds)
     segment.totalVirtualSize_ = 0;
 }
 
-/**
- * FreeMemory_ReleasesSlicesAndReservedWindow
- *  - 验证释放时会清空 slices_、VA 登记和预留地址窗口。
- */
 TEST_F(HybmConnBasedSegmentTest, FreeMemory_ReleasesSlicesAndReservedWindow)
 {
     auto options = MakeOptions(2U, 0);
@@ -513,10 +473,6 @@ TEST_F(HybmConnBasedSegmentTest, FreeMemory_ReleasesSlicesAndReservedWindow)
     EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
 }
 
-/**
- * PrepareShareMemoryFd_ExpandsBackingFileToRequestedSize
- *  - 验证共享内存 fd 会被扩容到 options.size。
- */
 TEST_F(HybmConnBasedSegmentTest, PrepareShareMemoryFd_ExpandsBackingFileToRequestedSize)
 {
     char path[] = "/tmp/hybm_conn_based_segment_ut_XXXXXX";
@@ -541,10 +497,6 @@ TEST_F(HybmConnBasedSegmentTest, PrepareShareMemoryFd_ExpandsBackingFileToReques
     close(fd);
 }
 
-/**
- * MapSlice_SizeZeroReturnsOk
- *  - 验证零长度 slice 直接返回成功，不触发实际映射。
- */
 TEST_F(HybmConnBasedSegmentTest, MapSlice_SizeZeroReturnsOk)
 {
     HybmConnBasedSegment segment(MakeOptions(), 0);
@@ -555,10 +507,6 @@ TEST_F(HybmConnBasedSegmentTest, MapSlice_SizeZeroReturnsOk)
     EXPECT_EQ(mapped, reinterpret_cast<void *>(0x1234ULL));
 }
 
-/**
- * RemoveImported_RemovesSpecifiedRanksFromMapAndImports
- *  - 验证只清理指定 rank 的 imports_ 和 mappedGvaMem_。
- */
 TEST_F(HybmConnBasedSegmentTest, RemoveImported_RemovesSpecifiedRanksFromMapAndImports)
 {
     auto options = MakeOptions(4U, 0);
@@ -610,10 +558,6 @@ TEST_F(HybmConnBasedSegmentTest, RemoveImported_RemovesSpecifiedRanksFromMapAndI
     segment.globalVirtualAddress_ = nullptr;
 }
 
-/**
- * RegisterMemory_AddsDeviceSliceIntoSegment
- *  - 验证 RegisterMemory 会登记一块现成地址并写入 slices_。
- */
 TEST_F(HybmConnBasedSegmentTest, RegisterMemory_AddsDeviceSliceIntoSegment)
 {
     HybmVaManager::GetInstance().ClearAll();
@@ -632,10 +576,6 @@ TEST_F(HybmConnBasedSegmentTest, RegisterMemory_AddsDeviceSliceIntoSegment)
     EXPECT_EQ(found.first.base.va[HVM_HVA], reinterpret_cast<uint64_t>(deviceAddr));
 }
 
-/**
- * ReleaseSliceMemory_RemovesRegisteredSliceAndVaInfo
- *  - 验证释放已登记 slice 时会同步清理 slices_ 和 VA 管理器。
- */
 TEST_F(HybmConnBasedSegmentTest, ReleaseSliceMemory_RemovesRegisteredSliceAndVaInfo)
 {
     HybmVaManager::GetInstance().ClearAll();
@@ -699,10 +639,6 @@ TEST_F(HybmConnBasedSegmentTest, ReleaseProviderPoolAndProxyDeviceSlice_DoesNotU
     EXPECT_EQ(proxy.ReleaseSliceMemory(deviceSlice), BM_OK);
 }
 
-/**
- * GetExportSliceSize_ReturnsHostExportInfoSize
- *  - 验证导出描述大小与 HostExportInfo 结构体保持一致。
- */
 TEST_F(HybmConnBasedSegmentTest, GetExportSliceSize_ReturnsHostExportInfoSize)
 {
     HybmConnBasedSegment segment(MakeOptions(), 0);

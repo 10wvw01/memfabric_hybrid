@@ -26,7 +26,6 @@
 namespace ock {
 namespace smem {
 
-// Local memory implementation of ConfigStoreBackend.
 class SmemEtcdStoreBackend final : public ConfigStoreBackend {
 public:
     explicit SmemEtcdStoreBackend(std::string instanceId = "") noexcept;

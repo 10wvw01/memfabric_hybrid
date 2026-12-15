@@ -405,9 +405,6 @@ struct HcommBatchTransferDesc {
     } transferInfo{};
 };
 
-// =============================================================================
-// HCOMM 函数指针类型定义
-// =============================================================================
 using hcommEndpointCreateFunc = HcommResult (*)(const EndpointDesc *, EndpointHandle *);
 using hcommEndpointDestroyFunc = HcommResult (*)(EndpointHandle);
 using hcommEndpointGetListenPortFunc = HcommResult (*)(EndpointHandle, uint32_t *);
@@ -434,10 +431,6 @@ using hcommBatchModeEndFunc = int32_t (*)(const char *);
 using hcommBatchTransferOnThreadFunc = int32_t (*)(ThreadHandle, ChannelHandle, const HcommBatchTransferDesc *,
                                                    uint32_t);
 
-// =============================================================================
-// NBI 函数指针类型定义 (Non-Blocking Interface for alpha RDMA)
-// =============================================================================
-
 using hcommReadNbiFunc = int32_t (*)(uint64_t, void *, const void *, uint64_t);
 using hcommWriteNbiFunc = int32_t (*)(uint64_t, void *, const void *, uint64_t);
 using hcommChannelFenceFunc = int32_t (*)(uint64_t);
@@ -445,15 +438,7 @@ using hcommChannelFenceFunc = int32_t (*)(uint64_t);
 using hcommMemGetAllMemHandlesFunc = HcommResult (*)(EndpointHandle, void **, uint32_t *);
 using hcommMemGrantFunc = int32_t (*)(uint64_t, const void *);
 
-// =============================================================================
-// Mem Update 函数指针类型定义
-// =============================================================================
-
 using hcommChannelUpdateMemInfoFunc = HcommResult (*)(HcommMemHandle *, uint32_t, ChannelHandle);
-
-// =============================================================================
-// 初始化工具函数（对应 hcomm_res_defs.h 中的 EndpointDescInit / HcommChannelDescInit）
-// =============================================================================
 
 /**
  * @brief 初始化EndpointDesc结构体
@@ -471,14 +456,12 @@ static inline HcommResult EndpointDescInit(EndpointDesc *endpoint, uint32_t num)
             return hcommEPointer;
         }
 
-        // 用0xFF填充整个结构体
         std::memset(endpoint, 0xFF, sizeof(EndpointDesc));
 
-        // 显式设置关键字段为无效值
         endpoint->protocol = COMM_PROTOCOL_RESERVED;
         endpoint->commAddr.type = COMM_ADDR_TYPE_RESERVED;
         endpoint->loc.locType = ENDPOINT_LOC_TYPE_RESERVED;
-        ++endpoint; // 移动到下一个描述符
+        ++endpoint;
     }
 
     return 0;
@@ -557,10 +540,6 @@ static inline HcommResult HcommChannelDescInit(HcommChannelDesc *channelDesc, ui
 
     return 0;
 }
-
-// =============================================================================
-// DlHcommApi - HCOMM 动态加载封装类
-// =============================================================================
 
 class DlHcommApi {
 public:
@@ -756,10 +735,6 @@ public:
         return gHcommBatchTransferOnThread(thread, channel, transferDescs, transferDescNum);
     }
 
-    // -------------------------------------------------------------------------
-    // NBI (Non-Blocking Interface) methods for alpha RDMA support
-    // -------------------------------------------------------------------------
-
     static inline int32_t HcommReadNbi(ChannelHandle channel, void *dst, const void *src, uint64_t len)
     {
         if (gHcommReadNbi == nullptr) {
@@ -831,12 +806,10 @@ private:
     static hcommBatchModeEndFunc gHcommBatchModeEnd;
     static hcommBatchTransferOnThreadFunc gHcommBatchTransferOnThread;
 
-    // NBI function pointer members
     static hcommReadNbiFunc gHcommReadNbi;
     static hcommWriteNbiFunc gHcommWriteNbi;
     static hcommChannelFenceFunc gHcommChannelFence;
 
-    // Mem update function pointer members
     static hcommMemGetAllMemHandlesFunc gHcommMemGetAllMemHandles;
     static hcommChannelUpdateMemInfoFunc gHcommChannelUpdateMemInfo;
 };

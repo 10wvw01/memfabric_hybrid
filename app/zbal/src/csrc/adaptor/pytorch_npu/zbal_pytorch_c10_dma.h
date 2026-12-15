@@ -20,7 +20,6 @@
 #include "torch_npu/csrc/core/npu/NPUMacros.h"
 #include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "torch_npu/csrc/core/npu/NPUCachingAllocator.h"
-// #include "torch_npu/csrc/core/npu/register/OptionsManager.h"
 #include "torch_npu/csrc/core/npu/NPUWorkspaceAllocator.h"
 #include "torch_npu/csrc/distributed/HCCLUtils.hpp"
 
@@ -48,20 +47,6 @@ public:
 C10_DECLARE_REGISTRY(FreeNPUMemoryCallbacksRegistry, FreeMemoryCallback);
 #define REGISTER_FREE_MEMORY_CALLBACK(name, ...) C10_REGISTER_CLASS(FreeNPUMemoryCallbacksRegistry, name, __VA_ARGS__);
 
-// (Ascend): Turn this into an honest to goodness class. I briefly attempted to do
-// this, but it was a bit irritating to figure out how to also correctly
-// apply pimpl pattern so I didn't have to leak any internal implementation
-// details in the header (NPUShmemAllocator could be made a pimpl, but
-// you also need to appropriately define a class which is a subclass
-// of Allocator. Not impossible, but required a bit more surgery than
-// I wanted to do at the time.)
-//
-// Why is this using a namespace rather than old-style THNCachingAllocator_
-// prefix?  Mostly because it made the HIPify rules easier to write; _ is
-// not counted as a word boundary, so you would otherwise have to list each
-// of these functions.
-
-// Struct containing memory allocator summary statistics for a device.
 using Stat = c10_npu::NPUCachingAllocator::Stat;
 using StatType = c10_npu::NPUCachingAllocator::StatType;
 using StatArray = c10_npu::NPUCachingAllocator::StatArray;
@@ -234,7 +219,6 @@ public:
     virtual void resetPeakStats(int device) = 0;
     virtual SnapshotInfo snapshot() = 0;
 
-    // CUDAGraph interactions
     virtual void beginAllocateToPool(c10::DeviceIndex device, MempoolId_t mempool_id,
                                      std::function<bool(aclrtStream)> filter) = 0;
     virtual void endAllocateToPool(c10::DeviceIndex device, MempoolId_t mempool_id) = 0;

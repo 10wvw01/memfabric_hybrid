@@ -32,7 +32,7 @@
 #include "hybm_entity_factory.h"
 #include "hybm_asymmetric_mem_segment.h"
 #include "hybm_mem_segment.h"
-#define private public // NOLINT(google-runtime-int) test hack: expose private members
+#define private public
 #include "smem_trans/smem_trans_entry.h"
 #include "smem_trans/smem_trans_entry_manager.h"
 #undef private
@@ -379,16 +379,13 @@ TEST_F(SmemTransTest, smem_trans_create_success_ipv6)
 
 TEST_F(SmemTransTest, smem_trans_create_failed_invalid_param)
 {
-    // not initialized
     smem_trans_config_t validCfg = MakeTransConfig(SMEM_TRANS_SENDER, UNIQUE_ID);
     EXPECT_EQ(smem_trans_create(&validCfg, 0), nullptr);
 
     int ret = smem_trans_init(0, 0);
     EXPECT_EQ(ret, 0);
 
-    // config == nullptr
     EXPECT_EQ(smem_trans_create(nullptr, 0), nullptr);
-    // config->url is empty
     smem_trans_config_t emptyCfg = MakeTransConfig(SMEM_TRANS_SENDER, nullptr);
     EXPECT_EQ(smem_trans_create(&emptyCfg, 0), nullptr);
 
@@ -405,27 +402,22 @@ TEST_F(SmemTransTest, smem_trans_register_mem_failed_invalid_param)
         int *address = new int[REGISTER_MEM_ELEM_COUNT];
         size_t size = REGISTER_MEM_ELEM_COUNT * sizeof(int);
 
-        // first create server
         smem_set_conf_store_tls(false, nullptr, 0);
         smem_create_config_store(STORE_URL, SMEM_STORE_SKIP_RECOVER);
         int ret = smem_trans_init(0, 0);
         EXPECT_EQ(ret, 0);
-        // client connect to server when initializing
         auto handle = smem_trans_create(&MakeTransConfig(SMEM_TRANS_SENDER, UNIQUE_ID), 0);
 
-        // handle = nullptr
         ret = smem_trans_register_mem(nullptr, address, size, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 1;
             goto cleanup;
         }
-        // address = nullptr
         ret = smem_trans_register_mem(handle, nullptr, size, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 2;
             goto cleanup;
         }
-        // size = 0
         ret = smem_trans_register_mem(handle, address, 0, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 3;
@@ -456,27 +448,22 @@ TEST_F(SmemTransTest, smem_trans_register_mem_failed_invalid_param_ipv6)
         int *address = new int[REGISTER_MEM_ELEM_COUNT];
         size_t size = REGISTER_MEM_ELEM_COUNT * sizeof(int);
 
-        // first create server
         smem_set_conf_store_tls(false, nullptr, 0);
         smem_create_config_store(STORE_URL_IPV6, SMEM_STORE_SKIP_RECOVER);
         int ret = smem_trans_init(0, 0);
         EXPECT_EQ(ret, 0);
-        // client connect to server when initializing
         auto handle = smem_trans_create(&MakeTransConfig(SMEM_TRANS_SENDER, UNIQUE_IPV6_ID), 0);
 
-        // handle = nullptr
         ret = smem_trans_register_mem(nullptr, address, size, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 1;
             goto cleanup;
         }
-        // address = nullptr
         ret = smem_trans_register_mem(handle, nullptr, size, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 2;
             goto cleanup;
         }
-        // size = 0
         ret = smem_trans_register_mem(handle, address, 0, 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 3;
@@ -1403,10 +1390,6 @@ TEST_F(SmemTransTest, smem_trans_write_ipv6)
             if (ret != SM_OK) {
                 _exit(6);
             }
-            // Note: the old "stream_cnt == 1" assertion relied on the mock CANN stub
-            // (aclrtMemcpyAsync increments *stream). The HOST_TCP data plane goes
-            // through ubs-comm TCP instead and is synchronous, so no async task is
-            // ever submitted to an acl stream and the counter stays 0.
 
             ret = smem_trans_read(handle, addrPtrs[0], unique_ids[1], addrPtrs[1], capacities, 0);
             if (ret != SM_OK) {
@@ -1418,7 +1401,6 @@ TEST_F(SmemTransTest, smem_trans_write_ipv6)
             if (ret != SM_OK) {
                 _exit(9);
             }
-            // Same as above: HOST_TCP submit is synchronous, no stream counter.
             // 通知接收端传输已完成（rank0 提前失败时写端随进程退出关闭，接收端读到 EOF 同样能退出）
             char fin = 'd';
             (void)write(syncPipe[3], &fin, 1);
@@ -1609,10 +1591,6 @@ TEST_F(SmemTransTest, smem_trans_batch_read_write)
             if (ret != SM_OK) {
                 _exit(6);
             }
-            // Note: the old "stream_cnt == 1" assertion relied on the mock CANN stub
-            // (aclrtMemcpyAsync increments *stream). The HOST_TCP data plane goes
-            // through ubs-comm TCP instead and is synchronous, so no async task is
-            // ever submitted to an acl stream and the counter stays 0.
 
             for (int retry = 0; retry < writeMaxRetry && std::chrono::steady_clock::now() < peerDeadline; ++retry) {
                 ret =
@@ -1631,7 +1609,6 @@ TEST_F(SmemTransTest, smem_trans_batch_read_write)
             if (ret != SM_OK) {
                 _exit(6);
             }
-            // Same as above: HOST_TCP submit is synchronous, no stream counter.
             // 通知接收端传输已完成（rank0 提前失败时写端随进程退出关闭，接收端读到 EOF 同样能退出）
             char fin = 'd';
             (void)write(syncPipe[3], &fin, 1);
@@ -1919,51 +1896,43 @@ TEST_F(SmemTransTest, smem_trans_batch_write_failed_invalid_param)
         std::vector<void *> destAddrPtrs = {destPtr1, destPtr2};
         std::vector<size_t> dataSizes = {128U, 128U};
 
-        // first create server
         smem_set_conf_store_tls(false, nullptr, 0);
         smem_create_config_store(STORE_URL, SMEM_STORE_SKIP_RECOVER);
         int ret = smem_trans_init(0, 0);
         EXPECT_EQ(ret, 0);
 
-        // client connect to server when initializing
         auto handle = smem_trans_create(&MakeTransConfig(SMEM_TRANS_SENDER, UNIQUE_ID), 0);
 
-        // handle = nullptr
         ret = smem_trans_batch_write(nullptr, srcAddrPtrs.data(), UNIQUE_ID, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 2;
             goto cleanup;
         }
-        // srcAddresses = nullptr
         ret = smem_trans_batch_write(handle, nullptr, UNIQUE_ID, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 3;
             goto cleanup;
         }
-        // destUniqueId = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), nullptr, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 4;
             goto cleanup;
         }
-        // destAddresses = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_ID, nullptr, dataSizes.data(), dataSizes.size(),
                                      0);
         if (ret != SM_INVALID_PARAM) {
             flag = 5;
             goto cleanup;
         }
-        // dataSizes = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_ID, destAddrPtrs.data(), nullptr,
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 6;
             goto cleanup;
         }
-        // batchSize = 0
         ret =
             smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_ID, destAddrPtrs.data(), dataSizes.data(), 0, 0);
         if (ret != SM_INVALID_PARAM) {
@@ -2004,51 +1973,43 @@ TEST_F(SmemTransTest, smem_trans_batch_write_failed_invalid_param_ipv6)
         std::vector<void *> destAddrPtrs = {destPtr1, destPtr2};
         std::vector<size_t> dataSizes = {128U, 128U};
 
-        // first create server
         smem_set_conf_store_tls(false, nullptr, 0);
         smem_create_config_store(STORE_URL_IPV6, SMEM_STORE_SKIP_RECOVER);
         int ret = smem_trans_init(0, 0);
         EXPECT_EQ(ret, 0);
 
-        // client connect to server when initializing
         auto handle = smem_trans_create(&MakeTransConfig(SMEM_TRANS_SENDER, UNIQUE_IPV6_ID), 0);
 
-        // handle = nullptr
         ret = smem_trans_batch_write(nullptr, srcAddrPtrs.data(), UNIQUE_IPV6_ID, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 2;
             goto cleanup;
         }
-        // srcAddresses = nullptr
         ret = smem_trans_batch_write(handle, nullptr, UNIQUE_IPV6_ID, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 3;
             goto cleanup;
         }
-        // destUniqueId = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), nullptr, destAddrPtrs.data(), dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 4;
             goto cleanup;
         }
-        // destAddresses = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_IPV6_ID, nullptr, dataSizes.data(),
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 5;
             goto cleanup;
         }
-        // dataSizes = nullptr
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_IPV6_ID, destAddrPtrs.data(), nullptr,
                                      dataSizes.size(), 0);
         if (ret != SM_INVALID_PARAM) {
             flag = 6;
             goto cleanup;
         }
-        // batchSize = 0
         ret = smem_trans_batch_write(handle, srcAddrPtrs.data(), UNIQUE_IPV6_ID, destAddrPtrs.data(), dataSizes.data(),
                                      0, 0);
         if (ret != SM_INVALID_PARAM) {
@@ -2088,13 +2049,11 @@ TEST_F(SmemTransTest, smem_trans_register_mems_success_receiver)
         std::vector<void *> addrPtrs = {address1, address2};
         std::vector<size_t> capacities = {1000 * sizeof(int), 2000 * sizeof(int)};
 
-        // first create server
         smem_set_conf_store_tls(false, nullptr, 0);
         smem_create_config_store(STORE_URL, SMEM_STORE_SKIP_RECOVER);
         int ret = smem_trans_init(0, 0);
         EXPECT_EQ(ret, 0);
 
-        // client connect to server when initializing
         auto handle = smem_trans_create(&MakeTransConfig(trans_options.role, UNIQUE_ID, trans_options.deviceId), 0);
 
         ret = smem_trans_batch_register_mem(handle, addrPtrs.data(), capacities.data(), capacities.size(), 0);
@@ -2128,13 +2087,11 @@ TEST_F(SmemTransTest, smem_trans_register_mems_success_receiver_ipv6)
     std::vector<void *> addrPtrs = {address1, address2};
     std::vector<size_t> capacities = {1000 * sizeof(int), 2000 * sizeof(int)};
 
-    // first create server
     smem_set_conf_store_tls(false, nullptr, 0);
     smem_create_config_store(STORE_URL_IPV6, SMEM_STORE_SKIP_RECOVER);
     int ret = smem_trans_init(0, 0);
     EXPECT_EQ(ret, 0);
 
-    // client connect to server when initializing
     auto handle = smem_trans_create(&MakeTransConfig(trans_options.role, UNIQUE_IPV6_ID, trans_options.deviceId), 0);
 
     ret = smem_trans_batch_register_mem(handle, addrPtrs.data(), capacities.data(), capacities.size(), 0);
@@ -2162,13 +2119,11 @@ TEST_F(SmemTransTest, smem_trans_batch_status_query_failed_invalid_param)
     smem_trans_destroy(handle, 0);
     smem_trans_uninit(0);
 }
-// ===== CombineMemories / AlignMemory unit tests =====
 
 namespace {
 constexpr uint64_t NPU_PAGE_SIZE_UT = 2ULL * 1024ULL * 1024ULL; // 2MB, matches AlignMemory
 using MemPair = std::pair<const void *, size_t>;
 
-// Verify merge result: count and each (start, size) pair
 void ExpectMerged(const std::vector<MemPair> &got, const std::vector<std::pair<uint64_t, uint64_t>> &expect)
 {
     ASSERT_EQ(got.size(), expect.size());
@@ -2183,7 +2138,7 @@ void ExpectMerged(const std::vector<MemPair> &got, const std::vector<std::pair<u
 // 释放，UT 进程退出时故意泄漏以避免静态析构崩溃
 SmemTransConnectionPtr MakeBareTransConn(const smem_trans_config_t &config, hybm_entity_t entity = nullptr)
 {
-    static auto *keepAlive = new std::vector<SmemTransConnectionPtr>(); // NOLINT: 故意泄漏，见上
+    static auto *keepAlive = new std::vector<SmemTransConnectionPtr>();
     StorePtr emptyStore;
     // 裸构造不建链，对端 name 用同一占位串（解析失败仅表示不缓存，不影响本用例关注的成员行为）
     auto conn = SmMakeRef<SmemTransConnection>(
@@ -2319,11 +2274,6 @@ TEST_F(SmemTransTest, CombineMemories_pd_kv_boundary_regression)
     EXPECT_LT(reinterpret_cast<uint64_t>(got[0].first) + got[0].second, reinterpret_cast<uint64_t>(got[1].first) + 1);
 }
 
-/* ================================================================== */
-/*  OnEstablishConnection/OnAddToWhitelist: register external slices    */
-/*  (ESTABLISH + ADDWLST paths, in-process; the ipv6 tests exercise     */
-/*  the same code via fork)                                            */
-/* ================================================================== */
 TEST_F(SmemTransTest, OnEstablishConnection_RegistersExternalSlices)
 {
     smem_trans_config_t config = g_trans_options; // SMEM_TRANS_SENDER
@@ -2399,9 +2349,6 @@ TEST_F(SmemTransTest, OnEstablishConnection_RegistersExternalSlices)
     }
 }
 
-/* ================================================================== */
-/*  Dynamic ADD_SLICES registration                                    */
-/* ================================================================== */
 TEST_F(SmemTransTest, OnAddSlices_ImportFailureDoesNotPublishMapping)
 {
     auto conn = MakeBareTransConn(g_trans_options);

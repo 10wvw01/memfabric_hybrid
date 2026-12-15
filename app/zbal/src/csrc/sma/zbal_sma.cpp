@@ -180,7 +180,6 @@ ZResult SecondaryMemoryAllocator::RecordStream(void *ptr, c10_npu::NPUStream str
     }
 
     device::DeviceBlock *block = get_allocated_block(ptr);
-    // block must not be null reaching here
     ZBAL_ASSERT_S(block != nullptr, "No allocated block can be found");
     device_allocator_[block->deviceId_]->recordStream(block, stream);
 
@@ -266,9 +265,7 @@ ZResult SecondaryMemoryAllocator::SnapShot(zbal::sma::device::SnapshotDeviceInfo
 {
     assertValidDevice(device);
 
-    // take snapshot
     device_allocator_[device]->snapshot(device);
-    // export snapshot + history
     auto record_info = zbal::sma::device::DeviceInfoObserver::getInstance().dumpSnapshot(device);
 
     device_info.seg_infos_.insert(device_info.seg_infos_.end(), record_info.seg_infos_.begin(),

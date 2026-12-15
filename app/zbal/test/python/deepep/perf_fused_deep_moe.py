@@ -156,7 +156,6 @@ def run_perf(rank, num_ranks, args):
         sh_s2_base,
     ) = generate_data(rank, bs, hidden, ffn, nle, ne, tk, ws, sm, sfn)
 
-    # ============================================ Cross-framework save / load
     _to_cpu = lambda t: t.cpu() if t is not None else None
     ref_output_loaded = None
 
@@ -207,7 +206,6 @@ def run_perf(rank, num_ranks, args):
                 inputs["share_smooth_scales"].to(device="npu") if inputs["share_smooth_scales"] is not None else None
             )
 
-        # Re-apply NZ cast for loaded weights
         g1w = torch_npu.npu_format_cast(g1w_base, 29)
         g1s = g1s_base.contiguous()
         g2w = torch_npu.npu_format_cast(g2w_base, 29)
@@ -261,13 +259,11 @@ def run_perf(rank, num_ranks, args):
     ni = args.num_iters
     logging.info(f"[rank {rank}] warmup={nw} iters={ni}")
 
-    # Warmup
     for _ in range(nw):
         run_kernel()
         torch.npu.synchronize()
     dist.barrier()
 
-    # ============================================= Save output / cross-compare
     save_data_dir = getattr(args, 'save_data_dir', None)
     load_data_dir = getattr(args, 'load_data_dir', None)
     if save_data_dir is not None or ref_output_loaded is not None:
@@ -306,9 +302,6 @@ def run_perf(rank, num_ranks, args):
             else:
                 logging.error(f"[rank {rank}] expert_token_nums FAILED: diff={counts_diff:.6f}")
 
-    # Timing loop — msprof captures kernel times from NPU hardware
-    # Also record wall-clock per iter via torch.npu.Event for P0-P95
-    # times = []
     for i in range(ni):
         run_kernel()
 

@@ -461,8 +461,6 @@ TEST_F(AccConfigStoreTest, set_get_binary_data)
     ASSERT_EQ(value, valueOut);
 }
 
-// === Tests for commit dc686c2 new functionality ===
-
 TEST_F(AccConfigStoreTest, query_alive_for_connected_rank_returns_alive)
 {
     // After g_client connects (worldSize=2, rankId=0 from CreateStore),

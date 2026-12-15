@@ -1,6 +1,5 @@
 set(CMAKE_SKIP_RPATH TRUE)
 
-# Allow standalone build: use HYBM_KERNEL_PROJECT_ROOT if defined, else fall back to PROJECT_SOURCE_DIR
 if(NOT DEFINED HYBM_KERNEL_PROJECT_ROOT)
   set(HYBM_KERNEL_PROJECT_ROOT "${PROJECT_SOURCE_DIR}")
 endif()
@@ -8,7 +7,6 @@ set(HYBM_AICPU_PACKAGE_NAME cann-hybm-compat.tar.gz)
 set(AICPU_COMPILER "${ASCEND_HOME_PATH}/toolkit/toolchain/hcc/bin/aarch64-target-linux-gnu-g++")
 set(_ASCEND_INC_DIR "${ASCEND_HOME_PATH}/pkg_inc/base")
 
-# Output artifacts in build directory (not directly to install dir)
 set(AICPU_SO_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libcann_hybm_kernel.so")
 set(AICPU_JSON_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libcann_hybm_kernel.json")
 set(AICPU_TAR_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${HYBM_AICPU_PACKAGE_NAME}")
@@ -23,7 +21,6 @@ set(AICPU_INCLUDE_DIRS
 
 message("==================hybm ai cpu ops compile====================================")
 
-# Build include flags
 set(AICPU_INC_FLAGS)
 foreach(INC_DIR ${AICPU_INCLUDE_DIRS})
   list(APPEND AICPU_INC_FLAGS "-I${INC_DIR}")
@@ -42,7 +39,6 @@ endif()
 
 set(AICPU_LINK_FLAGS "-ldl")
 
-# ---- Copy static .json ----
 add_custom_command(
     OUTPUT ${AICPU_JSON_OUTPUT}
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -51,7 +47,6 @@ add_custom_command(
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libcann_hybm_kernel.json
 )
 
-# ---- Cross-compile .so ----
 set(AICPU_KERNEL_DEPS
     ${CMAKE_CURRENT_SOURCE_DIR}/hybm_device_copy_common.h
     ${CMAKE_CURRENT_SOURCE_DIR}/hybm_batch_transfer.h
@@ -76,7 +71,6 @@ add_custom_command(
     COMMENT "Compiling AICPU kernel shared library with aarch64 cross-compiler"
 )
 
-# ---- Package .so into tar.gz (AICPUKernel mode) ----
 set(AICPU_TAR_ROOT "aicpu_kernels_device")
 set(AICPU_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/tar_staging")
 
@@ -92,10 +86,8 @@ add_custom_command(
 
 message("==================hybm ai cpu ops compile done====================================")
 
-# ---- Default target: build all artifacts ----
 add_custom_target(cann_hybm_kernel ALL DEPENDS ${AICPU_SO_OUTPUT} ${AICPU_JSON_OUTPUT} ${AICPU_TAR_OUTPUT})
 
-# ---- Install consumer artifacts ----
 install(FILES ${AICPU_JSON_OUTPUT}
         DESTINATION ${TARGET_INSTALL_DIR}/hybm/aicpu_kernel
         PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)

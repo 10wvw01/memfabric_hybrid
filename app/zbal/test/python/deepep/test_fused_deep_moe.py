@@ -160,14 +160,6 @@ def run_fused(
         num_experts=num_experts,
         quant_mode=0,  # BF16 path (no INT8 quantization)
         num_max_dispatch_tokens_per_rank=0,
-        # is_tensor_list=False,
-        # expert_smooth_scales=smooth_scales,
-        # share_gmm1_weight=sh_w1,
-        # share_gmm1_scale=sh_s1,
-        # share_gmm2_weight=sh_w2,
-        # share_gmm2_scale=sh_s2,
-        # share_smooth_scales=sh_smooth,
-        # share_gmm1_h_len=sh1_h_len,
     )
 
 
@@ -205,7 +197,7 @@ def run_unfused(
 
     return_recv_hook = False
 
-    # Step 1: Quant dispatch → 3D tensor [num_local_experts, padded, hidden]
+    # Quant dispatch → 3D tensor [num_local_experts, padded, hidden]
     recv_x_pack, packed_recv_count, handle, _, _ = buffer.low_latency_dispatch(
         x=x,
         topk_idx=topk_idx,
@@ -266,7 +258,6 @@ def run_unfused(
 
     hidden_states = hidden_states.to(input_dtype)
 
-    # Step 4: Combine
     combined_x, _, _ = buffer.low_latency_combine(
         x=hidden_states,
         topk_idx=topk_idx,
@@ -342,7 +333,6 @@ def test_fused_moe(rank, num_ranks, args):
         topk_weights,
     ) = generate_data(rank, bs, hidden, ffn, nle, ne, tk, ws, sm, sfn)
 
-    # ===== Fused path =====
     torch.npu.synchronize()
     dist.barrier()
 
@@ -369,7 +359,6 @@ def test_fused_moe(rank, num_ranks, args):
     torch.npu.synchronize()
     dist.barrier()
 
-    # ===== Unfused reference =====
     unfused_out, unfused_token_nums = run_unfused(
         buffer_b,
         x,
@@ -389,8 +378,6 @@ def test_fused_moe(rank, num_ranks, args):
     torch.npu.synchronize()
     dist.barrier()
 
-    # ===== Precision comparison =====
-    # Compare expert token counts
     tn_match = False
     if fused_token_nums.numel() == unfused_token_nums.numel():
         tn_diff = (fused_token_nums - unfused_token_nums).abs().max().item()
@@ -402,7 +389,6 @@ def test_fused_moe(rank, num_ranks, args):
             f"fused={fused_token_nums.numel()} unfused={unfused_token_nums.numel()}"
         )
 
-    # Token-wise stats for diagnosis
     diff_marker = 0
     for idx in range(bs):
         fused_out_per = fused_out[idx]

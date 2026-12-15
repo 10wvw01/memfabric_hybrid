@@ -473,7 +473,6 @@ Result HostUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemoryKe
         return BM_ERROR;
     }
 
-    // Export raw HCOMM memory descriptor via cached ExportMemory.
     const uint8_t *hcommDesc = nullptr;
     uint32_t hcommDescLen = 0;
     auto ret = hcommApi_.ExportMemory(localEndpoint_, it->second.handle, hcommDesc, hcommDescLen);
@@ -482,7 +481,6 @@ Result HostUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemoryKe
         return ret;
     }
 
-    // Construct UrmaExportDesc directly from registration metadata (no DeserializeExportDesc).
     UrmaExportDesc exportDesc{};
     exportDesc.headerSize = sizeof(UrmaExportDesc);
     exportDesc.memoryType = UrmaMemoryType::HOST_DRAM;
@@ -491,7 +489,6 @@ Result HostUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemoryKe
     exportDesc.size = it->second.mr.size;
     exportDesc.hcommDescLen = hcommDescLen;
 
-    // Export flag descriptor via raw HCOMM API (flag is cached but exported raw for one-shot use).
     void *flagDesc = nullptr;
     uint32_t flagDescLen = 0;
     ret = DlHcommApi::HcommMemExport(localEndpoint_, hostTransFlagHcommHandle_, &flagDesc, &flagDescLen);

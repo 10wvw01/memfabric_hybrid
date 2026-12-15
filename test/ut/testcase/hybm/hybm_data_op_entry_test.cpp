@@ -160,28 +160,22 @@ public:
         GlobalMockObject::reset();
         ClearMockEntities();
         mockEntity = std::make_shared<MockMemEntity>(1); // 使用 id=1 创建实例
-        // 注册 mock 实体，使用其指针作为 key
         RegisterMockEntity(mockEntity.get(), mockEntity);
 
-        // 直接将 mock 实体添加到 MemEntityFactory 的映射中
         auto &factory = MemEntityFactory::Instance();
-        // 清除现有的映射，避免冲突
         factory.enginesFromAddress_.clear();
         factory.engines_.clear();
-        // 添加 mock 实体到映射中
         factory.enginesFromAddress_[mockEntity.get()] = 1; // id=1
         factory.engines_[1] = mockEntity;
 
         HybmVaManager::InitDirectionLut();
 
-        // 清除 HybmVaManager 的内部状态
         auto &vaManager = HybmVaManager::GetInstance();
         vaManager.ClearAll();
         // 预留 GVM 地址范围（BM 可用范围 = 128T - offload 独立2T = 126T）
         vaManager.AllocReserveGva({HYBM_GVM_MAX_POOL_SIZE - HYBM_OFFLOAD_VA_SIZE,
                                    HYBM_GVM_MAX_POOL_SIZE - HYBM_OFFLOAD_VA_SIZE, HYBM_MEM_TYPE_HOST, false});
 
-        // 添加虚拟地址信息（GVM 范围内）
         BaseAllocatedGvaInfo info;
         uint64_t addrs[] = {HYBM_GVM_START_ADDR, HYBM_GVM_START_ADDR + 0x1000, HYBM_GVM_START_ADDR + 0x2000,
                             HYBM_GVM_START_ADDR + 0x3000};
@@ -200,7 +194,6 @@ public:
         GlobalMockObject::reset();
         ClearMockEntities();
 
-        // 清除 HybmVaManager 的内部状态
         auto &vaManager = HybmVaManager::GetInstance();
         vaManager.ClearAll();
     }
@@ -575,7 +568,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_combined_flags)
 
 TEST_F(HybmDataOpEntryTest, hybm_async_copy_with_wait)
 {
-    // 执行异步复制
     hybm_copy_params params{};
     params.src = reinterpret_cast<void *>(HYBM_GVM_START_ADDR);
     params.dest = reinterpret_cast<void *>(HYBM_GVM_START_ADDR + 0x1000);
@@ -586,7 +578,6 @@ TEST_F(HybmDataOpEntryTest, hybm_async_copy_with_wait)
     EXPECT_EQ(ret, 0);
     EXPECT_TRUE(mockEntity->copyCalled);
 
-    // 等待操作完成
     ret = hybm_wait(mockEntity.get());
     EXPECT_EQ(ret, 0);
     EXPECT_TRUE(mockEntity->waitCalled);
@@ -594,7 +585,6 @@ TEST_F(HybmDataOpEntryTest, hybm_async_copy_with_wait)
 
 TEST_F(HybmDataOpEntryTest, hybm_batch_copy_with_wait)
 {
-    // 执行批量复制
     void *sources[2] = {reinterpret_cast<void *>(HYBM_GVM_START_ADDR),
                         reinterpret_cast<void *>(HYBM_GVM_START_ADDR + 0x2000)};
     void *destinations[2] = {reinterpret_cast<void *>(HYBM_GVM_START_ADDR + 0x1000),
@@ -612,13 +602,10 @@ TEST_F(HybmDataOpEntryTest, hybm_batch_copy_with_wait)
     EXPECT_EQ(ret, 0);
     EXPECT_TRUE(mockEntity->batchCopyCalled);
 
-    // 等待操作完成
     ret = hybm_wait(mockEntity.get());
     EXPECT_EQ(ret, 0);
     EXPECT_TRUE(mockEntity->waitCalled);
 }
-
-// ===== 新增加：方向校验测试 =====
 
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_direction_mismatch)
 {
@@ -668,7 +655,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_user_addr_fails)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// 批量拷贝+flags+stream
 TEST_F(HybmDataOpEntryTest, hybm_data_batch_copy_with_flags)
 {
     void *srcs[2] = {reinterpret_cast<void *>(HYBM_GVM_START_ADDR),
@@ -686,7 +672,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_batch_copy_with_flags)
     EXPECT_EQ(ret, 0);
 }
 
-// 批量拷贝 AUTO
 TEST_F(HybmDataOpEntryTest, hybm_data_batch_copy_auto_gva_pairs)
 {
     void *srcs[2] = {reinterpret_cast<void *>(HYBM_GVM_START_ADDR),
@@ -703,7 +688,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_batch_copy_auto_gva_pairs)
     EXPECT_EQ(ret, 0);
 }
 
-// 批量拷贝方向不匹配
 TEST_F(HybmDataOpEntryTest, hybm_data_batch_copy_direction_mismatch)
 {
     constexpr uint32_t kBatchSize = 2U;
@@ -779,7 +763,6 @@ TEST_F(HybmDataOpEntryTest, AutoBatchCopyStillRejectsUninferableDirection)
     EXPECT_EQ(mockEntity->batchCopyCalls, 0U);
 }
 
-// D2GH 方向通过（LOCAL_DEVICE → GLOBAL_HOST）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_device_to_global_host)
 {
     hybm_copy_params params{};
@@ -790,7 +773,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_device_to_global_host)
     EXPECT_EQ(ret, 0);
 }
 
-// GH2LD 方向通过（GLOBAL_HOST → LOCAL_DEVICE）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_global_host_to_local_device)
 {
     hybm_copy_params params{};
@@ -801,7 +783,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_global_host_to_local_device)
     EXPECT_EQ(ret, 0);
 }
 
-// D2GH 方向通过（LOCAL_DEVICE → GLOBAL_HOST）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_device_to_global_host2)
 {
     hybm_copy_params params{};
@@ -812,7 +793,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_device_to_global_host2)
     EXPECT_EQ(ret, 0);
 }
 
-// AUTO + 混合类型（LOCAL_DEVICE src + GVA dest）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_device_to_gva)
 {
     hybm_copy_params params{};
@@ -824,7 +804,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_device_to_gva)
     EXPECT_EQ(mockEntity->copyDirection, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST);
 }
 
-// AUTO + 单个用户地址（src=用户, dest=GVA → 应成功）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_user_to_gva_passes)
 {
     hybm_copy_params params{};
@@ -836,7 +815,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_user_to_gva_passes)
     EXPECT_EQ(mockEntity->copyDirection, HYBM_LOCAL_HOST_TO_GLOBAL_HOST);
 }
 
-// GVA→GVA 传 GH2GH 通过
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_gva_to_gva_gh2gh)
 {
     hybm_copy_params params{};
@@ -847,7 +825,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_gva_to_gva_gh2gh)
     EXPECT_EQ(ret, 0);
 }
 
-// GH2LH 通过
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_global_to_local_host)
 {
     hybm_copy_params params{};
@@ -858,7 +835,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_global_to_local_host)
     EXPECT_EQ(ret, 0);
 }
 
-// 方向不匹配：GVA+GVA 传 H2GD（需要dest=GD）
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_wrong_direction_gva_to_gva)
 {
     hybm_copy_params params{};
@@ -869,7 +845,6 @@ TEST_F(HybmDataOpEntryTest, hybm_data_copy_wrong_direction_gva_to_gva)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// AUTO+用户地址组合拦截
 TEST_F(HybmDataOpEntryTest, hybm_data_copy_auto_user_addr_combined)
 {
     hybm_copy_params params{};

@@ -142,11 +142,11 @@ std::string VaToStr(T v)
 // Parameters of AllocReserveGva. Grouped so that a further one only adds a member here: the call sites pass the
 // leading members by position and leave the specialised trailing ones to their defaults.
 struct GvaReserveOptions {
-    uint64_t size{0};                            // total size to reserve, > 0
-    uint64_t localSize{0};                       // local VA size, may be 0 when enable56BitsGva is set
-    hybm_mem_type memType{HYBM_MEM_TYPE_DEVICE}; // memory type of the reserved range
-    bool enable56BitsGva{false};                 // reserve in the 56-bit GVA area
-    hybm_scene scene{HYBM_SCENE_DEFAULT};        // selects the GVA area, differs for HYBM_SCENE_TRANS
+    uint64_t size{0};      // total size to reserve, > 0
+    uint64_t localSize{0}; // local VA size, may be 0 when enable56BitsGva is set
+    hybm_mem_type memType{HYBM_MEM_TYPE_DEVICE};
+    bool enable56BitsGva{false};
+    hybm_scene scene{HYBM_SCENE_DEFAULT}; // selects the GVA area, differs for HYBM_SCENE_TRANS
     uint64_t requestAddr{0};
 };
 
@@ -261,9 +261,6 @@ inline bool operator!=(const AllocatedGvaInfo &lhs, const AllocatedGvaInfo &rhs)
     return !(lhs == rhs);
 }
 
-/*
- * Unified address query result — 查 GVA map，返回命中信息
- */
 struct AddrQueryResult {
     bool inAllocGva{false};
     hybm_mem_type memType{HYBM_MEM_TYPE_BUTT};
@@ -290,7 +287,6 @@ public:
     }
     Result Initialize(AscendSocType socType) noexcept;
 
-    // 地址类型比特位定义，用于 ClassifyAddressMask
     static constexpr uint8_t BIT_LOCAL_HOST = 1 << 0;
     static constexpr uint8_t BIT_GLOBAL_HOST = 1 << 1;
     static constexpr uint8_t BIT_LOCAL_DEVICE = 1 << 2;
@@ -354,7 +350,6 @@ public:
     void ClassifyAddressMask(uint64_t srcVa, uint64_t destVa, uint8_t &srcMask, uint8_t &destMask);
     Result GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) const noexcept;
 
-    // =============ReservedGvaInfo Management==============================
     uint64_t GetDeviceVaReservePadding() const noexcept;
     ReservedGvaInfo AllocReserveGva(const GvaReserveOptions &options);
     uint64_t QueryReserveGva(uint64_t size) const;
@@ -371,14 +366,12 @@ public:
 
     AddrType ClassifyAddress(const uint64_t va);
 
-    // 查 GVA map：地址在 GVA 范围内 → GVA 命中
     AddrQueryResult QueryAddr(const uint64_t va) const
     {
         std::shared_lock<std::shared_mutex> lock(mutex_);
         return QueryAddrLocked(va);
     }
 
-    // =============Share info 登记/复用====================================
     // share_info 不再独立建表，直接内嵌在对应的 AllocatedGvaInfo 记录中：
     // 登记地址必为记录起始 VA（slice 导出记录 DVA=HVA=slice 起始，导入记录 DVA=lva），
     // 记录删除（RemoveOneVaInfo/ClearAll）时随之失效，避免悬挂残留；
@@ -448,8 +441,8 @@ private:
     mutable std::shared_mutex mutex_{};
     AscendSocType soc_ = AscendSocType::ASCEND_UNKNOWN;
 
-    std::map<uint64_t, AllocatedGvaInfo> allocatedMap_[HVM_BUTT]{}; // map<va, allocInfo>
-    std::map<uint64_t, ReservedGvaInfo> reservedMap_[HVM_BUTT]{};   // map<va, reserveInfo>  (HVM_HVA not used now)
+    std::map<uint64_t, AllocatedGvaInfo> allocatedMap_[HVM_BUTT]{};
+    std::map<uint64_t, ReservedGvaInfo> reservedMap_[HVM_BUTT]{}; // map<va, reserveInfo>  (HVM_HVA not used now)
     // 每张 VA 表的行寿命计数：rowRefCnt_[table][key] = 引用该行的存活记录数。
     // 行在多条记录间共享（同 gva 的 imported 共存、同 host buffer 的 alias 注册）时，
     // 最后一条引用记录注销才回收行，避免存活方的分类/翻译行被提前拆除或悬挂泄漏。

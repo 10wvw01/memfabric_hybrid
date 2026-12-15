@@ -83,9 +83,7 @@ SMEM_API int32_t smem_create_config_store(const char *storeUrl, uint64_t flags)
     }
 
     if (callNum.fetch_add(1U) == 0) {
-        pthread_atfork([]() {}, // 父进程 fork 前：释放锁等资源
-                       []() {}, // 父进程 fork 后：无特殊操作
-                       []() { ock::smem::StoreFactory::DestroyStoreAll(true); });
+        pthread_atfork([]() {}, []() {}, []() { ock::smem::StoreFactory::DestroyStoreAll(true); });
     }
 
     return ock::smem::SM_OK;

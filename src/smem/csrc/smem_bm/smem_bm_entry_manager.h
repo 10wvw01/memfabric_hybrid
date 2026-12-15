@@ -146,8 +146,8 @@ private:
 
 private:
     std::mutex entryMutex_;
-    std::map<uintptr_t, SmemBmEntryPtr> ptr2EntryMap_; /* lookup entry by ptr */
-    std::map<uint32_t, SmemBmEntryPtr> entryIdMap_;    /* deduplicate entry by id */
+    std::map<uintptr_t, SmemBmEntryPtr> ptr2EntryMap_;
+    std::map<uint32_t, SmemBmEntryPtr> entryIdMap_;
     smem_bm_config_t config_{};
     std::string storeURL_;
     uint32_t worldSize_{0};

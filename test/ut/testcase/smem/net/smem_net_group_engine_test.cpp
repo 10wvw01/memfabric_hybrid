@@ -292,8 +292,6 @@ TEST_F(SmemNetGroupEngineMockTest, GroupSnClean)
     group->GroupSnClean();
 }
 
-// === Tests for commit dc686c2 new functionality ===
-
 TEST_F(SmemNetGroupEngineMockTest, GetStoreConnectStatusReturnsStoreStatus)
 {
     mockStoreManager_->getResult_ = ock::smem::SM_OK;
@@ -320,7 +318,6 @@ TEST_F(SmemNetGroupEngineMockTest, ReconnectHandlerSkipsAfterGroupDestroyed)
     EXPECT_EQ(mockStoreManager_->casCount, 0);
 }
 
-// === Tests for "fix exit problem when link is broken" (GroupLeave abort paths) ===
 // watchWid = UINT32_MAX keeps the listener threads looping on ReWatchEvent (no Cas)
 // so casCount only reflects what GroupLeave itself submits.
 

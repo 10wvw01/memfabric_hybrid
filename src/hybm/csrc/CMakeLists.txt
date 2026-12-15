@@ -39,7 +39,6 @@ include_directories(
 
 set(HYBM_PUBLIC_INCLUDE_DIR "${PROJECT_HYBM_SRC_BASE}/include")
 
-## add files into src variables
 file(GLOB_RECURSE HYBMM_SRC_FILES CONFIGURE_DEPENDS
         ${PROJECT_HYBM_SRC_BASE}/csrc/*.cpp
         ${PROJECT_HYBM_SRC_BASE}/csrc/*.h
@@ -50,7 +49,6 @@ list(FILTER HYBMM_SRC_FILES EXCLUDE REGEX "${PROJECT_HYBM_SRC_BASE}/csrc/driver/
 list(APPEND HYBMM_SRC_FILES ${PROJECT_UTIL_SRC_BASE}/mf_fault_injection_point.cpp)
 list(APPEND HYBMM_SRC_FILES ${PROJECT_UTIL_SRC_BASE}/mf_fault_injection_point_registry.cpp)
 
-## build the static and shared library
 add_library(hybmm_objects OBJECT ${HYBMM_SRC_FILES})
 target_compile_options(hybmm_objects PRIVATE -fPIC)
 target_include_directories(hybmm_objects INTERFACE ${HYBM_PUBLIC_INCLUDE_DIR})
@@ -67,14 +65,12 @@ set_target_properties(hybmm_shared PROPERTIES
 target_link_libraries(hybmm_shared PUBLIC pthread dl)
 target_include_directories(hybmm_shared INTERFACE ${HYBM_PUBLIC_INCLUDE_DIR})
 
-## install header files
 file(GLOB HEADER_FILES ${PROJECT_HYBM_SRC_BASE}/include/*.h)
 install(
         FILES ${HEADER_FILES}
         DESTINATION ${TARGET_INSTALL_DIR}/hybm/include
         PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
 
-## install library
 install(
         TARGETS hybmm_static hybmm_shared
         DESTINATION ${TARGET_INSTALL_DIR}/hybm/lib64

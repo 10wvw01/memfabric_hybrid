@@ -16,7 +16,6 @@
 using namespace ock::mf;
 using namespace ock::mf::transport::host;
 
-// AnalysisNic: 非法格式应返回 BM_INVALID_PARAM。
 TEST(HostHcomHelperTest, AnalysisNicInvalidFormat)
 {
     std::string proto;
@@ -27,23 +26,19 @@ TEST(HostHcomHelperTest, AnalysisNicInvalidFormat)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// AnalysisNic: 端口越界时返回 BM_INVALID_PARAM。
 TEST(HostHcomHelperTest, AnalysisNicInvalidPort)
 {
     std::string proto;
     std::string ip;
     uint32_t port = 0;
 
-    // 端口太小
     Result ret1 = HostHcomHelper::AnalysisNic("tcp://127.0.0.1:80", proto, ip, port);
     EXPECT_EQ(ret1, BM_INVALID_PARAM);
 
-    // 端口太大
     Result ret2 = HostHcomHelper::AnalysisNic("tcp://127.0.0.1:70000", proto, ip, port);
     EXPECT_EQ(ret2, BM_INVALID_PARAM);
 }
 
-// AnalysisNic: IP 语法错误时返回 BM_INVALID_PARAM。
 TEST(HostHcomHelperTest, AnalysisNicInvalidIp)
 {
     std::string proto;
@@ -54,7 +49,6 @@ TEST(HostHcomHelperTest, AnalysisNicInvalidIp)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// AnalysisNic: UBC 协议前缀下，合法 EID 能被识别。
 TEST(HostHcomHelperTest, AnalysisNicUbcPrefixValid)
 {
     std::string proto;
@@ -70,7 +64,6 @@ TEST(HostHcomHelperTest, AnalysisNicUbcPrefixValid)
     EXPECT_NE(port, 0U);
 }
 
-// HybmDopTransHcomProtocol: 根据 hybmDop 不同位返回不同的 Service_Type。
 TEST(HostHcomHelperTest, HybmDopTransHcomProtocolBasic)
 {
     // TCP 优先级最高。

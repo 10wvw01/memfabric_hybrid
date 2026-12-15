@@ -87,13 +87,11 @@ inline void SmLastError::Set(int32_t code, const std::string &msg)
 
 inline const char *SmLastError::GetAndClear(bool clear)
 {
-    /* have last error, just set the flag to false */
     if (have_) {
         have_ = !clear;
         return msg_.c_str();
     }
 
-    /* empty string */
     static std::string emptyString;
 
     return emptyString.c_str();

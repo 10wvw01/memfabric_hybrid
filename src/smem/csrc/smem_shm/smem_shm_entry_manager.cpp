@@ -59,7 +59,6 @@ Result SmemShmEntryManager::Initialize(const char *configStoreIpPort, uint32_t w
 Result SmemShmEntryManager::CreateEntryById(uint32_t id, SmemShmEntryPtr &entry /* out */)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the shm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = entryIdMap_.find(id);
     if (iter != entryIdMap_.end()) {
@@ -67,15 +66,12 @@ Result SmemShmEntryManager::CreateEntryById(uint32_t id, SmemShmEntryPtr &entry 
         return SM_DUPLICATED_OBJECT;
     }
 
-    /* create new shm entry */
     auto tmpEntry = SmMakeRef<SmemShmEntry>(id);
     SM_ASSERT_RETURN(tmpEntry != nullptr, SM_NEW_OBJECT_FAILED);
 
-    /* add into set and map */
     entryIdMap_.emplace(id, tmpEntry);
     ptr2EntryMap_.emplace(reinterpret_cast<uintptr_t>(tmpEntry.Get()), tmpEntry);
 
-    /* assign out object ptr */
     entry = tmpEntry;
     entry->SetConfig(config_);
 
@@ -86,7 +82,6 @@ Result SmemShmEntryManager::CreateEntryById(uint32_t id, SmemShmEntryPtr &entry 
 Result SmemShmEntryManager::GetEntryByPtr(uintptr_t ptr, SmemShmEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the shm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter != ptr2EntryMap_.end()) {
@@ -101,7 +96,6 @@ Result SmemShmEntryManager::GetEntryByPtr(uintptr_t ptr, SmemShmEntryPtr &entry)
 Result SmemShmEntryManager::GetEntryById(uint32_t id, SmemShmEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the shm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = entryIdMap_.find(id);
     if (iter != entryIdMap_.end()) {
@@ -116,7 +110,6 @@ Result SmemShmEntryManager::GetEntryById(uint32_t id, SmemShmEntryPtr &entry)
 Result SmemShmEntryManager::RemoveEntryByPtr(uintptr_t ptr)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the shm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter == ptr2EntryMap_.end()) {
@@ -124,11 +117,9 @@ Result SmemShmEntryManager::RemoveEntryByPtr(uintptr_t ptr)
         return SM_OBJECT_NOT_EXISTS;
     }
 
-    /* assign to a tmp ptr and remove from map */
     auto entry = iter->second;
     ptr2EntryMap_.erase(iter);
 
-    /* remove from id set */
     SM_ASSERT_RETURN(entry != nullptr, SM_ERROR);
     entryIdMap_.erase(entry->Id());
 
@@ -147,7 +138,6 @@ struct TransportAddressExchange {
 void SmemShmEntryManager::Destroy()
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    // Release entries not explicitly destroyed before uninit (destructor frees hybm resources).
     ptr2EntryMap_.clear();
     entryIdMap_.clear();
     inited_ = false;

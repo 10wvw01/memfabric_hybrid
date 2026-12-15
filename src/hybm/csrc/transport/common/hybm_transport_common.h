@@ -75,8 +75,8 @@ inline bool ContainsAddressRange(uint64_t outerAddr, uint64_t outerSize, uint64_
 }
 
 struct TransportMemoryRegion {
-    uint64_t addr = 0;                                   /* virtual address of memory could be hbm or host dram */
-    uint64_t size = 0;                                   /* size of memory to be registered */
+    uint64_t addr = 0; /* virtual address of memory could be hbm or host dram */
+    uint64_t size = 0;
     int32_t access = REG_MR_ACCESS_FLAG_BOTH_READ_WRITE; /* access right by local and remote */
     uint32_t flags = 0;                                  /* optional flags: 加一个flag标识是DRAM还是HBM */
 };
@@ -89,9 +89,9 @@ static inline std::ostream &operator<<(std::ostream &output, const TransportMemo
 }
 
 // Legacy slot indices kept for device-internal payload layouts (HCOMM meta/flag offsets).
-constexpr uint32_t TRANS_KEY_DEV_SLOT1 = KEY_SIZE;     // start of slot 1
-constexpr uint32_t TRANS_KEY_DEV_SLOT2 = KEY_SIZE * 2; // start of slot 2
-constexpr uint32_t TRANS_KEY_DEV_SLOT3 = KEY_SIZE * 3; // start of slot 3
+constexpr uint32_t TRANS_KEY_DEV_SLOT1 = KEY_SIZE;
+constexpr uint32_t TRANS_KEY_DEV_SLOT2 = KEY_SIZE * 2;
+constexpr uint32_t TRANS_KEY_DEV_SLOT3 = KEY_SIZE * 3;
 constexpr uint32_t TRANS_KEY_HOST_SLOT = KEY_SIZE * 6; // legacy host slot
 constexpr uint32_t TRANS_KEY_TOTAL_SLOTS = 7;          // legacy total slots (6 device + 1 host)
 
@@ -154,7 +154,6 @@ struct TransportPrivateData {
     TransportMemoryKey key;
 };
 
-// Byte-view helpers for transport-specific payload structs carried inside a TransportMemoryKey.
 template<class DataType>
 inline void WriteStructToKey(const DataType &value, TransportMemoryKey &key)
 {

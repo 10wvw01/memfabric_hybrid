@@ -111,15 +111,10 @@ int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
         options_.dramShmFd = -1;
     }
 
-    // init tag info
     BM_ASSERT_LOG_AND_RETURN(InitTagManager() == BM_OK, "Failed to init tag manager.", BM_ERROR);
-    // load dlopen lib
     BM_ASSERT_LOG_AND_RETURN(LoadExtendLibrary() == BM_OK, "Failed to load extend library.", BM_ERROR);
-    // init segment
     BM_ASSERT_LOG_AND_RETURN(InitSegment() == BM_OK, "Failed to init segment.", BM_ERROR);
-    // init transManager
     BM_ASSERT_LOG_AND_RETURN(InitTransManager() == BM_OK, "Failed to init trans manager.", BM_ERROR);
-    // init dataOperator
     BM_ASSERT_LOG_AND_RETURN(InitDataOperator() == BM_OK, "Failed to init data operator.", BM_ERROR);
 
     initialized_ = true;
@@ -448,7 +443,6 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
     return BM_OK;
 }
 
-// 按 flags 取 slice 的本地虚拟地址（flags=0）或 GVA（flags=HYBM_GET_SLICE_GVA）
 static void *GetSliceAddrByFlags(const MemSlice &memSlice, uint32_t flags)
 {
     if (flags == 0U) {
@@ -569,7 +563,6 @@ int ReadSliceTransportKey(const ExchangeInfoReader &reader, SliceExportTransport
 }
 } // namespace
 
-// entityExchangeInfo = entityInfo + segmentInfo
 int32_t MemEntityDefault::ExportEntityExchangeInfo(ExchangeInfoWriter &desc, uint32_t flags) noexcept
 {
     if (!initialized_) {
@@ -670,7 +663,6 @@ int32_t MemEntityDefault::ResolveSliceTransportKey(const MemSlicePtr &realSlice,
     return BM_OK;
 }
 
-// sliceExchangeInfo = segmentInfo + transportInfo
 int32_t MemEntityDefault::ExportSliceExchangeInfo(hybm_mem_slice_t slice, ExchangeInfoWriter &desc,
                                                   uint32_t flags) noexcept
 {
@@ -1523,7 +1515,6 @@ int32_t MemEntityDefault::BatchCopyData(hybm_batch_copy_params &params, hybm_dat
     localOptions.registeredHostShm = localShmUrmaEnabled_ && connSegment != nullptr && connSegment->IsHostProxy();
     localOptions.localShmSegment = localShmUrmaEnabled_ ? connSegment.get() : nullptr;
     const bool hostCombo = connSegment != nullptr && connSegment->IsHostCombo();
-    // 将所有地址按 srcRank - dstRank 分组，并按本地/远端 provider 拆成两组。
     TP_TRACE_BEGIN(TP_HYBM_BATCH_BUILD_GROUP_MAP);
     if (hostCombo) {
         thread_local std::vector<uint64_t> srcVas;
@@ -1546,7 +1537,6 @@ int32_t MemEntityDefault::BatchCopyData(hybm_batch_copy_params &params, hybm_dat
         connSegment->ClassifyGvaBatch(srcVas.data(), count, srcWindowRanks.data(), srcScopes.data());
         connSegment->ClassifyGvaBatch(dstVas.data(), count, dstWindowRanks.data(), dstScopes.data());
         const bool hostProxy = connSegment->IsHostProxy();
-        // 分类与分组逻辑在 hybm_copy_group_classifier：窗口 rank 解析带缓存，整批只解析一次。
         CopyGroupClassifyContext classifyCtx{};
         classifyCtx.selfRank = options_.rankId;
         classifyCtx.hostProxy = hostProxy;

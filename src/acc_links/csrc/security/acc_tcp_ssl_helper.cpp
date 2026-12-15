@@ -135,7 +135,6 @@ AccResult AccTcpSslHelper::InitSSL(SSL_CTX *sslCtx)
 
 AccResult AccTcpSslHelper::LoadCaCert(SSL_CTX *sslCtx)
 {
-    // 设置校验函数
     OpenSslApiWrapper::SslCtxSetVerify(
         sslCtx, OpenSslApiWrapper::SSL_VERIFY_PEER | OpenSslApiWrapper::SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
 
@@ -180,7 +179,6 @@ AccResult AccTcpSslHelper::LoadServerCert(SSL_CTX *sslCtx)
     auto tmpPath = tlsTopPath + tlsCert;
     SSL_LAYER_CHECK_RET(!mf::FileUtil::Realpath(tmpPath), "get invalid cert path");
 
-    /* load cert */
     auto ret =
         OpenSslApiWrapper::SslCtxUseCertificateFile(sslCtx, tmpPath.c_str(), OpenSslApiWrapper::SSL_FILETYPE_PEM);
     SSL_LAYER_CHECK_RET(ret <= 0, "TLS use certification file failed!");
@@ -223,7 +221,6 @@ AccResult AccTcpSslHelper::LoadPrivateKey(SSL_CTX *sslCtx)
         OpenSslApiWrapper::SslCtxSetDefaultPasswdCbUserdata(sslCtx, mKeyPass.first);
     }
 
-    /* load private key */
     ret = OpenSslApiWrapper::SslCtxUsePrivateKeyFile(sslCtx, tmpPath.c_str(), OpenSslApiWrapper::SSL_FILETYPE_PEM);
     if (ret <= 0) {
         LOG_ERROR("Failed to set use private key file");
@@ -231,7 +228,6 @@ AccResult AccTcpSslHelper::LoadPrivateKey(SSL_CTX *sslCtx)
         return ACC_ERROR;
     }
 
-    /* check private key */
     ret = OpenSslApiWrapper::SslCtxCheckPrivateKey(sslCtx);
     if (ret <= 0) {
         LOG_ERROR("Failed to set use private key file");
@@ -318,14 +314,12 @@ void AccTcpSslHelper::RegisterDecryptHandler(const AccDecryptHandler &h)
 
 static X509_CRL *LoadCertRevokeListFile(const char *crlFile)
 {
-    // check whether file is exist
     char *realCrlPath = realpath(crlFile, nullptr);
     if (realCrlPath == nullptr) {
         LOG_ERROR("Call api:realpath failed, crlFile=" << crlFile);
         return nullptr;
     }
 
-    // load crl file
     BIO *in = OpenSslApiWrapper::BioNew(OpenSslApiWrapper::BioSFile());
     if (in == nullptr) {
         LOG_ERROR("Call api:BioNew failed, crlFile=" << crlFile);
@@ -432,7 +426,6 @@ AccResult AccTcpSslHelper::CertVerify(X509 *cert) const
         return ACC_ERROR;
     }
 
-    // Validity period of the proofreading certificate
     if (OpenSslApiWrapper::X509CmpCurrentTime(OpenSslApiWrapper::X509GetNotAfter(cert)) < 0) {
         LOG_ERROR("Certificate has expired! current time after cert time.");
         return ACC_ERROR;
@@ -442,7 +435,6 @@ AccResult AccTcpSslHelper::CertVerify(X509 *cert) const
         return ACC_ERROR;
     }
 
-    // The length of the private key of the verification certificate
     EVP_PKEY *pkey = OpenSslApiWrapper::X509GetPubkey(cert);
     if (pkey == nullptr) {
         LOG_ERROR("get public key failed.");
@@ -457,7 +449,6 @@ AccResult AccTcpSslHelper::CertVerify(X509 *cert) const
     }
     OpenSslApiWrapper::EvpPkeyFree(pkey);
 
-    // Check if the certificate is in the revocation list
     if (!tlsCrlPaths.empty()) {
         for (const auto &crlPath : tlsCrlPaths) {
             X509_CRL *crl = LoadCertRevokeListFile(crlPath.c_str());
@@ -466,12 +457,10 @@ AccResult AccTcpSslHelper::CertVerify(X509 *cert) const
                 continue;
             }
 
-            // Check if the CRL is expired
             if (OpenSslApiWrapper::X509CmpCurrentTime(OpenSslApiWrapper::X509CrlGet0NextUpdate(crl)) <= 0) {
                 LOG_WARN("Crl has expired! current time after next update time. CRL path: " << crlPath);
             }
 
-            // Check if certificate is revoked
             X509_REVOKED *revoked = nullptr;
             int result = OpenSslApiWrapper::X509CrlGet0ByCert(crl, &revoked, cert);
             if (result != 0 && revoked != nullptr) {

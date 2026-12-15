@@ -25,7 +25,6 @@ std::mutex Communicator::gMutex;
 
 ZResult Communicator::Create(const zbal_comm_options_t &options, zbal_comm_t *comm, const ZBALInitStateExt &extraState)
 {
-    /* translate api options to inner options */
     CommGroupOptions commOptions;
     ZBAL_ASSERT_RETURN(options.name != nullptr, Z_INVALID_PARAM);
     ZBAL_ASSERT_RETURN(strlen(options.name) != 0, Z_INVALID_PARAM);
@@ -39,7 +38,6 @@ ZResult Communicator::Create(const zbal_comm_options_t &options, zbal_comm_t *co
     commOptions.deviceId = extraState.deviceId;
 
     std::lock_guard<std::mutex> guard(gMutex);
-    /* try to unique id */
     AutoReleaseGroupId tmpGroupId(extraState.commGroupCap, commOptions.groupSize, commOptions.myGroupRank,
                                   commOptions.myWorldRank, commOptions.name);
     auto result = tmpGroupId.Acquire();
@@ -48,14 +46,12 @@ ZResult Communicator::Create(const zbal_comm_options_t &options, zbal_comm_t *co
         return result;
     }
 
-    /* init group meta arranger, already prevent initialize multiple time */
     auto &groupMetaArranger = GroupMetaArranger::Instance();
     result = groupMetaArranger.Initialize(extraState);
     if (result != Z_OK) {
         return result;
     }
 
-    /* set size of spaces */
     commOptions.metaSize = groupMetaArranger.GetSingleMetaSpaceSize();
     commOptions.sizeForCommGroupInfo = groupMetaArranger.GetCommGroupInfoSpaceSize();
     commOptions.sizeForParam = groupMetaArranger.GetParamSpaceSize();
@@ -63,12 +59,10 @@ ZResult Communicator::Create(const zbal_comm_options_t &options, zbal_comm_t *co
     commOptions.localDeviceMemSize = ZBALInitState::Instance().ext_.symmetricMemSpace;
     commOptions.groupIndex = tmpGroupId.Id();
 
-    /* get current index and myMetaGva */
     result = groupMetaArranger.GetGroupByIndex(tmpGroupId.Id(), commOptions.myMetaGva, commOptions.myParamDataGva,
                                                commOptions.myAddressExchangeGva);
     ZBAL_VALIDATE_RETURN(result == Z_OK, "Get meta range for group failed, probably out of range", result);
 
-    /* create comm object */
     auto commInner = CreateInner(options.backendType, commOptions, options.isWorldGroup);
     if (commInner == nullptr || commInner->Initialize() != Z_OK) {
         return Z_CREATE_COMM_FAILED;
@@ -158,13 +152,13 @@ ZResult Communicator::GetCommProperty(const zbal_comm_t comm, zbal_comm_property
     }
 
     const CommGroupInfo &groupInfo = outComm->GetMetaInfo();
-    property->name[0] = '\0'; // TODO
+    property->name[0] = '\0';
     property->backendType = ZBAL_ASCEND_NPU;
-    property->isWorldGroup = 0; // TODO
+    property->isWorldGroup = 0;
     property->groupSize = groupInfo.groupSize;
     property->groupRankId = groupInfo.myGroupRank;
     property->symmetricMetaGva = groupInfo.myMetaGva;
-    property->myGVA = nullptr; // TODO
+    property->myGVA = nullptr;
     property->myMetaGVA = reinterpret_cast<void *>(groupInfo.myMetaGva);
     property->myMetaGVAForOpParam = reinterpret_cast<void *>(groupInfo.myParamDataGva);
     property->myMetaGVAForOpExchange = reinterpret_cast<void *>(groupInfo.myAddressExchangeGva);
@@ -283,7 +277,6 @@ ZResult Communicator::DestroyInner(CommunicatorPtr &comm)
 
     /* lock is acquired by caller already */
 
-    /* if it is the world one */
     if (comm->isWorldGroup_) {
         if (gCommLookupMap.size() != 0) {
             ZBAL_LOG_WARN_AND_SET_LAST_ERROR(
@@ -301,7 +294,6 @@ ZResult Communicator::DestroyInner(CommunicatorPtr &comm)
         return Z_OK;
     }
 
-    /* erase from lookup map directly */
     auto iter = gCommLookupMap.find(reinterpret_cast<uintptr_t>(comm.Get()));
     if (iter == gCommLookupMap.end()) {
         ZBAL_LOG_INFO("Destroy communicator find communicator not existed");
@@ -323,18 +315,15 @@ void Communicator::DestroyAllInner()
 {
     /* lock is acquired by caller already */
 
-    /* clear all other world comm*/
     ZBALInitState::Instance().CommunicatorDestroy(gCommLookupMapByName.size());
     gCommLookupMap.clear();
     gCommLookupMapByName.clear();
 
-    /* clear world one */
     if (gWorldCommunicator != nullptr) {
         gWorldCommunicator->DecreaseRef();
         gWorldCommunicator = nullptr;
     }
 
-    /* reset  */
     GroupMetaArranger::Instance().UnInitialize();
 }
 

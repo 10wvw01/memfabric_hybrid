@@ -23,7 +23,6 @@ protected:
     void SetUp() override
     {
         auto &mgr = SmemShmEntryManager::Instance();
-        // Reset internal state for test isolation
         mgr.entryIdMap_.clear();
         mgr.ptr2EntryMap_.clear();
         mgr.inited_ = true; // Skip real Initialize (needs store connection)
@@ -38,12 +37,6 @@ protected:
     }
 };
 
-// ======================== CreateEntryById Tests ========================
-
-/**
- * CreateEntryById_NewId_ReturnsOkAndValidEntry
- *  - Creating an entry with a new id succeeds and returns a valid entry.
- */
 TEST_F(SmemShmEntryManagerTest, CreateEntryById_NewId_ReturnsOkAndValidEntry)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -56,10 +49,6 @@ TEST_F(SmemShmEntryManagerTest, CreateEntryById_NewId_ReturnsOkAndValidEntry)
     EXPECT_EQ(mgr.ptr2EntryMap_.size(), 1U); // 1U
 }
 
-/**
- * CreateEntryById_DuplicateId_ReturnsDuplicated
- *  - Creating an entry with an already-existing id returns SM_DUPLICATED_OBJECT.
- */
 TEST_F(SmemShmEntryManagerTest, CreateEntryById_DuplicateId_ReturnsDuplicated)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -72,10 +61,6 @@ TEST_F(SmemShmEntryManagerTest, CreateEntryById_DuplicateId_ReturnsDuplicated)
     EXPECT_EQ(dupEntry, nullptr); // out param not set on failure
 }
 
-/**
- * CreateEntryById_MultipleIds_EachReturnsDistinctEntry
- *  - Multiple different ids each create distinct entries.
- */
 TEST_F(SmemShmEntryManagerTest, CreateEntryById_MultipleIds_EachReturnsDistinctEntry)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -99,10 +84,6 @@ TEST_F(SmemShmEntryManagerTest, CreateEntryById_MultipleIds_EachReturnsDistinctE
     EXPECT_EQ(mgr.entryIdMap_.size(), 3U);
 }
 
-/**
- * CreateEntryById_NotInited_ReturnsError
- *  - When the manager is not initialized, CreateEntryById returns SM_NOT_STARTED.
- */
 TEST_F(SmemShmEntryManagerTest, CreateEntryById_NotInited_ReturnsError)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -114,12 +95,6 @@ TEST_F(SmemShmEntryManagerTest, CreateEntryById_NotInited_ReturnsError)
     EXPECT_EQ(entry, nullptr);
 }
 
-// ======================== GetEntryById Tests ========================
-
-/**
- * GetEntryById_ExistingId_ReturnsEntry
- *  - Looking up an existing id returns the correct entry.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryById_ExistingId_ReturnsEntry)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -133,10 +108,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryById_ExistingId_ReturnsEntry)
     EXPECT_EQ(found->Id(), 42U);
 }
 
-/**
- * GetEntryById_NonExistentId_ReturnsNotFound
- *  - Looking up a non-existent id returns SM_OBJECT_NOT_EXISTS.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryById_NonExistentId_ReturnsNotFound)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -145,10 +116,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryById_NonExistentId_ReturnsNotFound)
     EXPECT_EQ(ret, SM_OBJECT_NOT_EXISTS);
 }
 
-/**
- * GetEntryById_NotInited_ReturnsError
- *  - Calling GetEntryById when not initialized returns SM_NOT_STARTED.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryById_NotInited_ReturnsError)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -159,12 +126,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryById_NotInited_ReturnsError)
     EXPECT_NE(ret, SM_OK);
 }
 
-// ======================== GetEntryByPtr Tests ========================
-
-/**
- * GetEntryByPtr_ExistingPtr_ReturnsEntry
- *  - Looking up by an existing raw pointer returns the correct entry.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_ExistingPtr_ReturnsEntry)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -178,10 +139,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_ExistingPtr_ReturnsEntry)
     EXPECT_EQ(found, created);
 }
 
-/**
- * GetEntryByPtr_NonExistentPtr_ReturnsNotFound
- *  - Looking up by a pointer that was never registered returns SM_OBJECT_NOT_EXISTS.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_NonExistentPtr_ReturnsNotFound)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -190,10 +147,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_NonExistentPtr_ReturnsNotFound)
     EXPECT_EQ(ret, SM_OBJECT_NOT_EXISTS);
 }
 
-/**
- * GetEntryByPtr_NotInited_ReturnsError
- *  - Calling GetEntryByPtr when not initialized returns SM_NOT_STARTED.
- */
 TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_NotInited_ReturnsError)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -204,12 +157,6 @@ TEST_F(SmemShmEntryManagerTest, GetEntryByPtr_NotInited_ReturnsError)
     EXPECT_NE(ret, SM_OK);
 }
 
-// ======================== RemoveEntryByPtr Tests ========================
-
-/**
- * RemoveEntryByPtr_ExistingPtr_RemovesAndReturnsOk
- *  - Removing an existing entry succeeds and removes it from both maps.
- */
 TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_ExistingPtr_RemovesAndReturnsOk)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -224,10 +171,6 @@ TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_ExistingPtr_RemovesAndReturnsOk
     EXPECT_TRUE(mgr.ptr2EntryMap_.empty());
 }
 
-/**
- * RemoveEntryByPtr_NonExistentPtr_ReturnsNotFound
- *  - Removing a non-existent pointer returns SM_OBJECT_NOT_EXISTS.
- */
 TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_NonExistentPtr_ReturnsNotFound)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -235,10 +178,6 @@ TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_NonExistentPtr_ReturnsNotFound)
     EXPECT_EQ(ret, SM_OBJECT_NOT_EXISTS);
 }
 
-/**
- * RemoveEntryByPtr_NotInited_ReturnsError
- *  - Calling RemoveEntryByPtr when not initialized returns SM_NOT_STARTED.
- */
 TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_NotInited_ReturnsError)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -248,12 +187,6 @@ TEST_F(SmemShmEntryManagerTest, RemoveEntryByPtr_NotInited_ReturnsError)
     EXPECT_NE(ret, SM_OK);
 }
 
-// ======================== Lifecycle Tests ========================
-
-/**
- * CreateThenGetThenRemove_FullLifecycle_Success
- *  - Full CRUD lifecycle: create → get by id → get by ptr → remove → not found after.
- */
 TEST_F(SmemShmEntryManagerTest, CreateThenGetThenRemove_FullLifecycle_Success)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -262,30 +195,22 @@ TEST_F(SmemShmEntryManagerTest, CreateThenGetThenRemove_FullLifecycle_Success)
     ASSERT_EQ(mgr.CreateEntryById(100, entry), SM_OK); // 100
     ASSERT_NE(entry, nullptr);
 
-    // Get by ID
     SmemShmEntryPtr byId;
     EXPECT_EQ(mgr.GetEntryById(100, byId), SM_OK); // 100
     EXPECT_EQ(byId, entry);
 
-    // Get by Ptr
     SmemShmEntryPtr byPtr;
     uintptr_t rawPtr = reinterpret_cast<uintptr_t>(entry.Get());
     EXPECT_EQ(mgr.GetEntryByPtr(rawPtr, byPtr), SM_OK);
     EXPECT_EQ(byPtr, entry);
 
-    // Remove
     EXPECT_EQ(mgr.RemoveEntryByPtr(rawPtr), SM_OK);
 
-    // Should not be found anymore
     SmemShmEntryPtr afterRemoval;
     EXPECT_NE(mgr.GetEntryById(100, afterRemoval), SM_OK); // 100
     EXPECT_NE(mgr.GetEntryByPtr(rawPtr, afterRemoval), SM_OK);
 }
 
-/**
- * Destroy_ClearsAllEntries
- *  - Destroy() clears all internal maps and resets inited_ to false.
- */
 TEST_F(SmemShmEntryManagerTest, Destroy_ClearsAllEntries)
 {
     auto &mgr = SmemShmEntryManager::Instance();
@@ -303,10 +228,6 @@ TEST_F(SmemShmEntryManagerTest, Destroy_ClearsAllEntries)
     EXPECT_FALSE(mgr.inited_);
 }
 
-/**
- * Instance_Singleton_SameInstance
- *  - Multiple calls to Instance() return the same singleton.
- */
 TEST_F(SmemShmEntryManagerTest, Instance_Singleton_SameInstance)
 {
     auto &mgr1 = SmemShmEntryManager::Instance();

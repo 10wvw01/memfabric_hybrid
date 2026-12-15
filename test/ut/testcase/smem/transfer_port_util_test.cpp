@@ -34,8 +34,6 @@ constexpr uint16_t K_ENV_MAX = 49350;
 constexpr int K_INVALID_FD = -1;
 } // namespace
 
-// ===== SmemTransConnection::ParseTransName: trans uniqueId (ip:port) parsing =====
-
 class ParseTransNameTest : public testing::Test {};
 
 TEST_F(ParseTransNameTest, Ipv4WithPort)
@@ -100,8 +98,6 @@ TEST_F(ParseTransNameTest, EmptyInputRejected)
     uint16_t port = 1;
     EXPECT_FALSE(SmemTransConnection::ParseTransName("", ip, port));
 }
-
-// ===== acc::AccFindAvailableTcpPort: tcp port probing =====
 
 class AccFindAvailableTcpPortTest : public testing::Test {
 public:

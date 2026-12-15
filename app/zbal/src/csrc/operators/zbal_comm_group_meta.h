@@ -106,10 +106,10 @@ private:
     ZResult Verify() noexcept;
 
 private:
-    uintptr_t myMetaGVA_ = 0;          /* meta GVA of communicator */
-    uint64_t totalMetaSpaceSize_ = 0;  /* total meta space size of all communicators */
-    uint64_t singleMetaSpaceSize_ = 0; /* meta space size of one communicator */
-    uint16_t commGroupCap_ = 0;        /* max number of communicators */
+    uintptr_t myMetaGVA_ = 0;
+    uint64_t totalMetaSpaceSize_ = 0;
+    uint64_t singleMetaSpaceSize_ = 0;
+    uint16_t commGroupCap_ = 0;
 
 private:
     static std::atomic<uint32_t> gGroupIndex;

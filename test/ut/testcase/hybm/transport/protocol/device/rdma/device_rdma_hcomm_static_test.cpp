@@ -33,7 +33,6 @@ protected:
     }
 };
 
-// ───── ExtractRankPending ─────
 TEST_F(DeviceRdmaHcommStaticTest, ExtractRankPending_MovesMatchingEntries)
 {
     std::vector<PendingTransfer> src = {
@@ -92,7 +91,6 @@ TEST_F(DeviceRdmaHcommStaticTest, ExtractRankPending_AllMatch)
     EXPECT_TRUE(src.empty());
 }
 
-// ───── RestoreRankPending ─────
 TEST_F(DeviceRdmaHcommStaticTest, RestoreRankPending_MovesAll)
 {
     std::vector<PendingTransfer> src = {MakePending(0, true), MakePending(1, false)};
@@ -114,7 +112,6 @@ TEST_F(DeviceRdmaHcommStaticTest, RestoreRankPending_EmptySrc)
     EXPECT_EQ(dst.size(), 1U);
 }
 
-// ───── ReleaseDeviceTransferBuffers (shared free function) ─────
 TEST_F(DeviceRdmaHcommStaticTest, ReleaseDeviceTransferBuffers_NullDstList)
 {
     DeviceTransferBuffers buffers{};

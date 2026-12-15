@@ -258,7 +258,6 @@ Buffer::get_dispatch_layout(const torch::Tensor &topk_idx, int num_experts, std:
     auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);
     int64_t flags = 0;
 
-    // tensor to zbal_tensor_info_t
     auto topk_idx_info = transfer_tensor_info(topk_idx);
     auto num_tokens_per_rank_info = transfer_tensor_info(num_tokens_per_rank);
     auto num_tokens_per_expert_info = transfer_tensor_info(num_tokens_per_expert);
@@ -302,17 +301,14 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
 
     auto recv_topk_idx = std::optional<at::Tensor>();
     auto recv_topk_weights = std::optional<at::Tensor>();
-    // Wait streams
     std::optional<EventHandle> event;
 
     ZBAL_CHECK_S(num_tokens_per_rank.has_value(), "num_tokens_per_rank is empty");
     ZBAL_CHECK_S(num_tokens_per_expert.has_value(), "num_tokens_per_expert is empty");
 
-    // Type checks
     ZBAL_CHECK_S(num_tokens_per_expert->scalar_type() == at::kInt, "num_tokens_per_expert scalar type is not kInt");
     ZBAL_CHECK_S(num_tokens_per_rank->scalar_type() == at::kInt, "num_tokens_per_rank scalar type is not kInt");
 
-    // Shape and contiguous checks
     ZBAL_CHECK_S(x.dim() == 2 and x.is_contiguous(), "x dim not 2 or not comtiguous");
     ZBAL_CHECK_S(num_tokens_per_expert->dim() == 1 and num_tokens_per_expert->is_contiguous(),
                  "num_tokens_per_expert check failed");
@@ -328,7 +324,6 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
     auto new_num_tokens_per_expert = num_tokens_per_expert.value();
     auto send_token_idx = this->send_token_idx;
 
-    // Top-k checks
     int num_topk = 0;
     ZBAL_CHECK_S(topk_idx.has_value(), "topk_idx is empty");
     if (topk_idx.has_value()) {
@@ -357,7 +352,6 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
     auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);
     int64_t flags = 0;
 
-    // tensor to zbal_tensor_info_t
     auto num_tokens_per_expert_info = transfer_tensor_info(new_num_tokens_per_expert);
     auto recv_data_info = transfer_tensor_info(recv_data);
     auto recv_tokens_per_expert_info = transfer_tensor_info(recv_tokens_per_expert); // out
@@ -369,7 +363,6 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
     auto expert_ids_info = transfer_tensor_info(expert_ids);
     auto send_token_idx_info = transfer_tensor_info(send_token_idx);
 
-    // call notify
     std::function<int()> acl_call_notify;
     acl_call_notify = [this, num_tokens_per_expert_info, send_count, topk_num, recv_data_info, total_recv_token_info,
                        recv_tokens_per_expert_info, put_offset_info, balance_matrix_info, acl_stream, flags]() -> int {
@@ -411,11 +404,9 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
                            at::dtype(scales_dtype).device(device))
             : torch::empty({use_quant ? num_alloc_rows : 1}, at::dtype(scales_dtype).device(device));
     {
-        // tensor to zbal_tensor_info_t
         auto expandx_out_info = transfer_tensor_info(expandx_out);
         auto dynamic_scales_out_info = transfer_tensor_info(dynamic_scales_out);
 
-        // call dispatch
         std::function<int()> acl_call_dispatch;
         acl_call_dispatch = [this, x_info, expert_ids_info, send_token_idx_info, put_offset_info, balance_matrix_info,
                              num_experts, quant_mode, expandx_out_info, dynamic_scales_out_info, acl_stream,
@@ -447,7 +438,6 @@ Buffer::intranode_dispatch(const at::Tensor &x, const std::optional<at::Tensor> 
         token_cnt = (expert_token_nums_type == 0) ? token_cnt + current_tokens : current_tokens;
         num_recv_tokens_per_expert_list.emplace_back(token_cnt);
     }
-    // Return values
     return {expandx_out, dynamic_scales_out, recv_topk_idx, recv_topk_weights, num_recv_tokens_per_expert_list,
             put_offset,  balance_matrix,     event};
 }
@@ -494,7 +484,6 @@ Buffer::intranode_combine(const torch::Tensor &x, const torch::Tensor &topk_idx,
     // kernel, other ranks deadlock at WaitSyncFlag. When this rank has 0 tokens,
     // the kernel's internal loops skip empty ranges but still execute barriers,
     // keeping all ranks in sync.
-    // tensor to zbal_tensor_info_t
     auto recv_x_info = transfer_tensor_info(recv_x);
     auto put_offset_info = transfer_tensor_info(put_offset);
     auto expert_scales_info = transfer_tensor_info(expert_scales);
@@ -503,7 +492,6 @@ Buffer::intranode_combine(const torch::Tensor &x, const torch::Tensor &topk_idx,
     auto balance_matrix_info = transfer_tensor_info(balance_matrix);
     auto combined_x_info = transfer_tensor_info(combined_x);
 
-    // call combine
     std::function<int()> acl_call;
     acl_call = [this, recv_x_info, put_offset_info, expert_scales_info, expert_ids_info, send_token_idx_info,
                 balance_matrix_info, moe_expert_number, combined_x_info, acl_stream, flags]() -> int {
@@ -567,7 +555,7 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     if (rank < shared_expert_rank_num) {
         num_max_tokens = global_bs / shared_expert_rank_num;
         num_local_experts = 1;
-    } else { // moe expert
+    } else {
         num_max_tokens = global_bs * num_local_experts;
     }
     int localMagic = g_magicVal;
@@ -593,7 +581,6 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
         ZBAL_CHECK_S(quant_mode_name == "none", "unsupported quant_mode_name: ", quant_mode_name);
     }
     const bool is_mxfp8_quant = (quant_mode == QUANT_BF16_2_FP8_E4M3) || (quant_mode == QUANT_BF16_2_FP8_E5M2);
-    // Allocate packed tensors
     auto device = x.device();
     auto packed_recv_x = at::empty({num_max_tokens, hidden}, at::dtype(expandx_dtype).device(device));
     // MXFP8: one e8m0 scale per 32-element block, otherwise one float scale per token
@@ -618,11 +605,9 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     int64_t expert_token_nums_type = outType;
     int64_t flags = 0;
 
-    // Wait streams
     std::optional<EventHandle> event;
     auto putOffset = at::empty({num_experts * num_ranks}, at::dtype(at::kInt).device(device));
     auto putOffsetStatus = at::empty({num_experts * num_ranks}, at::dtype(at::kFloat).device(device));
-    // tensor to zbal_tensor_info_t
     auto new_x_info = transfer_tensor_info(new_x);
     auto expert_ids_info = transfer_tensor_info(expert_ids);
     auto expandx_out_info = transfer_tensor_info(packed_recv_x);
@@ -633,7 +618,6 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     auto putOffset_info = transfer_tensor_info(putOffset);
     auto putOffsetStatus_info = transfer_tensor_info(putOffsetStatus);
 
-    // call low_latency_dispatch
     std::function<int()> acl_call_low_latency_dispatch;
     acl_call_low_latency_dispatch = [this, new_x_info, expert_ids_info, num_experts, shared_expert_num,
                                      shared_expert_rank_num, quant_mode, global_bs, localMagic, expert_token_nums_type,
@@ -649,7 +633,6 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     };
     at_npu::native::OpCommand::RunOpApiV2("zbal_dispatch_low_latency", acl_call_low_latency_dispatch);
 
-    // Return values
     return {packed_recv_x, packed_recv_x_scales,        packed_recv_count, expandIdx, ep_recv_count,
             event,         std::function<void()>([] {})};
 }
@@ -683,7 +666,6 @@ Buffer::low_latency_combine(const at::Tensor &x, const at::Tensor &topk_idx, con
         new_scales = this->new_scales;
     }
 
-    // Tensor checks
     ZBAL_CHECK_S(x.dim() == 2 and x.is_contiguous() and x.scalar_type() == at::kBFloat16, "LL combine x check failed");
 
     auto device = x.device();
@@ -705,7 +687,6 @@ Buffer::low_latency_combine(const at::Tensor &x, const at::Tensor &topk_idx, con
     at::Tensor combined_x = at::empty({num_combined_tokens, hidden}, x.options());
     std::optional<EventHandle> event;
 
-    // tensor to zbal_tensor_info_t
     auto expand_x_info = transfer_tensor_info(expand_x);
     auto expert_ids_info = transfer_tensor_info(expert_ids);
     auto expert_idx_info = transfer_tensor_info(expert_idx);
@@ -713,7 +694,6 @@ Buffer::low_latency_combine(const at::Tensor &x, const at::Tensor &topk_idx, con
     auto expert_scales_info = transfer_tensor_info(expert_scales);
     auto combined_x_info = transfer_tensor_info(combined_x);
 
-    // call low_latency_combine
     std::function<int()> acl_call_low_latency_combine;
     acl_call_low_latency_combine = [this, expand_x_info, expert_ids_info, expert_idx_info, ep_send_counts_info,
                                     expert_scales_info, combined_x_info, num_experts, acl_stream, flags]() -> int {
@@ -758,7 +738,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> Buffer::fused_deep_moe(
     auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);
     int64_t flags = 0;
 
-    /* Determine output shapes */
     int64_t bs = x.size(0);
     int64_t h = x.size(1);
     int64_t ep_rank_size = static_cast<int64_t>(num_ranks);
@@ -778,7 +757,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> Buffer::fused_deep_moe(
     }
     at::Tensor expert_token_nums = cached_fdm_expert_token_nums_;
 
-    /* Allocate workspace internally (instead of requiring Python to pre-allocate) */
     int64_t topk = expert_ids.size(1);
     int64_t effective_global_bs = (global_bs > 0) ? global_bs : (ep_rank_size * bs);
     uint32_t aic_num = 0;
@@ -790,7 +768,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> Buffer::fused_deep_moe(
                                                                  ep_rank_size, topk, effective_global_bs, aic_num));
     at::Tensor workspace = at::empty({ws_bytes}, at::dtype(at::kChar).device(x.device()));
 
-    /* Allocate share output tensor if share weights are present */
     at::Tensor share_output;
     bool has_share_weights = share_gmm1_weight.has_value();
     if (has_share_weights) {
@@ -801,7 +778,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> Buffer::fused_deep_moe(
         share_output = cached_fdm_share_output_;
     }
 
-    /* Convert tensors to zbal_tensor_info_t */
     auto x_info = transfer_tensor_info(x);
     auto expert_ids_info = transfer_tensor_info(expert_ids);
     auto gmm1_weight_info = transfer_tensor_info(gmm1_weight);
@@ -813,7 +789,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> Buffer::fused_deep_moe(
     auto expert_token_nums_info = transfer_tensor_info(expert_token_nums);
     auto workspace_info = transfer_tensor_info(workspace);
 
-    /* Optional tensors: pass pointer only if present */
     zbal_tensor_info_t smooth_scales_info{};
     const zbal_tensor_info_t *smooth_scales_ptr = nullptr;
     if (expert_smooth_scales.has_value()) {

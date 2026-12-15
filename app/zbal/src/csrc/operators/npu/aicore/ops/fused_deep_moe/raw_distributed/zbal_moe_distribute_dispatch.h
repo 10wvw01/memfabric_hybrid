@@ -24,7 +24,7 @@
 using namespace ZbalCam;
 namespace MoeDistributeDispatchImpl {
 constexpr uint8_t BUFFER_NUM = 2;
-constexpr uint32_t STATE_OFFSET = 512;       // state space offset
+constexpr uint32_t STATE_OFFSET = 512;
 constexpr uint32_t STATE_SIZE = 1024 * 1024; // 1M
 constexpr uint32_t UB_ALIGN = 32;
 constexpr uint64_t kGmAlign = 512; // 512B alignment for stateWindowBase
@@ -38,7 +38,6 @@ constexpr uint64_t WIN_STATE_OFFSET = 512 * 1024;
 constexpr uint64_t STATE_WIN_OFFSET = 900 * 1024;
 constexpr uint32_t TP_STATE_SIZE = 100 * 1024;
 
-// loop optimization
 using countType = uint8_t;
 constexpr uint32_t LOOP_OPT_MAX_BS = 64;
 constexpr uint32_t LOOP_OPT_MAX_MOE_RANK = 256;
@@ -206,7 +205,6 @@ private:
     uint32_t expertTokenNumsType_{1};
     uint32_t preCnt_{0};
     ZbalCommContext zbalContext_[COMM_NUM];
-    // loop optimization
     TBuf<> sendTableIdsBuf_;
     LocalTensor<countType> tableLocalTensor_;
     LocalTensor<countType> sendCountLocalTensor_;
@@ -230,7 +228,6 @@ __aicore__ inline void CamMoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
     GlobalTensor<int32_t> selfDataStatusTensor;
     GM_ADDR statusDataSpaceGm;
 
-    // Setup EP zbal context
     auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(epMetaGM);
     zbalContext_[COMM_EP_IDX].comm = epComm;
     zbalContext_[COMM_EP_IDX].dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
@@ -244,7 +241,6 @@ __aicore__ inline void CamMoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
     zbalContext_[COMM_EP_IDX].stateWindowBase =
         zbalContext_[COMM_EP_IDX].dataWindowBase + zbalContext_[COMM_EP_IDX].dataWindowSize;
 
-    // Setup TP zbal context
     auto tpComm = reinterpret_cast<__gm__ CommGroupInfo *>(tpMetaGM);
     zbalContext_[COMM_TP_IDX].comm = tpComm;
     zbalContext_[COMM_TP_IDX].dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(tpComm->myAddressExchangeGva);
@@ -334,8 +330,8 @@ __aicore__ inline void CamMoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
     int32_t state = selfStatusTensor(aivId_ * UB_ALIGN);
     stateOffset_ = (recvWinBlockNum_ > 512) ? (STATE_OFFSET / 2) : STATE_OFFSET;
     tpipe_->InitBuffer(statusBuf_, recvWinBlockNum_ * UB_ALIGN); // expertNum * 32B
-    statusTensor_ = statusBuf_.Get<int32_t>();                   // Record token count and flag
-    Duplicate<int32_t>(statusTensor_, 0, recvWinBlockNum_ * 8);  // 8 = UB_ALIGN / sizeof(int32_t)
+    statusTensor_ = statusBuf_.Get<int32_t>();
+    Duplicate<int32_t>(statusTensor_, 0, recvWinBlockNum_ * 8); // 8 = UB_ALIGN / sizeof(int32_t)
     if (state == 0) {
         sumTarget_ = static_cast<float>(1.0);
         selfStatusTensor(aivId_ * UB_ALIGN) = 0x3F800000;
@@ -375,7 +371,7 @@ __aicore__ inline void CamMoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
         axisK_ % TOPK_ELEM_COUNT_PER_BLOCK == 0) {
         enableAivOpt_ = true;
         moeExpertRankNumInt16Aligned_ = moeExpertRankNumAligned_ / 2; // |uint8_t|uint8_t| => int16_t
-        tableElemCount_ = (axisBS_ + 1) * moeExpertRankNumAligned_;   // set the first row all zeros
+        tableElemCount_ = (axisBS_ + 1) * moeExpertRankNumAligned_;
 
         tpipe_->InitBuffer(sendTableIdsBuf_, tableElemCount_ * sizeof(countType));
         tableLocalTensor_ = sendTableIdsBuf_.Get<countType>();

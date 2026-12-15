@@ -75,7 +75,7 @@ Result DataOpDeviceURMA::Initialize() noexcept
     transport::TransportMemoryRegion input;
     input.addr = reinterpret_cast<uint64_t>(urmaSwapBaseAddr_);
     input.size = urmaSwapSpaceSize_;
-    input.flags = transport::REG_MR_FLAG_HBM; // 先使用hbm swap把dram/hbm池全部调通
+    input.flags = transport::REG_MR_FLAG_HBM;
     if (transportManager_ != nullptr) {
         ret = transportManager_->RegisterMemoryRegion(input);
         if (ret != BM_OK) {
@@ -759,7 +759,6 @@ Result DataOpDeviceURMA::BatchDataCopyMultiRank(hybm_batch_copy_params &params, 
         std::vector<uint32_t> localIndices;
         transport::RankGroupMap unregisteredGroups;
         std::set<uint32_t> batchRanks;
-        // 以一个slice来调用kernel
         auto submitRet = transportManager_->TransferRemoteBatchAsync(sliceParams, direction, sliceGroupMap,
                                                                      localIndices, unregisteredGroups, batchRanks);
         if (submitRet != BM_OK) {
@@ -770,7 +769,6 @@ Result DataOpDeviceURMA::BatchDataCopyMultiRank(hybm_batch_copy_params &params, 
         }
 
         Result copyRet = BM_OK;
-        //本地&未注册
         if (!localIndices.empty()) {
             copyRet = CopyMultiRankLocal(sliceParams, direction, options, localIndices);
         }

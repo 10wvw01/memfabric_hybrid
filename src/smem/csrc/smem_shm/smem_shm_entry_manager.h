@@ -46,8 +46,8 @@ public:
 
 private:
     std::mutex entryMutex_;
-    std::map<uintptr_t, SmemShmEntryPtr> ptr2EntryMap_; /* lookup entry by ptr */
-    std::map<uint32_t, SmemShmEntryPtr> entryIdMap_;    /* deduplicate entry by id */
+    std::map<uintptr_t, SmemShmEntryPtr> ptr2EntryMap_;
+    std::map<uint32_t, SmemShmEntryPtr> entryIdMap_;
     smem_shm_config_t config_{};
     uint16_t deviceId_ = 0;
     bool inited_ = false;

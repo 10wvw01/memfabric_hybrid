@@ -19,12 +19,10 @@ def main():
     bm_inited = False
 
     try:
-        # initialize the big memory pool.
         cfg = bm.BmConfig()
         assert bm.initialize(STORE_URL, WORLD_SIZE, DEVICE_ID, cfg) == 0, "bm.initialize failed"
         bm_inited = True
 
-        # register DRAM in the big memory pool.
         handle = bm.create2(
             id=0,
             local_dram_size=LOCAL_DRAM_SIZE,
@@ -33,16 +31,13 @@ def main():
         )
         print(f"Step1: BM initialize SUCCESS")
 
-        # join the big memory pool.
         assert handle.join() == 0, "join failed"
 
-        # get the GVA of the host contribution in the pool.
         host_gva = handle.peer_rank_ptr(0, bm.BmMemType.HOST)
         assert host_gva != 0, "peer_rank_ptr(HOST) returned 0"
         src = torch.arange(BLOCK_SIZE // 4, dtype=torch.int32).contiguous()
         dst = torch.empty(BLOCK_SIZE // 4, dtype=torch.int32)
 
-        # copy data from host to pool (H2G) and from pool to host (G2H)
         batch_results = []
         for batch_size in BATCH_SIZES:
             batch_bytes = batch_size * BLOCK_SIZE
@@ -83,7 +78,6 @@ def main():
                 }
             )
 
-        # Print H2G results
         for result in batch_results:
             batch_size = result['batch_size']
             total_bytes = result['total_bytes']
@@ -95,7 +89,6 @@ def main():
                 f"      Time: {h2g_time_ms}ms, Throughput: {h2g_throughput} GB/s"
             )
 
-        # Print G2H results
         for result in batch_results:
             batch_size = result['batch_size']
             total_bytes = result['total_bytes']
@@ -108,7 +101,6 @@ def main():
             )
 
         print(f"Step2: copy_data_batch H2G、G2H SUCCESS")
-        # leave the big memory pool.
         assert handle.leave() == 0, "leave failed"
         assert mf.get_last_err_msg() == "", mf.get_last_err_msg()
         handle.destroy()

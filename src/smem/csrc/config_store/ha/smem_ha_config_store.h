@@ -35,17 +35,13 @@ namespace smem {
 constexpr uint32_t MAX_RETRY_COUNT = 10;
 constexpr uint32_t RETRY_INTERVAL_MS = 500;
 
-// Network connectivity check timeout
 constexpr int32_t CONNECTION_TIMEOUT_SEC = 3;
 
-// Random sleep range for leader election backoff
 constexpr int32_t MIN_SLEEP_MS = 100;
 constexpr int32_t MAX_SLEEP_MS = 1000;
 
-// Backend lease TTL
 constexpr int32_t PUT_LEASE_TTL_SEC = 5;
 
-// Health check interval
 constexpr uint32_t HEALTH_CHECK_INTERVAL_SEC = 4;
 
 /**
@@ -66,7 +62,6 @@ public:
      */
     [[nodiscard]] Result Startup(const smem_tls_config &tlsConfig) noexcept;
 
-    // --- ConfigStore Interface Implementation (Forwarding to clientDelegate_) ---
     Result PrefixGet(const std::string &key, std::unordered_map<std::string, std::string> &value) noexcept override;
     [[nodiscard]] Result Set(const std::string &key, const std::vector<uint8_t> &value) noexcept override;
     [[nodiscard]] Result Add(const std::string &key, int64_t increment, int64_t &value) noexcept override;
@@ -91,7 +86,6 @@ public:
     StorePtr GetCoreStore() noexcept override;
     HaConfigStore *AsHaConfigStore() noexcept override;
 
-    // --- Connection and Lifecycle Management ---
     void RegisterReconnectHandler(ConfigStoreReconnectHandler callback) noexcept override;
     [[nodiscard]] Result ReConnectAfterBroken(int reconnectRetryTimes) noexcept override;
     [[nodiscard]] bool GetConnectStatus() noexcept override;
@@ -137,7 +131,6 @@ protected:
                                  int64_t timeoutMs) noexcept override;
 
 private:
-    // Internal State Machine Logic
     void RandomBackoff() noexcept;
     void RunElectionLoop() noexcept;
     bool HandleLeaderExists(const std::string &leaderAddr) noexcept;
@@ -171,7 +164,6 @@ private:
     void CheckLeaderConsistency(const std::string &backendLeader) noexcept;
     void Uninitialize() noexcept;
 
-    // Helper methods
     [[nodiscard]] bool InitBackendConnection() noexcept;
     [[nodiscard]] Result TryBecomeLeader() noexcept;
     [[nodiscard]] bool IsLeaderAlive(std::string &leaderAddr) noexcept;
@@ -184,7 +176,6 @@ private:
     void NotifyLeaderChange() noexcept;
 
 private:
-    // Configuration Attributes
     const std::string endpoints_;
     const uint32_t worldSize_;
     const std::string backendLockName_;
@@ -209,7 +200,6 @@ private:
     mutable std::mutex lastLeaderMutex_;
     std::string lastConnectedLeader_;
 
-    // Lifecycle flags
     std::atomic<bool> stopFlag_{false};
     std::atomic<bool> reElectionInProgress_{false};
     std::mutex reElectionThreadMutex_;

@@ -58,7 +58,6 @@ if ((BUILD_PYTHON STREQUAL "ON") AND (NOT BUILD_UT STREQUAL "ON"))
     add_subdirectory(python_wrapper)
 endif ()
 
-#install
 file(GLOB HEADER_FILES ../include/host/*.h)
 
 install(FILES ${HEADER_FILES} DESTINATION ${TARGET_INSTALL_DIR}/acc_offload/include/host)

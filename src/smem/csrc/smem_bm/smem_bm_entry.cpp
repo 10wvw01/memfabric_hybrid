@@ -313,7 +313,6 @@ Result SmemBmEntry::Join(uint32_t flags)
         return SM_ERROR;
     }
 
-    // Wait for server to promote rank to ACTIVE (all links established)
     const uint32_t groupJoinTimeoutSec =
         mf::MfEnvUtil::GetOptionalUintOrDefault(mf::env::MF_GROUP_JOIN_MAX_TIMEOUT, MF_GROUP_JOIN_DEFAULT_TIMEOUT);
 
@@ -395,14 +394,12 @@ Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)
     SM_ASSERT_RETURN(memType == SMEM_MEM_TYPE_DEVICE || memType == SMEM_MEM_TYPE_HOST, SM_INVALID_PARAM);
     SM_ASSERT_RETURN(size > 0, SM_INVALID_PARAM);
     std::lock_guard<std::mutex> lock(mutex_);
-    // 1.alloc slice
     auto hybmMemType = memType == SMEM_MEM_TYPE_DEVICE ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
     auto slice = hybm_alloc_local_memory(entity_, hybmMemType, size, 0);
     if (slice == nullptr) {
         SM_LOG_ERROR("Failed to alloc memory, memType:" << memType << " size:" << size);
         return SM_ERROR;
     }
-    // 2.export slice
     hybm_exchange_info info{};
     auto ret = hybm_export(entity_, slice, 0, &info);
     if (ret != 0) {
@@ -414,7 +411,6 @@ Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)
     slices_.push_back(slice);
     sliceInfos_.push_back(info);
 
-    // Send new slice to server for propagation to all peers
     auto coreStore = _configStore->GetCoreStore();
     auto groupMgr = dynamic_cast<SmemGroupManager *>(coreStore.Get());
     if (groupMgr == nullptr) {
@@ -736,7 +732,6 @@ bool SmemBmEntry::CheckRankConfigConsistency(const hybm_options &options) const
         return false;
     }
 
-    // CAS return RESTORE
     if (existData.size() != sizeof(localConfig)) {
         SM_LOG_ERROR("CAS for key: " << key << "Expected size of localConfig(" << sizeof(localConfig) << ") but got "
                                      << existData.size());
@@ -766,7 +761,6 @@ bool SmemBmEntry::CheckRankConfigConsistency(const hybm_options &options) const
 
 int SmemBmEntry::SetupGroupManagerCallbacks() noexcept
 {
-    // Unwrap PrefixConfigStore to get the real TcpConfigStore
     auto coreStore = _configStore->GetCoreStore();
     auto tcpStore = dynamic_cast<TcpConfigStore *>(coreStore.Get());
     if (tcpStore == nullptr) {

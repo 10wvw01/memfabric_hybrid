@@ -69,7 +69,6 @@ int32_t ZBALOpCombineLowLatency(const zbal_tensor_info_t *expandX, const zbal_te
     GM_ADDR scalesAddr = reinterpret_cast<uint8_t *>(scales->data);
     GM_ADDR XOutAddr = reinterpret_cast<uint8_t *>(XOut->data);
 
-    // launch kernel
     combine_low_latency<<<blockDim, nullptr, stream>>>(fftsAddr, metaAddr, expandXAddr, expertIdsAddr, expandIdxAddr,
                                                        epSendCountsAddr, scalesAddr, XOutAddr, rank, numExperts, bs,
                                                        hidden, topK, srcDataType, dstDataType);

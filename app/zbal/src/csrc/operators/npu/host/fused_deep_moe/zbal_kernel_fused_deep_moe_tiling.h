@@ -20,17 +20,17 @@
 namespace ZbalCam {
 
 struct FusedDeepMoeInfo {
-    uint32_t epRankSize;          // epRankSize
-    uint32_t epRankId;            // epRankId
-    uint32_t moeExpertNum;        // moe expert number
-    uint32_t moeExpertNumPerRank; // moe expert number per rank
-    uint32_t quantMode;           // quant mode
-    uint32_t globalBs;            // globalBs = BS * worldSize
-    uint32_t bs;                  // bs
-    uint32_t k;                   // topK
-    uint32_t h;                   // hidden size
-    uint32_t aicNum;              // AIC core number
-    uint32_t aivNum;              // AIV core number
+    uint32_t epRankSize;
+    uint32_t epRankId;
+    uint32_t moeExpertNum;
+    uint32_t moeExpertNumPerRank;
+    uint32_t quantMode;
+    uint32_t globalBs; // globalBs = BS * worldSize
+    uint32_t bs;
+    uint32_t k; // topK
+    uint32_t h; // hidden size
+    uint32_t aicNum;
+    uint32_t aivNum;
     uint64_t totalUbSize;
     uint64_t totalWinSize;
     uint64_t gmm1HLen;      // GMM1 weight N dim (routed expert ffn hidden)

@@ -31,17 +31,14 @@ DefaultTracer::~DefaultTracer()
 
 int32_t DefaultTracer::StartUp(const std::string &dumpDir)
 {
-    /* get tracepoints which is to store tracepoints */
     auto tracePoints = TracepointCollection::GetTracepoints();
     if (tracePoints == nullptr) {
         LastError::Set("get tracepoints collection failed");
         return -1;
     }
-    /* create the file where store the tracepoint info */
     if (PrepareDumpFile(dumpDir) != 0) {
         return -1;
     }
-    /* start dump thread */
     StartDumpThread();
     return 0;
 }
@@ -159,9 +156,7 @@ int32_t DefaultTracer::GenerateAllTpString(std::stringstream &ss, bool needTotal
         return 0;
     }
 
-    /* append headline */
     ss << Func::HeaderString() << std::endl;
-    /* append all tracepoints one by one */
     int32_t tpCount = 0;
     for (int32_t i = 0; i < TracepointCollection::MAX_MODULE_COUNT; ++i) {
         for (int32_t j = 0; j < TracepointCollection::MAX_TRACE_ID_COUNT; ++j) {
@@ -175,11 +170,9 @@ int32_t DefaultTracer::GenerateAllTpString(std::stringstream &ss, bool needTotal
 void DefaultTracer::DumpTracepoints()
 {
     std::stringstream ss;
-    /* step1: generate string of all tracepoints */
     if (GenerateAllTpString(ss) <= 0) {
         return;
     }
-    /* step2: append the string into file */
     WriteTracepoints(ss);
 }
 
@@ -195,7 +188,6 @@ int32_t DefaultTracer::PrepareDumpFile(const std::string &dumpDir)
         dumpFileDir += "/";
     }
 
-    /* create dir if not exists */
     int32_t ret = Func::MakeDir(dumpFileDir);
     if (ret != 0) {
         LastError::Set("create dir @" + dumpFileDir + " failed, errno " + std::to_string(errno));
@@ -203,13 +195,11 @@ int32_t DefaultTracer::PrepareDumpFile(const std::string &dumpDir)
     }
 
     dumpFilePath_ = dumpFileDir + "ptracer_" + std::to_string(getpid()) + ".dat";
-    /* create the dump file if not exists */
     int32_t fd = open(dumpFilePath_.c_str(), O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR | S_IRGRP);
     if (fd < 0) {
         LastError::Set("create or open file @" + dumpFilePath_ + " failed, errno " + std::to_string(errno));
         return -1;
     }
-    /* close the file description, use file stream to do file operation */
     close(fd);
     return 0;
 }
@@ -231,9 +221,7 @@ void DefaultTracer::RunInThread()
     pthread_setname_np(pthread_self(), "ptracer_dump");
     std::unique_lock<std::mutex> lock(dumpLock_);
     while (running_) {
-        /* wait for some time if no one signal the condition */
         dumpCond_.wait_for(lock, std::chrono::seconds(PTRACER_DUMP_INTERVAL_SEC));
-        /* dump tracepoints into the file */
         DumpTracepoints();
     }
 }

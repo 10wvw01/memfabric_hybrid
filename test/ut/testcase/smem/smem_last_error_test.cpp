@@ -122,7 +122,6 @@ TEST_F(SmLastErrorTest, last_error_newline_characters)
 
 TEST_F(SmLastErrorTest, last_error_code_default_is_zero)
 {
-    // 清除之前的遗留状态
     SmLastError::GetAndClearCode(true);
     ASSERT_EQ(SmLastError::GetAndClearCode(false), 0);
 }

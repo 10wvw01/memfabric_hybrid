@@ -397,7 +397,6 @@ TEST_F(HybmEntryTest, hybm_gva_to_va_valid_address)
     auto ret = hybm_init(0, 0);
     EXPECT_EQ(ret, 0);
 
-    // Add a test VA mapping
     uint64_t gva = 0x100000000000; // 16T
     uint64_t hva = 0x10000000;     // 4GB
     BaseAllocatedGvaInfo baseInfo = {{gva, 0, hva}, 0x1000, HYBM_MEM_TYPE_HOST};

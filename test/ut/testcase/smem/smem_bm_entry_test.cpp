@@ -135,7 +135,6 @@ protected:
         opts.rankSize = TEST_RANK_COUNT;
         entry_ = std::make_unique<SmemBmEntry>(opts, StorePtr{});
 
-        // Set up memory ranges for tests
         entry_->hostGva_ = reinterpret_cast<void *>(HOST_GVA_BASE);
         entry_->deviceGva_ = reinterpret_cast<void *>(DEVICE_GVA_BASE);
         entry_->coreOptions_.maxDRAMSize = TEST_DRAM_SIZE_PER_RANK;
@@ -156,8 +155,6 @@ protected:
     static constexpr uint64_t HOST_GVA_BASE = 0x1000000000ULL;
     static constexpr uint64_t DEVICE_GVA_BASE = 0x2000000000ULL;
 };
-
-// ======================== AddrInHostGva Tests ========================
 
 TEST_F(SmemBmEntryTest, AddrInHostGva_NullHostGva_ReturnsFalse)
 {
@@ -203,8 +200,6 @@ TEST_F(SmemBmEntryTest, AddrInHostGva_ZeroSize_ReturnsTrue)
     EXPECT_TRUE(entry_->AddrInHostGva(reinterpret_cast<void *>(HOST_GVA_BASE), 0));
 }
 
-// ======================== AddrInDeviceGva Tests ========================
-
 TEST_F(SmemBmEntryTest, AddrInDeviceGva_NullDeviceGva_ReturnsFalse)
 {
     entry_->deviceGva_ = nullptr;
@@ -237,8 +232,6 @@ TEST_F(SmemBmEntryTest, AddrInDeviceGva_AddressAfterRange_ReturnsFalse)
     EXPECT_FALSE(entry_->AddrInDeviceGva(reinterpret_cast<void *>(DEVICE_GVA_BASE + 4 * GB), 1)); // 4
 }
 
-// ======================== GetHybmMemTypeFromGva Tests ========================
-
 TEST_F(SmemBmEntryTest, GetHybmMemTypeFromGva_HostAddress_ReturnsHost)
 {
     EXPECT_EQ(entry_->GetHybmMemTypeFromGva(reinterpret_cast<void *>(HOST_GVA_BASE), 1), SMEM_MEM_TYPE_HOST);
@@ -260,8 +253,6 @@ TEST_F(SmemBmEntryTest, GetHybmMemTypeFromGva_NullHost_ReturnsButt)
     entry_->deviceGva_ = nullptr;
     EXPECT_EQ(entry_->GetHybmMemTypeFromGva(reinterpret_cast<void *>(HOST_GVA_BASE), 1), SMEM_MEM_TYPE_BUTT);
 }
-
-// ======================== GetRankIdByGva Tests ========================
 
 TEST_F(SmemBmEntryTest, GetRankIdByGva_HostGva_ReturnsCorrectRank)
 {
@@ -287,8 +278,6 @@ TEST_F(SmemBmEntryTest, GetRankIdByGva_UnknownGva_ReturnsUint32Max)
 {
     EXPECT_EQ(entry_->GetRankIdByGva(reinterpret_cast<void *>(0xDEAD0000)), UINT32_MAX);
 }
-
-// ======================== TransToHybmDirection Tests ========================
 
 TEST_F(SmemBmEntryTest, TransToHybmDirection_H2G_DeviceToGlobalHost)
 {
@@ -360,8 +349,6 @@ TEST_F(SmemBmEntryTest, TransToHybmDirection_UnrecognizedAddress_ReturnsButt)
     EXPECT_EQ(direct, HYBM_DATA_COPY_DIRECTION_BUTT);
 }
 
-// ======================== Id/RankId Accessors Tests ========================
-
 TEST_F(SmemBmEntryTest, Id_ReturnsConfiguredId)
 {
     EXPECT_EQ(entry_->Id(), 1U);
@@ -387,8 +374,6 @@ TEST_F(SmemBmEntryTest, GetDeviceGvaAddress_ReturnsDeviceGva)
 {
     EXPECT_EQ(entry_->GetDeviceGvaAddress(), entry_->deviceGva_);
 }
-
-// ======================== DataCopy Validation Tests ========================
 
 TEST_F(SmemBmEntryTest, DataCopy_NullSrc_ReturnsInvalidParam)
 {
@@ -431,8 +416,6 @@ TEST_F(SmemBmEntryTest, DataCopy_NotJoined_ReturnsNotStarted)
                                 reinterpret_cast<void *>(HOST_GVA_BASE + 0x1000), 1024, SMEMB_COPY_G2G, nullptr, 0);
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
-
-// ======================== DataCopyBatch Validation Tests ========================
 
 TEST_F(SmemBmEntryTest, DataCopyBatch_NullSources_ReturnsInvalidParam)
 {
@@ -501,8 +484,6 @@ TEST_F(SmemBmEntryTest, DataCopyBatch_NotInited_ReturnsNotInitialized)
     EXPECT_EQ(ret, SM_NOT_INITIALIZED);
 }
 
-// ======================== ExtendLocalMem Validation Tests ========================
-
 TEST_F(SmemBmEntryTest, ExtendLocalMem_InvalidMemType_ReturnsInvalidParam)
 {
     entry_->inited_ = true;
@@ -524,12 +505,9 @@ TEST_F(SmemBmEntryTest, ExtendLocalMem_NotInited_ReturnsNotInitialized)
     EXPECT_NE(ret, SM_OK);
 }
 
-// ======================== RegisterMem / UnRegisterMem Tests ========================
-
 TEST_F(SmemBmEntryTest, RegisterMem_DuplicateAddr_ReturnsOk)
 {
     entry_->inited_ = true;
-    // Pre-populate registedSlice_ to test duplicate detection (no hybm call needed)
     auto dummySlice = reinterpret_cast<hybm_mem_slice_t>(0x1234ULL);
     entry_->registedSlice_[0x1000] = std::make_pair(4096ULL, dummySlice);
     auto ret = entry_->RegisterMem(0x1000, 4096);
@@ -557,8 +535,6 @@ TEST_F(SmemBmEntryTest, UnRegisterMem_NotInited_ReturnsError)
     EXPECT_NE(ret, SM_OK);
 }
 
-// ======================== Wait / CheckJoined Tests ========================
-
 TEST_F(SmemBmEntryTest, Wait_NotInited_ReturnsNotInitialized)
 {
     entry_->inited_ = false;
@@ -571,8 +547,6 @@ TEST_F(SmemBmEntryTest, CheckJoined_NullGroup_ReturnsNotStarted)
     auto ret = entry_->CheckJoined();
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
-
-// ======================== Mock-based Full Path Tests ========================
 
 TEST_F(SmemBmEntryTest, Wait_Success_ReturnsOk)
 {
@@ -613,8 +587,6 @@ TEST_F(SmemBmEntryTest, UnRegisterMem_FreeFail_ReturnsError)
     auto ret = entry_->UnRegisterMem(0x20000);
     EXPECT_NE(ret, SM_OK);
 }
-
-// ======================== DataCopy Full Path Tests (function-level mock) ========================
 
 TEST_F(SmemBmEntryTest, DataCopy_FullPath_Success)
 {
@@ -699,11 +671,6 @@ TEST_F(SmemBmEntryTest, DataCopyBatch_UseExternalStream)
     EXPECT_EQ(ret, SM_OK);
 }
 
-// ======================== DataCopyBatchConcurrent Validation Only ========================
-// (Full path not tested due to thread pool + mockcpp thread safety issues)
-
-// ======================== AllocDramMemBySlice Tests ========================
-
 static constexpr uint64_t GB32 = 32ULL * GB;
 
 TEST_F(SmemBmEntryTest, AllocDramMemBySlice_Exact32GB_OneSlice)
@@ -781,8 +748,6 @@ TEST_F(SmemBmEntryTest, AllocDramMemBySlice_96GB_ThreeSlices)
     EXPECT_EQ(entry_->sliceInfos_.size(), 3U);
 }
 
-// ======================== GetRealDRAMSize / GetRealHBMSize Tests ========================
-
 TEST_F(SmemBmEntryTest, GetRealDRAMSize_DefaultZero)
 {
     EXPECT_EQ(entry_->GetRealDRAMSize(), 0U);
@@ -804,8 +769,6 @@ TEST_F(SmemBmEntryTest, GetRealHBMSize_AfterSet)
     entry_->realHBMSize_ = 2ULL * GB;
     EXPECT_EQ(entry_->GetRealHBMSize(), 2ULL * GB);
 }
-
-// ======================== AllocDramMemBestEffort Tests ========================
 
 TEST_F(SmemBmEntryTest, AllocDramMemBestEffort_SuccessOneSlice)
 {
@@ -874,8 +837,6 @@ TEST_F(SmemBmEntryTest, AllocDramMemBestEffort_NonAlignedSize_CorrectSliceCount)
     EXPECT_EQ(entry_->GetRealDRAMSize(), GB32 + TEST_DRAM_SIZE_PER_RANK);
 }
 
-// ======================== AllocDramMem Tests ========================
-
 TEST_F(SmemBmEntryTest, AllocDramMem_ZeroMaxDRAMSize_ReturnsOk)
 {
     hybm_options opts{};
@@ -941,81 +902,6 @@ TEST_F(SmemBmEntryTest, AllocDramMem_DefaultExportFail_ReturnsError)
     EXPECT_TRUE(entry_->sliceInfos_.empty());
 }
 
-/*
-// ======================== ExtendLocalMem Real Size Update Tests ========================
-
-TEST_F(SmemBmEntryTest, ExtendLocalMem_UpdatesRealDRAMSize_OnSuccess)
-{
-    entry_->inited_ = true;
-    entry_->entity_ = TEST_ENTITY_PTR;
-    auto store = Convert<TestConfigStoreManager, ConfigStoreManager>(SmMakeRef<TestConfigStoreManager>());
-    SmemGroupOption opt{};
-    opt.rankSize = 1;
-    opt.rank = 0;
-    entry_->globalGroup_ = SmMakeRef<SmemNetGroupEngine>(store, opt);
-    MOCKER_CPP(&SmemNetGroupEngine::GroupUpdate, ock::smem::Result(*)(SmemNetGroupEngine *))
-        .stubs()
-        .will(returnValue(0));
-    MOCKER(hybm_alloc_local_memory).stubs().will(returnValue(TEST_SLICE_PTR));
-    MOCKER(hybm_export).stubs().will(returnValue(0));
-
-    auto ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_HOST, 3ULL * MB);
-    EXPECT_EQ(ret, SM_OK);
-    EXPECT_EQ(entry_->GetRealDRAMSize(), 3ULL * MB);
-    EXPECT_EQ(entry_->GetRealHBMSize(), 0U);
-}
-
-TEST_F(SmemBmEntryTest, ExtendLocalMem_UpdatesRealHBMSize_OnSuccess)
-{
-    entry_->inited_ = true;
-    entry_->entity_ = TEST_ENTITY_PTR;
-    auto store = Convert<TestConfigStoreManager, ConfigStoreManager>(SmMakeRef<TestConfigStoreManager>());
-    SmemGroupOption opt{};
-    opt.rankSize = 1;
-    opt.rank = 0;
-    entry_->globalGroup_ = SmMakeRef<SmemNetGroupEngine>(store, opt);
-    MOCKER_CPP(&SmemNetGroupEngine::GroupUpdate, ock::smem::Result(*)(SmemNetGroupEngine *))
-        .stubs()
-        .will(returnValue(0));
-    MOCKER(hybm_alloc_local_memory).stubs().will(returnValue(TEST_SLICE_PTR));
-    MOCKER(hybm_export).stubs().will(returnValue(0));
-
-    auto ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_DEVICE, 2ULL * MB);
-    EXPECT_EQ(ret, SM_OK);
-    EXPECT_EQ(entry_->GetRealDRAMSize(), 0U);
-    EXPECT_EQ(entry_->GetRealHBMSize(), 2ULL * MB);
-}
-
-TEST_F(SmemBmEntryTest, ExtendLocalMem_AccumulatesRealSize_AfterMultipleExtend)
-{
-    entry_->inited_ = true;
-    entry_->entity_ = TEST_ENTITY_PTR;
-    auto store = Convert<TestConfigStoreManager, ConfigStoreManager>(SmMakeRef<TestConfigStoreManager>());
-    SmemGroupOption opt{};
-    opt.rankSize = 1;
-    opt.rank = 0;
-    entry_->globalGroup_ = SmMakeRef<SmemNetGroupEngine>(store, opt);
-    MOCKER_CPP(&SmemNetGroupEngine::GroupUpdate, ock::smem::Result(*)(SmemNetGroupEngine *))
-        .stubs()
-        .will(returnValue(0));
-    MOCKER(hybm_alloc_local_memory).stubs().will(returnValue(TEST_SLICE_PTR));
-    MOCKER(hybm_export).stubs().will(returnValue(0));
-
-    auto ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_HOST, MB);
-    EXPECT_EQ(ret, SM_OK);
-    EXPECT_EQ(entry_->GetRealDRAMSize(), MB);
-
-    ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_HOST, 2ULL * MB);
-    EXPECT_EQ(ret, SM_OK);
-    EXPECT_EQ(entry_->GetRealDRAMSize(), 3ULL * MB);
-
-    ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_DEVICE, 4ULL * MB);
-    EXPECT_EQ(ret, SM_OK);
-    EXPECT_EQ(entry_->GetRealDRAMSize(), 3ULL * MB);
-    EXPECT_EQ(entry_->GetRealHBMSize(), 4ULL * MB);
-}
-*/
-
 TEST_F(SmemBmEntryTest, ExtendLocalMem_AllocFail_NoSizeUpdate)
 {
     entry_->inited_ = true;
@@ -1042,9 +928,6 @@ TEST_F(SmemBmEntryTest, ExtendLocalMem_ExportFail_NoSizeUpdate)
     EXPECT_EQ(entry_->GetRealDRAMSize(), 3ULL * MB);
 }
 
-// ======================== Leave Validation ========================
-
-// =================== OnEstablishConnection: no redundant import ===================
 // Peer slices are imported once by OnAddToWhitelist::ImportPeerSlices, and the group
 // manager only dispatches ESTABLISH after the whitelist ADD was acked, so the
 // establish stage must not import peers' externalInfo again.

@@ -66,8 +66,6 @@ Result HostComposeDataOp::Initialize() noexcept
         }
     }
 
-    // Device data operator: DEVICE_RDMA 用 DataOpDeviceRDMA（老 native RDMA 与新 HCOMM 共用，
-    // 传输无关，经 TransportManager 基类虚接口）；URMA 走 develop 原生 DataOpDeviceURMA。
     if (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) {
         auto deviceTransportManager = getTransport(HYBM_DOP_TYPE_DEVICE_RDMA);
         if (transport_ != nullptr && deviceTransportManager == nullptr) {
@@ -266,7 +264,6 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
     return otherOptions.groupMap.empty() ? BM_OK : BatchDataCopyByGroup(params, direction, otherOptions);
 }
 
-//原始的单rank BatchDataCopy
 Result HostComposeDataOp::BatchDataCopyByGroup(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                                const ExtOptions &options) noexcept
 {
@@ -351,16 +348,11 @@ Result HostComposeDataOp::DataCopyAsync(hybm_copy_params &params, hybm_data_copy
 
 Result HostComposeDataOp::Wait(int32_t waitId) noexcept
 {
-    /*
-     * Note: Currently, only SDMA supports asynchronous operations; we only perform the wait for the SDMA Data Operator.
-     * Subsequent consideration involves using the 3 bits in the wait ID to indicate which data operator is being used.
-     */
     if (sdmaDataOperator_ != nullptr) {
         return sdmaDataOperator_->Wait(waitId);
     }
     // For non-SDMA paths (e.g. device_rdma via HCOMM), all operations are
     // synchronous (WriteRemote includes Synchronize → AclrtSynchronizeStream).
-    // Nothing to wait for, return success.
     return BM_OK;
 }
 

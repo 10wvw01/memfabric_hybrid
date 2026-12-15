@@ -16,21 +16,21 @@
 
 namespace zbal {
 struct ZBALInitStateExt {
-    zbal_bootstrap_type_t btType;        /* bootstrap type */
-    uint16_t worldSize = 0;              /* world size */
-    uint16_t worldRankId = 0;            /* world rank id */
-    uint16_t deviceId = 0;               /* device id */
-    uint16_t commMetaSpaceSize;          /* optional, in KB, default 1MB, min: 512KB, max: 4MB */
-    uint16_t commGroupCap;               /* optional, max count of comm Group, default 128, min: 1, max: 512 */
-    void *gvaDevice = nullptr;           /* global gva */
-    void *myCommMetaDeviceGva = nullptr; /* gva of comm meta of this rank */
-    uint64_t metaSizeOfDevice = 0;       /* size of device memory for SMA */
-    void *mySMAGva = nullptr;            /* gva of sma of this rank */
-    uint64_t smaSizeOfDevice = 0;        /* size of device memory for SMA */
-    uint64_t localDeviceMemSize = 0;     /* local device mem size */
-    uint64_t symmetricMemSpace = 0;      /* space size, as localDeviceMemSize could be less than symmetricMemSpace */
-    uint32_t dataOperationType = 0;      /* data operation type, see zbal_data_op_type_t */
-    int32_t pendingLoggerLevel = -1;     /* log level set before bootstrap; -1 means none */
+    zbal_bootstrap_type_t btType;
+    uint16_t worldSize = 0;
+    uint16_t worldRankId = 0;
+    uint16_t deviceId = 0;
+    uint16_t commMetaSpaceSize; /* optional, in KB, default 1MB, min: 512KB, max: 4MB */
+    uint16_t commGroupCap;      /* optional, max count of comm Group, default 128, min: 1, max: 512 */
+    void *gvaDevice = nullptr;
+    void *myCommMetaDeviceGva = nullptr;
+    uint64_t metaSizeOfDevice = 0;
+    void *mySMAGva = nullptr;
+    uint64_t smaSizeOfDevice = 0;
+    uint64_t localDeviceMemSize = 0;
+    uint64_t symmetricMemSpace = 0;  /* space size, as localDeviceMemSize could be less than symmetricMemSpace */
+    uint32_t dataOperationType = 0;  /* data operation type, see zbal_data_op_type_t */
+    int32_t pendingLoggerLevel = -1; /* log level set before bootstrap; -1 means none */
 };
 
 class ZBALInitState {

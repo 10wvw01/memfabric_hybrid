@@ -35,10 +35,10 @@ constexpr uint64_t SMALL_PAGE_SIZE = 4U * KB;
 constexpr uint64_t HYBM_LARGE_PAGE_SIZE = 2UL * 1024UL * 1024UL; // 大页的size, 2M
 constexpr uint64_t HYBM_DEVICE_VA_START = 0x100000000000UL;      // NPU上的地址空间起始: 16T
 constexpr uint64_t HYBM_DEVICE_VA_SIZE = 0x80000000000UL;        // NPU上的地址空间范围: 8T
-constexpr uint64_t SVM_END_ADDR = HYBM_DEVICE_VA_START + HYBM_DEVICE_VA_SIZE - (1UL << 30UL); // svm的结尾虚拟地址
-constexpr uint64_t HYBM_DEVICE_PRE_META_SIZE = 128UL;                                         // 128B
-constexpr uint64_t HYBM_DEVICE_GLOBAL_META_SIZE = HYBM_DEVICE_PRE_META_SIZE;                  // 128B
-constexpr uint64_t HYBM_ENTITY_NUM_MAX = 511UL;                                               // entity最大数量
+constexpr uint64_t SVM_END_ADDR = HYBM_DEVICE_VA_START + HYBM_DEVICE_VA_SIZE - (1UL << 30UL);
+constexpr uint64_t HYBM_DEVICE_PRE_META_SIZE = 128UL;                        // 128B
+constexpr uint64_t HYBM_DEVICE_GLOBAL_META_SIZE = HYBM_DEVICE_PRE_META_SIZE; // 128B
+constexpr uint64_t HYBM_ENTITY_NUM_MAX = 511UL;
 constexpr uint64_t HYBM_DEVICE_META_SIZE =
     HYBM_DEVICE_PRE_META_SIZE * HYBM_ENTITY_NUM_MAX + HYBM_DEVICE_GLOBAL_META_SIZE; // 64K
 
@@ -63,15 +63,15 @@ constexpr uint64_t HYBM_GLOBAL_GVM_START_ADDR = 0x280040000000UL;    // 40T+1G,�
 constexpr uint64_t HYBM_GLOBAL_GVM_START_ADDR_A5 = 0x340000000000UL; // 不同HDK版本差异有点大
 
 // offload 独立 GVA/DVA 区段：常规 GVM 区的最前 2TB，与非 offload 模块(BM/SHM)物理隔离。
-constexpr uint64_t HYBM_OFFLOAD_VA_SIZE = 2ULL * TB;                        // 2T
-constexpr uint64_t HYBM_OFFLOAD_VA_START_ADDR = HYBM_GLOBAL_GVM_START_ADDR; // 常规区最前2T起点
+constexpr uint64_t HYBM_OFFLOAD_VA_SIZE = 2ULL * TB; // 2T
+constexpr uint64_t HYBM_OFFLOAD_VA_START_ADDR = HYBM_GLOBAL_GVM_START_ADDR;
 constexpr uint64_t HYBM_OFFLOAD_VA_END_ADDR = HYBM_GLOBAL_GVM_START_ADDR + HYBM_OFFLOAD_VA_SIZE;
 constexpr uint64_t HYBM_OFFLOAD_VA_START_ADDR_A5 = HYBM_GLOBAL_GVM_START_ADDR_A5;
 constexpr uint64_t HYBM_OFFLOAD_VA_END_ADDR_A5 = HYBM_GLOBAL_GVM_START_ADDR_A5 + HYBM_OFFLOAD_VA_SIZE;
 
 // GVM 搜索起点 = offload 区段结束位置。BM/SHM/Trans 在 [GVM_START_ADDR, GVM_END) first-fit，
 // 无需感知 offload 区段的存在。需要判断地址是否在整个 GVM 物理范围时使用 HYBM_GLOBAL_GVM_START_ADDR。
-constexpr uint64_t HYBM_GVM_START_ADDR = HYBM_OFFLOAD_VA_END_ADDR; // BM/SHM/Trans 搜索起点
+constexpr uint64_t HYBM_GVM_START_ADDR = HYBM_OFFLOAD_VA_END_ADDR;
 constexpr uint64_t HYBM_GVM_END_ADDR = HYBM_GLOBAL_GVM_START_ADDR + HYBM_GVM_MAX_POOL_SIZE;
 
 constexpr uint64_t HYBM_GVM_START_ADDR_A5 = HYBM_OFFLOAD_VA_END_ADDR_A5;
@@ -169,7 +169,6 @@ typedef struct {
     std::vector<uint64_t> counts;
 } CopyDescriptor;
 
-// macro for gcc optimization for prediction of if/else
 #ifndef LIKELY
 #define LIKELY(x) (__builtin_expect(!!(x), 1) != 0)
 #endif

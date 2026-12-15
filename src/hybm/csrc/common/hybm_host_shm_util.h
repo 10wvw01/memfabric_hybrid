@@ -22,7 +22,6 @@ bool IsHugetlbfsMounted() noexcept;
 // Check for free huge pages in /proc/meminfo.
 bool HasAvailableHugePages() noexcept;
 
-// Require both the hugetlbfs mount and free huge pages.
 bool TryHugetlbfsAvailable() noexcept;
 
 // Create an anonymous huge-page memfd of `size` bytes. Returns the fd, or -1 with errno set.

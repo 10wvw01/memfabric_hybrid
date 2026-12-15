@@ -17,27 +17,21 @@
 /* Device address space end (before 1GB reserved region) */
 constexpr uint64_t ZBAL_SMEM_DEVICE_END_ADDR = 0x180000000000ULL - (1ULL << 30ULL);
 
-/* Per-object metadata size */
 constexpr uint64_t ZBAL_SMEM_PRE_META_SIZE = 128ULL;
 
 /* Global metadata size (same as per-object, at the start of meta region) */
 constexpr uint64_t ZBAL_SMEM_GLOBAL_META_SIZE = 128ULL;
 
-/* Maximum number of SMEM objects (entities) */
 constexpr uint64_t ZBAL_SMEM_OBJECT_NUM_MAX = 511ULL;
 
-/* Per-object user context size */
 constexpr uint64_t ZBAL_SMEM_USER_CONTEXT_PRE_SIZE = 64ULL * 1024ULL;
 
-/* Total metadata region size: global_meta + N × per_meta */
 constexpr uint64_t ZBAL_SMEM_META_SIZE =
     ZBAL_SMEM_PRE_META_SIZE * ZBAL_SMEM_OBJECT_NUM_MAX + ZBAL_SMEM_GLOBAL_META_SIZE;
 
-/* Total info region size: N × user_context + meta */
 constexpr uint64_t ZBAL_SMEM_INFO_SIZE =
     ZBAL_SMEM_USER_CONTEXT_PRE_SIZE * ZBAL_SMEM_OBJECT_NUM_MAX + ZBAL_SMEM_META_SIZE;
 
-/* Base address of the metadata region */
 constexpr uint64_t ZBAL_SMEM_META_ADDR = ZBAL_SMEM_DEVICE_END_ADDR - ZBAL_SMEM_INFO_SIZE;
 
 constexpr uint64_t ZBAL_SMEM_META_OBJ_ID_OFFSET = 0;

@@ -24,10 +24,8 @@ PROJECT_DIR=${BASH_PATH}/../..
 
 cd ${BASH_PATH}
 
-# get commit id
 GIT_COMMIT=`git rev-parse HEAD` || true
 
-# get arch
 if [ $( uname -m | grep -c -i "x86_64" ) -ne 0 ]; then
     echo "it is system of x86_64"
     ARCH="x86_64"
@@ -39,7 +37,6 @@ else
     exit 1
 fi
 
-#get os
 OS_NAME=$(uname -s | awk '{print tolower($0)}')
 ARCH_OS=${ARCH}-${OS_NAME}
 
@@ -56,25 +53,20 @@ mkdir -p ${PKG_DIR}/include/smem
 mkdir -p ${PKG_DIR}/include/hybm
 mkdir -p ${PKG_DIR}/include/hcom
 
-# hcom
 if [ "${BUILD_HCOM}" == "ON" ]; then
 cp "${PROJECT_DIR}"/output/3rdparty/hcom/lib/libhcom.so ${PKG_DIR}/"${ARCH_OS}"/lib64
 cp -v "${PROJECT_DIR}"/build/_deps/hcom-src/dist/hcom_3rdparty/libboundscheck/lib/libboundscheck.so \
        ${PKG_DIR}/"${ARCH_OS}"/lib64
 fi
-# etcd
 if [ "${BUILD_ETCD_BACKEND}" == "ON" ]; then
     echo "========= package etcd client ============"
     cp "${PROJECT_DIR}"/output/etcd/lib64/libetcd_client_v3.so ${PKG_DIR}/"${ARCH_OS}"/lib64
 fi
-# smem
 cp -r "${OUTPUT_DIR}"/smem/include/* ${PKG_DIR}/include/smem/
 cp "${OUTPUT_DIR}"/smem/lib64/* ${PKG_DIR}/"${ARCH_OS}"/lib64
-# hybm
 cp -r "${OUTPUT_DIR}"/hybm/include/* ${PKG_DIR}/include/hybm/
 cp "${OUTPUT_DIR}"/hybm/lib64/libmf_hybm_core.so ${PKG_DIR}/"${ARCH_OS}"/lib64/
 
-# memfabric_hybrid wheel package
 if [ "${BUILD_PYTHON}" = "ON" ]; then
     cp -r "${OUTPUT_DIR}"/memfabric_hybrid/wheel/*.whl ${PKG_DIR}/"${ARCH_OS}"/wheel/
 fi
@@ -85,7 +77,6 @@ cp "${BASH_PATH}"/install.sh ${PKG_DIR}/script/
 sed -i "s/<<XPU_TYPE>>/${XPU_TYPE}/g" ${PKG_DIR}/script/install.sh
 cp "${BASH_PATH}"/uninstall.sh ${PKG_DIR}/script/
 
-# generate version.info
 touch ${PKG_DIR}/version.info
 cat>>${PKG_DIR}/version.info<<EOF
 Version:${VERSION}
@@ -94,7 +85,6 @@ Kernel:${OS_NAME}
 CommitId:${GIT_COMMIT}
 EOF
 
-# make run
 case "$XPU_TYPE" in
     NPU)
         XPU_SUFFIX=""

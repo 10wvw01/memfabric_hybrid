@@ -32,9 +32,6 @@ struct HcommChannelReadyPeer {
     uint32_t peerRank{0};
 };
 
-// ─────────────────────────────────────────────────────────────────
-// MemEntry: cached memory registration entry
-// ─────────────────────────────────────────────────────────────────
 struct HcommMemEntry {
     HcommEndpointHandle endpoint{nullptr};
     HcommMemHandleType handle{nullptr};
@@ -83,22 +80,16 @@ struct EndpointMemHandleKeyHash {
     }
 };
 
-// ─────────────────────────────────────────────────────────────────
-// HcommApiWrapper
-// ─────────────────────────────────────────────────────────────────
 class HcommApiWrapper {
 public:
     HcommApiWrapper() = default;
 
-    // Library lifecycle
     static Result LoadHcomm();
     static void UnloadHcomm();
 
-    // ── Endpoint ──
     Result CreateEndpoint(const EndpointDesc &desc, HcommEndpointHandle &handle) const;
     Result DestroyEndpoint(HcommEndpointHandle handle) const;
 
-    // ── Memory Registration (with caching, refCount, exportCache) ──
     // Tag = hash of the registration tag string
     using MemTag = uint64_t;
 
@@ -115,11 +106,9 @@ public:
                         HcommCommMem &outMem) const;
     Result UnimportMemory(HcommEndpointHandle endpoint, const uint8_t *desc, uint32_t descLen) const;
 
-    // ── Thread ──
     static Result AllocThread(CommEngine engine, uint32_t notifyNum, ThreadHandle &thread);
     static Result FreeThread(ThreadHandle &thread);
 
-    // ── Channel ──
     static Result CreateChannel(HcommEndpointHandle endpoint, CommEngine engine, HcommChannelDesc &desc,
                                 ChannelHandle &channel);
     static Result DestroyChannel(ChannelHandle &channel);

@@ -45,7 +45,6 @@ def test_allgather_graph(case_list, backend="zbal", use_graph=False):
     world_size = int(os.environ["WORLD_SIZE"] or 2)
     test_type = os.environ["TEST_TYPE"] or "int"
     current_dir = os.getenv("CURRENT_DIR", ".")
-    # os.environ["ASCEND_LAUNCH_BLOCKING"] = "1"
     device_id = local_rank
 
     data_type = g_type_map.get(test_type, 'int')
@@ -78,7 +77,6 @@ def test_allgather_graph(case_list, backend="zbal", use_graph=False):
                 out_tensor = torch.zeros(data_len * world_size, dtype=tensor_data_type).npu()
                 for k in range(0, 10):
                     dist.all_gather_into_tensor(out_tensor, in_tensor)
-                    # logging.info(f"{local_rank=}, {in_tensor=}, {out_tensor=}")
                     if not torch.allclose(gold_tensor, out_tensor, rtol=1e-4, atol=1e-8):
                         logging.error(f"[ERROR] rank {local_rank}, case {i} allgather result not correct\n")
                         ret = 1
@@ -109,15 +107,12 @@ def test_allgather_graph(case_list, backend="zbal", use_graph=False):
             graph = graph_list[case_idx]
             input_buf = input_buf_list[case_idx]
             output_buf = output_buf_list[case_idx]
-            # warmup
             with torch.npu.stream(capture_stream):
                 dist.all_gather_into_tensor(output_buf, input_buf)
-            # capture
             with torch.npu.graph(graph, stream=capture_stream):
                 infer_fx(input_buf, output_buf, world_size)
         torch.npu.synchronize()
 
-        # replay
         for case_idx in range(cases_len):
             graph = graph_list[case_idx]
             input_buf = input_buf_list[case_idx]

@@ -334,7 +334,6 @@ class PTensor(ABC):
 
     def _validate_device_mesh(self, device_mesh: list, mesh_name: str):
         """Validate device mesh parameters"""
-        # Check that device_mesh is valid
         if device_mesh is None:
             raise ValueError(f"PTensor {mesh_name} cannot be None")
 
@@ -347,7 +346,6 @@ class PTensor(ABC):
         if not all(isinstance(rank, int) for rank in device_mesh):
             raise TypeError(f"PTensor {mesh_name} must contain only int types")
 
-        # Check that when shard_dim is -1, device_mesh length is 1
         if self.shard_dim == -1 and len(device_mesh) != 1:
             raise ValueError(
                 f"PTensor shard_dim=-1 requires {mesh_name} length to be 1, "
@@ -372,14 +370,12 @@ class PTensor(ABC):
             ValueError: If any parameter validation fails
         """
 
-        # Check that shard_dim is valid
         if self.shard_dim != -1 and self.shard_dim >= self.ndim:
             raise ValueError(f"PTensor shard_dim {self.shard_dim} must be less than ndim {self.ndim}")
 
         if self.shard_dim < -1:
             raise ValueError(f"PTensor shard_dim {self.shard_dim} must be non-negative")
 
-        # Check that rank is valid
         if self.backend == "hccl":
             world_size = torch.distributed.get_world_size()
             if self.rank >= world_size:
@@ -388,20 +384,17 @@ class PTensor(ABC):
         if self.rank < 0:
             raise ValueError(f"PTensor rank {self.rank} must be non-negative")
 
-        # Check that backend is supported
         if self.backend not in ['hccl', 'mf']:
             raise ValueError(f"PTensor backend {self.backend} is not supported")
 
         self._validate_device_mesh(self.device_mesh, "device_mesh")
 
-        # Check that all other int parameters are actually int types
         int_params = [('ndim', self.ndim), ('shard_dim', self.shard_dim), ('rank', self.rank)]
 
         for param_name, param_value in int_params:
             if not isinstance(param_value, int):
                 raise ValueError(f"PTensor {param_name} {param_value} must be int type")
 
-        # Check that global_size is tuple/list and all elements are integers
         if self.global_size is not None:
             if not isinstance(self.global_size, (tuple, list)):
                 raise ValueError(f"PTensor global_size {self.global_size} must be tuple or list type")

@@ -299,9 +299,6 @@ bool HasHostTransport(const ComposeTransportManager &mgr)
 
 } // namespace
 
-// -------- 基本 MR 管理逻辑 --------
-
-// RegisterMemoryRegion 插入到内部 mrs_ 中，并可被 QueryHasRegistered 命中。
 TEST(ComposeTransportManagerTest, RegisterAndQueryMemoryRegion)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -319,11 +316,9 @@ TEST(ComposeTransportManagerTest, RegisterAndQueryMemoryRegion)
     Result ret = mgr.RegisterMemoryRegion(mr);
     EXPECT_EQ(ret, BM_OK);
     EXPECT_EQ(device->registerCalls, 1u);
-    // QueryHasRegistered 通过底层 device TM 判断
     EXPECT_TRUE(mgr.QueryHasRegistered(mr.addr, mr.size));
 }
 
-// QueryHasRegistered 在没有注册任何 MR 时返回 false。
 TEST(ComposeTransportManagerTest, QueryHasRegisteredOnEmpty)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -332,7 +327,6 @@ TEST(ComposeTransportManagerTest, QueryHasRegisteredOnEmpty)
     EXPECT_FALSE(mgr.QueryHasRegistered(0x2000, 0x100));
 }
 
-// QueryHasRegistered 请求范围超过已注册 MR 时返回 false。
 TEST(ComposeTransportManagerTest, QueryHasRegisteredSizeTooLarge)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -347,7 +341,6 @@ TEST(ComposeTransportManagerTest, QueryHasRegisteredSizeTooLarge)
     EXPECT_FALSE(mgr.QueryHasRegistered(mr.addr, mr.size + 1));
 }
 
-// RegisterMemoryRegion：device TM 注册失败时直接返回错误，不插入 mrs_。
 TEST(ComposeTransportManagerTest, RegisterMemoryRegionDeviceRegisterFail)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -367,7 +360,6 @@ TEST(ComposeTransportManagerTest, RegisterMemoryRegionDeviceRegisterFail)
     EXPECT_TRUE(mgr.mrs_.empty());
 }
 
-// RegisterMemoryRegion：device 成功、host 失败时，会触发 device 侧 Unregister 回滚。
 TEST(ComposeTransportManagerTest, RegisterMemoryRegionHostFailsRollsBackDevice)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -393,7 +385,6 @@ TEST(ComposeTransportManagerTest, RegisterMemoryRegionHostFailsRollsBackDevice)
     EXPECT_TRUE(mgr.mrs_.empty());
 }
 
-// UnregisterMemoryRegion 对未注册的 addr 返回 BM_INVALID_PARAM。
 TEST(ComposeTransportManagerTest, UnregisterNotRegistered)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -403,7 +394,6 @@ TEST(ComposeTransportManagerTest, UnregisterNotRegistered)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// UnregisterMemoryRegion：device 侧注销失败时直接返回错误，不调用 host、不从 mrs_ 移除。
 TEST(ComposeTransportManagerTest, UnregisterMemoryRegionDeviceFailKeepsEntry)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -428,7 +418,6 @@ TEST(ComposeTransportManagerTest, UnregisterMemoryRegionDeviceFailKeepsEntry)
     EXPECT_FALSE(mgr.mrs_.empty());
 }
 
-// UnregisterMemoryRegion：device 成功、host 失败时，返回 host 错误码且不删除 mrs_。
 TEST(ComposeTransportManagerTest, UnregisterMemoryRegionHostFailKeepsEntry)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -453,9 +442,6 @@ TEST(ComposeTransportManagerTest, UnregisterMemoryRegionHostFailKeepsEntry)
     EXPECT_FALSE(mgr.mrs_.empty());
 }
 
-// -------- 建链前 Prepare / RemoveRanks --------
-
-// Prepare 应调用 host/device 的 Prepare（即使 options 为空）。
 TEST(ComposeTransportManagerTest, PrepareCallsHostAndDevice)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA);
@@ -473,7 +459,6 @@ TEST(ComposeTransportManagerTest, PrepareCallsHostAndDevice)
     EXPECT_EQ(dev->prepareCalls, 1u);
 }
 
-// RemoveRanks 出错时应返回最后一次错误码。
 TEST(ComposeTransportManagerTest, RemoveRanksPropagatesLastError)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -494,9 +479,6 @@ TEST(ComposeTransportManagerTest, RemoveRanksPropagatesLastError)
     EXPECT_NE(ret, BM_OK);
 }
 
-// -------- Read/Write / QueryMemoryKey / GetNic 基本行为 --------
-
-// ReadRemote 只尝试该 rank 配置过的 transport。
 TEST(ComposeTransportManagerTest, ReadRemoteWithoutRankProtocolsSkipsTransports)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U); // 不支持任何协议
@@ -517,7 +499,6 @@ TEST(ComposeTransportManagerTest, ReadRemoteWithoutRankProtocolsSkipsTransports)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// QueryMemoryKey 应调用 device / host 的 QueryMemoryKey，并整体返回 BM_OK。
 TEST(ComposeTransportManagerTest, QueryMemoryKeyCallsHostAndDevice)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -536,7 +517,6 @@ TEST(ComposeTransportManagerTest, QueryMemoryKeyCallsHostAndDevice)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// QueryMemoryKey：device 侧查询失败时直接返回错误，不再访问 host。
 TEST(ComposeTransportManagerTest, QueryMemoryKeyDeviceFailShortCircuits)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -556,7 +536,6 @@ TEST(ComposeTransportManagerTest, QueryMemoryKeyDeviceFailShortCircuits)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// QueryMemoryKey：host 侧查询失败时仅打 warning，不影响整体返回 BM_OK。
 TEST(ComposeTransportManagerTest, QueryMemoryKeyHostFailStillOk)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -576,7 +555,6 @@ TEST(ComposeTransportManagerTest, QueryMemoryKeyHostFailStillOk)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// GetNic 返回内部保存的 nicInfo_。
 TEST(ComposeTransportManagerTest, GetNicReturnsInternalString)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -587,9 +565,6 @@ TEST(ComposeTransportManagerTest, GetNicReturnsInternalString)
     EXPECT_EQ(nic, "host#eth0;device#dev0;");
 }
 
-// -------- GetHostPrepareOptions / GetDevicePrepareOptions 分支覆盖 --------
-
-// GetHostPrepareOptions: opType 不包含 HOST_PROTOCOL 时应跳过该 rank。
 TEST(ComposeTransportManagerTest, GetHostPrepareOptionsSkipNonHostOpType)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA); // 只包含 device
@@ -606,7 +581,6 @@ TEST(ComposeTransportManagerTest, GetHostPrepareOptionsSkipNonHostOpType)
     EXPECT_TRUE(hostOpts.options.empty());
 }
 
-// GetHostPrepareOptions: 通过真实 HybmEntityTagInfo 配置 HOST_RDMA，使其提取 host nic 与 memKeys。
 TEST(ComposeTransportManagerTest, GetHostPrepareOptionsExtractsHostInfo)
 {
     auto realTag = std::make_shared<HybmEntityTagInfo>();
@@ -637,7 +611,6 @@ TEST(ComposeTransportManagerTest, GetHostPrepareOptionsExtractsHostInfo)
     EXPECT_EQ(it->second.memKeys.size(), 1u);
 }
 
-// GetDevicePrepareOptions: opType 不包含 DEVICE_RDMA 时应跳过该 rank。
 TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsSkipNonDeviceOpType)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -655,7 +628,6 @@ TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsSkipNonDeviceOpType)
     EXPECT_TRUE(devOpts.options.empty());
 }
 
-// GetDevicePrepareOptions: 通过真实 HybmEntityTagInfo 配置 DEVICE_RDMA，使其提取 device nic 与 memKeys。
 TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsExtractsDeviceInfo)
 {
     auto realTag = std::make_shared<HybmEntityTagInfo>();
@@ -685,9 +657,6 @@ TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsExtractsDeviceInfo)
     EXPECT_EQ(it->second.memKeys.size(), 1u);
 }
 
-// -------- OpenDevice / CloseDevice / Connect 家族 / UpdateRankOptions --------
-
-// OpenDevice 在 protocol 为 0 时不会尝试打开 host/device transport，但应返回 BM_OK。
 TEST(ComposeTransportManagerTest, OpenAndCloseDeviceNoProtocol)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -707,7 +676,6 @@ TEST(ComposeTransportManagerTest, OpenAndCloseDeviceNoProtocol)
     EXPECT_EQ(retClose, BM_OK);
 }
 
-// OpenHostTransport: 当 hostTransportManager_ 已经存在时返回 BM_ERROR。
 TEST(ComposeTransportManagerTest, OpenHostTransportAlreadyOpened)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -726,7 +694,6 @@ TEST(ComposeTransportManagerTest, OpenHostTransportAlreadyOpened)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// OpenDeviceTransport: 当 deviceTransportManager_ 已经存在时返回 BM_ERROR。
 TEST(ComposeTransportManagerTest, OpenDeviceTransportAlreadyOpened)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -744,7 +711,6 @@ TEST(ComposeTransportManagerTest, OpenDeviceTransportAlreadyOpened)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// IsDeviceUrma: DEVICE_URMA 应返回 true，DEVICE_RDMA 返回 false。
 TEST(ComposeTransportManagerTest, IsDeviceUrmaCoversUrma)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -757,7 +723,6 @@ TEST(ComposeTransportManagerTest, IsDeviceUrmaCoversUrma)
     EXPECT_FALSE(mgr.IsDeviceUrma());
 }
 
-// OpenDevice: 当 hostTransportManager_ 已经存在且 protocol 包含 HOST 时，会走 OpenHostTransport 的错误分支并返回 BM_ERROR。
 TEST(ComposeTransportManagerTest, OpenDeviceFailsWhenHostAlreadyOpened)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_HOST_TCP);
@@ -775,7 +740,6 @@ TEST(ComposeTransportManagerTest, OpenDeviceFailsWhenHostAlreadyOpened)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// OpenDevice: 当 deviceTransportManager_ 已经存在且 protocol 包含 DEVICE_RDMA 时，会走 OpenDeviceTransport 的错误分支并返回 BM_ERROR。
 TEST(ComposeTransportManagerTest, OpenDeviceFailsWhenDeviceAlreadyOpened)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -793,7 +757,6 @@ TEST(ComposeTransportManagerTest, OpenDeviceFailsWhenDeviceAlreadyOpened)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// UpdateRankOptions 会调用 host/device TM 的 UpdateRankOptions。
 TEST(ComposeTransportManagerTest, UpdateRankOptionsCallsHostAndDevice)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -811,9 +774,6 @@ TEST(ComposeTransportManagerTest, UpdateRankOptionsCallsHostAndDevice)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// -------- Read/Write Async & Batch / Synchronize 转发表现 --------
-
-// ReadRemoteAsync 只尝试该 rank 配置过的 transport。
 TEST(ComposeTransportManagerTest, ReadRemoteAsyncWithoutRankProtocolsSkipsTransports)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -834,7 +794,6 @@ TEST(ComposeTransportManagerTest, ReadRemoteAsyncWithoutRankProtocolsSkipsTransp
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// WriteRemote：device 路径失败后会 fallback 到 host，再失败则返回 BM_ERROR。
 TEST(ComposeTransportManagerTest, WriteRemoteDeviceThenHostBothFail)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -856,7 +815,6 @@ TEST(ComposeTransportManagerTest, WriteRemoteDeviceThenHostBothFail)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// WriteRemoteAsync：未配置的 host transport 不参与 fallback。
 TEST(ComposeTransportManagerTest, WriteRemoteAsyncUnconfiguredHostSkipped)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -876,7 +834,6 @@ TEST(ComposeTransportManagerTest, WriteRemoteAsyncUnconfiguredHostSkipped)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// ReadRemoteBatchAsync：包含 DEVICE_RDMA 协议时，直接返回 BM_NOT_SUPPORTED。
 TEST(ComposeTransportManagerTest, ReadRemoteBatchAsyncDeviceNotSupported)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -889,7 +846,6 @@ TEST(ComposeTransportManagerTest, ReadRemoteBatchAsyncDeviceNotSupported)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// ReadRemoteBatchAsync：未配置的 device transport 不参与 fallback。
 TEST(ComposeTransportManagerTest, ReadRemoteBatchAsyncConfiguredHostSucceeds)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -911,7 +867,6 @@ TEST(ComposeTransportManagerTest, ReadRemoteBatchAsyncConfiguredHostSucceeds)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// WriteRemoteBatchAsync：包含 DEVICE_RDMA 协议时，直接返回 BM_NOT_SUPPORTED。
 TEST(ComposeTransportManagerTest, WriteRemoteBatchAsyncDeviceNotSupported)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -923,7 +878,6 @@ TEST(ComposeTransportManagerTest, WriteRemoteBatchAsyncDeviceNotSupported)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// WriteRemoteBatchAsync：未配置的 device transport 不参与 fallback。
 TEST(ComposeTransportManagerTest, WriteRemoteBatchAsyncConfiguredHostFails)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -1033,7 +987,6 @@ TEST(ComposeTransportManagerTest, SynchronizeRanksAllowsEmptySetWithoutDevice)
     EXPECT_EQ(mgr.SynchronizeRanks({}), BM_OK);
 }
 
-// Synchronize：device 失败后继续尝试 host。
 TEST(ComposeTransportManagerTest, SynchronizeDeviceFailsHostSucceeds)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -1054,7 +1007,6 @@ TEST(ComposeTransportManagerTest, SynchronizeDeviceFailsHostSucceeds)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// RegisterMemoryRegion: 仅注册device transport的情况。
 TEST(ComposeTransportManagerTest, RegisterMemoryRegionDeviceOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1074,7 +1026,6 @@ TEST(ComposeTransportManagerTest, RegisterMemoryRegionDeviceOnly)
     EXPECT_FALSE(mgr.mrs_.empty());
 }
 
-// RegisterMemoryRegion: 仅注册host transport的情况。
 TEST(ComposeTransportManagerTest, RegisterMemoryRegionHostOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1094,7 +1045,6 @@ TEST(ComposeTransportManagerTest, RegisterMemoryRegionHostOnly)
     EXPECT_FALSE(mgr.mrs_.empty());
 }
 
-// UnregisterMemoryRegion: 仅注销device transport的情况。
 TEST(ComposeTransportManagerTest, UnregisterMemoryRegionDeviceOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1115,7 +1065,6 @@ TEST(ComposeTransportManagerTest, UnregisterMemoryRegionDeviceOnly)
     EXPECT_TRUE(mgr.mrs_.empty());
 }
 
-// UnregisterMemoryRegion: 仅注销host transport的情况。
 TEST(ComposeTransportManagerTest, UnregisterMemoryRegionHostOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1136,13 +1085,11 @@ TEST(ComposeTransportManagerTest, UnregisterMemoryRegionHostOnly)
     EXPECT_TRUE(mgr.mrs_.empty());
 }
 
-// QueryHasRegistered: 当addr正好等于某个已注册区域的起始地址的情况。
 TEST(ComposeTransportManagerTest, QueryHasRegisteredExactAddress)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
     ComposeTransportManager mgr(tag);
 
-    // QueryHasRegistered 本身委托给底层 TM 判断，这里通过 fake device TM 返回 true。
     auto device = std::make_shared<FakeTransportManager>();
     device->queryHasRegResult = true;
     AddDeviceTransport(mgr, device);
@@ -1150,7 +1097,6 @@ TEST(ComposeTransportManagerTest, QueryHasRegisteredExactAddress)
     EXPECT_TRUE(mgr.QueryHasRegistered(0xE000, 0x100));
 }
 
-// QueryHasRegistered: 当查询的区域完全包含在已注册区域内的情况。
 TEST(ComposeTransportManagerTest, QueryHasRegisteredSubset)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1164,7 +1110,6 @@ TEST(ComposeTransportManagerTest, QueryHasRegisteredSubset)
     EXPECT_TRUE(mgr.QueryHasRegistered(0xF000 + 0x50, 0x50));
 }
 
-// GetHostPrepareOptions: 当item.second.nic中不包含HOST_TRANSPORT_TYPE前缀的情况。
 TEST(ComposeTransportManagerTest, GetHostPrepareOptionsNoHostNicPrefix)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -1191,7 +1136,6 @@ TEST(ComposeTransportManagerTest, GetHostPrepareOptionsNoHostNicPrefix)
     }
 }
 
-// GetDevicePrepareOptions: 当item.second.nic中不包含DEVICE_TRANSPORT_TYPE前缀的情况。
 TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsNoDeviceNicPrefix)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -1216,7 +1160,6 @@ TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsNoDeviceNicPrefix)
     }
 }
 
-// GetHostPrepareOptions: 当memKeys为空的情况。
 TEST(ComposeTransportManagerTest, GetHostPrepareOptionsEmptyMemKeys)
 {
     uint32_t hostProtocol = HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA;
@@ -1227,7 +1170,6 @@ TEST(ComposeTransportManagerTest, GetHostPrepareOptionsEmptyMemKeys)
     HybmTransPrepareOptions inOpts{};
     TransportRankPrepareInfo info{};
     info.nic = "host#eth0;device#dev0;";
-    // memKeys为空
     inOpts.options.emplace(3U, info);
 
     HybmTransPrepareOptions hostOpts{};
@@ -1244,7 +1186,6 @@ TEST(ComposeTransportManagerTest, GetHostPrepareOptionsEmptyMemKeys)
     }
 }
 
-// GetDevicePrepareOptions: 当memKeys为空的情况。
 TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsEmptyMemKeys)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -1254,7 +1195,6 @@ TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsEmptyMemKeys)
     HybmTransPrepareOptions inOpts{};
     TransportRankPrepareInfo info{};
     info.nic = "host#eth0;device#roce0;";
-    // memKeys为空
     inOpts.options.emplace(4U, info);
 
     HybmTransPrepareOptions devOpts{};
@@ -1269,7 +1209,6 @@ TEST(ComposeTransportManagerTest, GetDevicePrepareOptionsEmptyMemKeys)
     }
 }
 
-// UpdateRankOptions: 仅更新host transport的情况。
 TEST(ComposeTransportManagerTest, UpdateRankOptionsHostOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1285,7 +1224,6 @@ TEST(ComposeTransportManagerTest, UpdateRankOptionsHostOnly)
     EXPECT_EQ(host->updateRankCalls, 1u);
 }
 
-// UpdateRankOptions: 仅更新device transport的情况。
 TEST(ComposeTransportManagerTest, UpdateRankOptionsDeviceOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(0U);
@@ -1499,7 +1437,6 @@ TEST(ComposeTransportManagerTest, WriteRemoteBatchAsync_NoTransport)
     EXPECT_NE(mgr.WriteRemoteBatchAsync(0, desc), BM_OK);
 }
 
-// OpenDevice: host 协议下 hostTransportManager_ 为 null → 返回错误并回滚
 TEST(ComposeTransportManagerTest, OpenDeviceHostManagerNullFails)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_HOST_TCP);
@@ -1517,7 +1454,6 @@ TEST(ComposeTransportManagerTest, OpenDeviceHostManagerNullFails)
     EXPECT_NE(ret, BM_OK);
 }
 
-// OpenDevice: device 协议下 deviceTransportManager_ 为 null → 返回错误并回滚
 TEST(ComposeTransportManagerTest, OpenDeviceDeviceManagerNullFails)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -1533,7 +1469,6 @@ TEST(ComposeTransportManagerTest, OpenDeviceDeviceManagerNullFails)
     EXPECT_NE(ret, BM_OK);
 }
 
-// UpdateMemoryKey: 仅有 device transport 且为 RDMA 类型
 TEST(ComposeTransportManagerTest, UpdateMemoryKeyDeviceRdma)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -1549,8 +1484,6 @@ TEST(ComposeTransportManagerTest, UpdateMemoryKeyDeviceRdma)
     EXPECT_EQ(dev->updateMemKeyCalls, 1u);
 }
 
-// UpdateMemoryKey: it must also be forwarded when only the host transport exists, otherwise on the
-// trans + DRAM + HOST_RDMA path the gva of the host key is never updated to the local rebuilt address.
 TEST(ComposeTransportManagerTest, UpdateMemoryKeyHostOnly)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_HOST_TCP);
@@ -1565,7 +1498,6 @@ TEST(ComposeTransportManagerTest, UpdateMemoryKeyHostOnly)
     EXPECT_EQ(host->updateMemKeyCalls, 1u);
 }
 
-// RemoveRanks: 同时有 host 和 device 时都调用
 TEST(ComposeTransportManagerTest, RemoveRanksWithBothTransports)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_TCP);
@@ -1581,7 +1513,6 @@ TEST(ComposeTransportManagerTest, RemoveRanksWithBothTransports)
     EXPECT_EQ(dev->removeRanksCalls, 1u);
 }
 
-// RemoveRanks: device 失败时返回错误
 TEST(ComposeTransportManagerTest, RemoveRanksDeviceFails)
 {
     auto tag = std::make_shared<FakeTagInfo>(HYBM_DOP_TYPE_DEVICE_RDMA);
@@ -1593,10 +1524,6 @@ TEST(ComposeTransportManagerTest, RemoveRanksDeviceFails)
     Result ret = mgr.RemoveRanks({1});
     EXPECT_NE(ret, BM_OK);
 }
-
-// ReadRemote: 委托给 device 并成功
-
-// -------- ConnectRank --------
 
 TEST(ComposeTransportManagerTest, ConnectRank_CallsHostAndDevice_Success)
 {
@@ -1656,8 +1583,6 @@ TEST(ComposeTransportManagerTest, CloseDevice_CollectsBothErrors)
     EXPECT_NE(mgr.CloseDevice(), BM_OK);
     EXPECT_TRUE(mgr.transports_.empty());
 }
-
-// -------- Read/Write/Async/Batch/Sync 错误路径（GetRank2RankOpType mock） --------
 
 TEST(ComposeTransportManagerTest, ReadRemote_DeviceSucceeds)
 {
@@ -1894,8 +1819,6 @@ TEST(ComposeTransportManagerTest, UpdateMemoryKey_DeviceUrma)
     mgr.UpdateMemoryKey(key, nullptr);
     EXPECT_EQ(dev->updateMemKeyCalls, 1u);
 }
-
-// -------- 分层协议建联 --------
 
 namespace {
 

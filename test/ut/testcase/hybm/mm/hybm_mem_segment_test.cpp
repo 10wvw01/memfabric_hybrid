@@ -112,14 +112,6 @@ protected:
     std::unique_ptr<MemSegmentStaticsGuard> staticsGuard;
 };
 
-// =========================
-// 1. MemSegment::Create 选择逻辑
-// =========================
-
-/**
- * Create_Rejects_InvalidRank
- *  - rankId 必须 < rankCnt
- */
 TEST_F(HybmMemSegmentTest, Create_Rejects_InvalidRank)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -132,12 +124,8 @@ TEST_F(HybmMemSegmentTest, Create_Rejects_InvalidRank)
     EXPECT_EQ(seg, nullptr);
 }
 
-/**
- * Create_Fails_When_InitDeviceInfo_Failed
- */
 TEST_F(HybmMemSegmentTest, Create_Fails_When_InitDeviceInfo_Failed)
 {
-    // 输入参数：rank 合法、HBM 段
     ock::mf::MemSegmentOptions opt{};
     opt.rankCnt = 4;
     opt.rankId = 0;
@@ -150,10 +138,6 @@ TEST_F(HybmMemSegmentTest, Create_Fails_When_InitDeviceInfo_Failed)
     EXPECT_EQ(seg, nullptr);
 }
 
-/**
- * Create_Hbm_NonV4_ReturnsNull
- *  - GVA 版本低于 V4 时，HBM 段无法创建，Create 应返回 nullptr。
- */
 TEST_F(HybmMemSegmentTest, Create_Hbm_NonV4_ReturnsNull)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -170,21 +154,15 @@ TEST_F(HybmMemSegmentTest, Create_Hbm_NonV4_ReturnsNull)
     EXPECT_EQ(seg, nullptr);
 }
 
-/**
- * Create_Hbm_V4_910C_NoMte_Uses_VmmBasedSegment
- *  - 当 GVA 版本为 V4 且 SoC 为 910C，且 dataOpType 中未包含 MTE，HBM 段会选择 VMM 实现。
- */
 TEST_F(HybmMemSegmentTest, Create_Hbm_V4_910C_NoMte_Uses_VmmBasedSegment)
 {
     ock::mf::MemSegmentOptions opt{};
     opt.rankCnt = 2;
     opt.rankId = 0;
     opt.segType = ock::mf::HYBM_MST_HBM;
-    // 没有包含 HYBM_DOP_TYPE_MTE
     opt.dataOpType = HYBM_DOP_TYPE_SDMA;
     opt.maxSize = ock::mf::HYBM_LARGE_PAGE_SIZE;
 
-    // 设置环境为 GVA_V4 + ASCEND_910C
     MOCKER(ock::mf::HybmGetGvaVersion).stubs().will(returnValue(ock::mf::HYBM_GVA_V4));
     ock::mf::MemSegment::socType_ = ock::mf::AscendSocType::ASCEND_910C;
 
@@ -196,10 +174,6 @@ TEST_F(HybmMemSegmentTest, Create_Hbm_V4_910C_NoMte_Uses_VmmBasedSegment)
     EXPECT_NE(vmmSeg, nullptr);
 }
 
-/**
- * Create_Dram_V4_910C_Uses_VmmBasedSegment
- *  - 对 DRAM 段，当 GVA 版本为 V4 且 SoC 为 910C，会选择 VMM 实现。
- */
 TEST_F(HybmMemSegmentTest, Create_Dram_V4_910C_Uses_VmmBasedSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -251,10 +225,6 @@ TEST_F(HybmMemSegmentTest, Create_Dram_V4_910C_MixedDeviceTransportUsesVmm)
     }
 }
 
-/**
- * Create_Dram_Default_Uses_ConnBasedSegment
- *  - 在非 VMM 支持的 SoC（如 910B）上，DRAM 段默认走 `HybmConnBasedSegment`。
- */
 TEST_F(HybmMemSegmentTest, Create_Dram_Default_Uses_ConnBasedSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -275,11 +245,6 @@ TEST_F(HybmMemSegmentTest, Create_Dram_Default_Uses_ConnBasedSegment)
     EXPECT_NE(connSeg, nullptr);
 }
 
-/**
- * Create_Asymmetric_Uses_AsymmetricMemSegment
- *  - HYBM_MST_ASYMMETRIC 类型始终选择 `AsymmetricMemSegment`（trans 场景用户注册内存段）。
- *  - 这里只检查非空，类型在实现中已经固定。
- */
 TEST_F(HybmMemSegmentTest, Create_Asymmetric_Uses_AsymmetricMemSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -294,17 +259,8 @@ TEST_F(HybmMemSegmentTest, Create_Asymmetric_Uses_AsymmetricMemSegment)
 
     auto seg = ock::mf::MemSegment::Create(opt, 4);
     ASSERT_NE(seg, nullptr);
-    // 具体类型为 AsymmetricMemSegment，这里只验证不会返回空指针
 }
 
-// =========================
-// 2. ValidateOptions 等纯逻辑函数
-// =========================
-
-/**
- * VmmBasedSegment_ValidateOptions
- *  - 只检查 maxSize>0 且对齐大页，rankCnt*maxSize 不溢出。
- */
 TEST_F(HybmMemSegmentTest, VmmBasedSegment_ValidateOptions)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -325,10 +281,6 @@ TEST_F(HybmMemSegmentTest, VmmBasedSegment_ValidateOptions)
     EXPECT_EQ(segMax.ValidateOptions(), BM_INVALID_PARAM);
 }
 
-/**
- * ConnBasedSegment_ValidateOptions
- *  - ConnBasedSegment 只支持 DRAM 段，且 maxSize>0 且大页对齐。
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_ValidateOptions)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -349,10 +301,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ValidateOptions)
     EXPECT_EQ(segMax.ValidateOptions(), BM_INVALID_PARAM);
 }
 
-// =========================
-// 3. MemSegment::CanLocalHostReaches / CanSdmaReaches 逻辑
-// =========================
-
 /**
  * CanLocalHostReaches_SameServerAndSuperPod
  *  - 本地与远端 serverId / superPodId 完全相同时，始终可达。
@@ -368,10 +316,6 @@ TEST_F(HybmMemSegmentTest, CanLocalHostReaches_SameServerAndSuperPod)
     EXPECT_TRUE(ock::mf::MemSegment::CanLocalHostReaches(0x12, 0x34, 7));
 }
 
-/**
- * CanLocalHostReaches_DifferentServerOrSuperPod
- *  - serverId 或 superPodId 不一致时，返回 false。
- */
 TEST_F(HybmMemSegmentTest, CanLocalHostReaches_DifferentServerOrSuperPod)
 {
     ock::mf::MemSegment::superPodId_ = 0x12;
@@ -383,10 +327,6 @@ TEST_F(HybmMemSegmentTest, CanLocalHostReaches_DifferentServerOrSuperPod)
     EXPECT_FALSE(ock::mf::MemSegment::CanLocalHostReaches(0x12, 0x35, 0));
 }
 
-/**
- * CanSdmaReaches_SameServer_DiffSuperPod
- *  - serverId 相同且 SoC 类型/设备分组满足要求时，认为 SDMA 可达。
- */
 TEST_F(HybmMemSegmentTest, CanSdmaReaches_SameServer_DiffSuperPod)
 {
     ock::mf::MemSegment::serverId_ = 0x56;
@@ -436,15 +376,6 @@ TEST_F(HybmMemSegmentTest, CanSdmaReaches_910B_ComparesLocalPhysicalDeviceId)
     EXPECT_FALSE(ock::mf::MemSegment::CanSdmaReaches(0x12, 0x34, 16));
 }
 
-// =========================
-// 4. HybmConnBasedSegment 更深入的行为用例
-// =========================
-
-/**
- * ConnBasedSegment_ExportSlice_UsesCache
- *  - 当 exportMap_ 中已有该 slice 的导出信息时，Export 直接从缓存返回。
- *  - 这可以帮助理解：第一次导出会构造 HostExportInfo，后续重复导出直接走缓存。
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_UsesCache)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -455,7 +386,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_UsesCache)
 
     ock::mf::HybmConnBasedSegment seg(opt, 0);
 
-    // 构造一个 slice，并放入内部 map
     auto slice =
         std::make_shared<ock::mf::MemSlice>(1, HYBM_MEM_TYPE_HOST, ock::mf::MEM_PT_TYPE_SVM, 0x1000, 0x1000, 0x2000);
     seg.slices_.emplace(slice->index_, ock::mf::MemSliceStatus(slice));
@@ -465,7 +395,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_UsesCache)
     getSlice = seg.GetMemSlice(&slice, false);
     EXPECT_EQ(getSlice, nullptr);
 
-    // 预置缓存
     std::string cached = "export-info-cache";
     seg.exportMap_[slice->index_] = cached;
 
@@ -494,7 +423,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_Not_UsesCache)
         {opt.maxSize * opt.rankCnt, opt.maxSize * opt.rankCnt, HYBM_MEM_TYPE_HOST});
     EXPECT_EQ(ock::mf::HybmVaManager::GetInstance().AddVaInfo(info), BM_OK);
 
-    // 构造一个 slice，并放入内部 map
     auto slice =
         std::make_shared<ock::mf::MemSlice>(255, HYBM_MEM_TYPE_HOST, ock::mf::MEM_PT_TYPE_SVM, 0x1000, 0x1000, 0x2000);
     seg.slices_.emplace(slice->index_, ock::mf::MemSliceStatus(slice));
@@ -512,10 +440,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_Not_UsesCache)
     EXPECT_EQ(ret, BM_OK);
 }
 
-/**
- * ConnBasedSegment_ExportSlice_InvalidSlice
- *  - 当传入的 slice 不在 slices_ 中时，Export 返回 BM_INVALID_PARAM。
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_InvalidSlice)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -532,17 +456,10 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_ExportSlice_InvalidSlice)
     auto ret = seg.Export(slice, exInfo);
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 
-    // slice 为 空
     ret = seg.Export(nullptr, exInfo);
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-/**
- * ConnBasedSegment_Import_AddsRemoteVaInfo
- *  - 通过序列化/反序列化 HostExportInfo 来模拟跨节点导入：
- *    - 本 rank 为 0，导入 rank1 的 HostExportInfo。
- *    - Import calls HybmVaManager::AddVaInfo with AddressOwnership::Imported to register the remote GVA range.
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_Import_AddsRemoteVaInfo)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -555,7 +472,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_Import_AddsRemoteVaInfo)
     ock::mf::HybmVaManager::GetInstance().AllocReserveGva(
         {opt.maxSize * opt.rankCnt, opt.maxSize * opt.rankCnt, HYBM_MEM_TYPE_HOST});
 
-    // 构造一个来自 rank1 的 HostExportInfo，并序列化
     ock::mf::HostExportInfo info{};
     info.rankId = 1;
     info.gva = opt.maxSize * info.rankId;
@@ -586,11 +502,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_Import_AddsRemoteVaInfo)
     EXPECT_EQ(ret, BM_OK);
 }
 
-/**
- * ConnBasedSegment_MmapAndUnmap_IntegratesWithVaManager
- *  - Mmap：将 imports_ 中除本 rank 外的记录加入 mappedMem_，并清空 imports_。
- *  - Unmap：调用 HybmVaManager::RemoveOneVaInfo 清理所有映射，再清空 mappedMem_。
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_MmapAndUnmap_IntegratesWithVaManager)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -626,7 +537,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_MmapAndUnmap_IntegratesWithVaManager
     EXPECT_TRUE(seg.mappedGvaMem_.empty());
 }
 
-// 测试 MemSegment 内存范围检查
 TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_MemoryInRange)
 {
     ock::mf::MemSegmentOptions options{};
@@ -636,19 +546,14 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_MemoryInRange)
 
     auto segment = ock::mf::HybmConnBasedSegment::Create(options, 600);
     if (segment) {
-        // 测试内存范围检查
         bool inRange = segment->MemoryInRange(nullptr, 0);
         EXPECT_EQ(inRange, true);
 
-        // 测试获取内存类型
         hybm_mem_type memType = segment->GetMemoryType();
         EXPECT_EQ(memType, HYBM_MEM_TYPE_HOST);
     }
 }
 
-/**
- * ConnBasedSegment_GetExportSliceSize_ReturnsStructSize
- */
 TEST_F(HybmMemSegmentTest, ConnBasedSegment_GetExportSliceSize_ReturnsStructSize)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -664,7 +569,6 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_GetExportSliceSize_ReturnsStructSize
     EXPECT_EQ(size, sizeof(ock::mf::HostExportInfo));
 }
 
-// 测试 HybmConnBasedSegment ReserveMemorySpace 功能
 TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_ReserveMemorySpace)
 {
     ock::mf::MemSegmentOptions options{};
@@ -673,12 +577,10 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_ReserveMemorySpace)
     options.rankCnt = 1;
     options.enable56BitsGva = true;
 
-    // 测试构造和参数验证
     ock::mf::HybmConnBasedSegment segment(options, 100);
     auto validateRet = segment.ValidateOptions();
     EXPECT_EQ(validateRet, BM_OK);
 
-    // 测试内存预留
     void *address;
     auto reserveRet = segment.ReserveMemorySpace(&address);
     EXPECT_EQ(reserveRet, BM_OK);
@@ -694,12 +596,10 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_ReserveMemorySpace)
     ret = segment.AllocLocalMemory(ock::mf::HYBM_LARGE_PAGE_SIZE, slice);
     EXPECT_EQ(ret, BM_OK);
 
-    // 测试内存释放
     auto unreserveRet = segment.UnReserveMemorySpace();
     EXPECT_EQ(unreserveRet, BM_OK);
 }
 
-// 测试 MemSegment SDMA 可达性检查
 TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_CheckSdmaReaches)
 {
     ock::mf::MemSegmentOptions options{};
@@ -709,18 +609,10 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_CheckSdmaReaches)
     options.rankId = 0;
 
     ock::mf::HybmConnBasedSegment segment(options, 100);
-    // 测试 SDMA 可达性检查
     bool sdmaReaches = segment.CheckSdmaReaches(0);
     EXPECT_EQ(sdmaReaches, false);
 }
 
-// =========================
-// 5. 更深入的导出逻辑
-// =========================
-
-/**
- * VmmBasedSegment_GetExportSliceSize_ReturnsStructSize
- */
 TEST_F(HybmMemSegmentTest, VmmBasedSegment_GetExportSliceSize_ReturnsStructSize)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -736,11 +628,6 @@ TEST_F(HybmMemSegmentTest, VmmBasedSegment_GetExportSliceSize_ReturnsStructSize)
     EXPECT_EQ(size, sizeof(ock::mf::HostSdmaExportInfo));
 }
 
-/**
- * VmmBasedSegment_Import_WhenShareDisabled
- *  - 当 options_.shared=false 时，Import 仍会尝试反序列化输入信息，
- *    无效的输入会导致反序列化失败，返回 BM_INVALID_PARAM。
- */
 TEST_F(HybmMemSegmentTest, VmmBasedSegment_Import_WhenShareDisabled)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -764,7 +651,6 @@ TEST_F(HybmMemSegmentTest, VmmBasedSegment_Import_WhenShareDisabled)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// 测试 HybmVmmBasedSegment ReserveMemorySpace 功能
 TEST_F(HybmMemSegmentTest, HybmVmmBasedSegment_ReserveMemorySpace)
 {
     ock::mf::MemSegmentOptions options{};
@@ -772,12 +658,10 @@ TEST_F(HybmMemSegmentTest, HybmVmmBasedSegment_ReserveMemorySpace)
     options.maxSize = ock::mf::GB;
     options.rankCnt = 1;
 
-    // 测试构造和参数验证
     ock::mf::HybmVmmBasedSegment segment(options, 100);
     auto validateRet = segment.ValidateOptions();
     EXPECT_EQ(validateRet, BM_OK);
 
-    // 测试内存预留
     void *address;
     auto reserveRet = segment.ReserveMemorySpace(&address);
     EXPECT_EQ(reserveRet, BM_OK);
@@ -794,19 +678,16 @@ TEST_F(HybmMemSegmentTest, HybmVmmBasedSegment_ReserveMemorySpace)
     ret = segment.AllocLocalMemory(ock::mf::HYBM_LARGE_PAGE_SIZE, slice);
     EXPECT_EQ(ret, BM_OK);
 
-    // 无效type
     options.segType = ock::mf::HYBM_MST_ASYMMETRIC;
     int eid = 100;
     ock::mf::HybmVmmBasedSegment invalidSegTypeSegment(options, eid);
     ret = invalidSegTypeSegment.AllocLocalMemory(ock::mf::HYBM_LARGE_PAGE_SIZE, slice);
     EXPECT_EQ(ret, BM_NOT_INITIALIZED);
 
-    // 测试内存释放
     auto unreserveRet = segment.UnReserveMemorySpace();
     EXPECT_EQ(unreserveRet, BM_OK);
 }
 
-// 测试 MemSegment SDMA 可达性检查
 TEST_F(HybmMemSegmentTest, HybmVmmBasedSegment_CheckSdmaReaches)
 {
     ock::mf::MemSegmentOptions options{};
@@ -820,7 +701,6 @@ TEST_F(HybmMemSegmentTest, HybmVmmBasedSegment_CheckSdmaReaches)
     EXPECT_FALSE(segment.CheckSdmaReaches(1));
 }
 
-// 测试 MemSegment SDMA 可达性检查
 TEST_F(HybmMemSegmentTest, AsymmetricMemSegment_CheckSdmaReaches)
 {
     ock::mf::MemSegmentOptions options{};
@@ -834,12 +714,10 @@ TEST_F(HybmMemSegmentTest, AsymmetricMemSegment_CheckSdmaReaches)
     exportInfo.superPodId = 0;
     segment.importedDeviceInfo_[0] = exportInfo;
     segment.superPodId_ = 0;
-    // 测试 SDMA 可达性检查
     bool sdmaReaches = segment.CheckSdmaReaches(0);
     EXPECT_EQ(sdmaReaches, true);
 }
 
-// 测试 HybmVmmBasedSegment ReserveMemorySpace 功能
 TEST_F(HybmMemSegmentTest, AsymmetricMemSegment_ReserveMemorySpace)
 {
     ock::mf::MemSegmentOptions options{};
@@ -847,12 +725,10 @@ TEST_F(HybmMemSegmentTest, AsymmetricMemSegment_ReserveMemorySpace)
     options.maxSize = ock::mf::HYBM_LARGE_PAGE_SIZE;
     options.rankCnt = 1;
 
-    // 测试构造和参数验证
     ock::mf::AsymmetricMemSegment segment(options, TEST_ENTITY_ID);
     auto validateRet = segment.ValidateOptions();
     EXPECT_EQ(validateRet, BM_OK);
 
-    // 测试内存预留
     void *address;
     auto reserveRet = segment.ReserveMemorySpace(&address);
     EXPECT_EQ(reserveRet, BM_INVALID_PARAM);
@@ -872,14 +748,6 @@ TEST_F(HybmMemSegmentTest, AsymmetricMemSegment_ReserveMemorySpace)
     EXPECT_EQ(ret, BM_NOT_SUPPORTED);
 }
 
-// =========================
-// 7. MemSegment 静态成员 / 设备信息与工厂分支补充
-// =========================
-
-/**
-* ResetDeviceInfoInChild_ResetsStatics
-*  - 覆盖全部静态成员复位逻辑。
-*/
 TEST_F(HybmMemSegmentTest, ResetDeviceInfoInChild_ResetsStatics)
 {
     ock::mf::MemSegment::deviceInfoReady_ = true;
@@ -909,10 +777,6 @@ TEST_F(HybmMemSegmentTest, ResetDeviceInfoInChild_ResetsStatics)
     EXPECT_EQ(ock::mf::MemSegment::socType_, ock::mf::AscendSocType::ASCEND_UNKNOWN);
 }
 
-/**
-* InitDeviceInfo_AlreadyReady_SameAndDifferentDev
-*  - deviceInfoReady_ 后：相同 devId 返回 OK，不同 devId 返回 INVALID_PARAM。
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_AlreadyReady_SameAndDifferentDev)
 {
     ock::mf::MemSegment::deviceInfoReady_ = true;
@@ -922,10 +786,6 @@ TEST_F(HybmMemSegmentTest, InitDeviceInfo_AlreadyReady_SameAndDifferentDev)
     EXPECT_EQ(ock::mf::MemSegment::InitDeviceInfo(6), BM_INVALID_PARAM); // 6
 }
 
-/**
-* EnableRemotePeerAccess_InvalidAndSelf
-*  - 负 phyId → INVALID_PARAM；与本地 phyId 相同 → OK。
-*/
 TEST_F(HybmMemSegmentTest, EnableRemotePeerAccess_InvalidAndSelf)
 {
     EXPECT_EQ(ock::mf::MemSegment::EnableRemotePeerAccess(-1), BM_INVALID_PARAM);
@@ -934,10 +794,6 @@ TEST_F(HybmMemSegmentTest, EnableRemotePeerAccess_InvalidAndSelf)
     EXPECT_EQ(ock::mf::MemSegment::EnableRemotePeerAccess(7), BM_OK); // 7
 }
 
-/**
-* CanSdmaReaches_InvalidSuperPodBranches
-*  - 本端 superPodId 未知 → false；本端有效时按 superPodId 相等判断。
-*/
 TEST_F(HybmMemSegmentTest, CanSdmaReaches_InvalidSuperPodBranches)
 {
     ock::mf::MemSegment::serverId_ = 0x56;
@@ -950,10 +806,6 @@ TEST_F(HybmMemSegmentTest, CanSdmaReaches_InvalidSuperPodBranches)
     EXPECT_FALSE(ock::mf::MemSegment::CanSdmaReaches(0xBB, 0x78, 1));
 }
 
-/**
-* Create_Dram_HostShmFlag_UsesHostShmSegment
-*  - DRAM 段且 dataOpType 含 HOST_SHM → HybmHostShmSegment。
-*/
 TEST_F(HybmMemSegmentTest, Create_Dram_HostShmFlag_UsesHostShmSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -973,12 +825,6 @@ TEST_F(HybmMemSegmentTest, Create_Dram_HostShmFlag_UsesHostShmSegment)
     EXPECT_NE(hostSeg, nullptr);
 }
 
-/**
-* SelectDramSegmentKind_HostShmAndProxyPriority
-*  - 独立部署（deploymentMode=STANDALONE）→ ConnBased；
-*  - HOST_SHM only + PROXY（IN_PROCESS）→ HostShm；
-*  - 无 HOST_SHM 时 proxy 兜底 → ConnBased。
-*/
 TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_HostShmAndProxyPriority)
 {
     using Kind = ock::mf::MemSegment::DramSegmentKind;
@@ -998,10 +844,6 @@ TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_HostShmAndProxyPriority)
     EXPECT_EQ(ock::mf::MemSegment::SelectDramSegmentKind(opt, soc), Kind::ConnBased);
 }
 
-/**
-* SelectDramSegmentKind_VmmCapability
-*  - GVA v4 + 910C + SDMA 与设备传输混合 → Vmm；其余能力不足 → ConnBased。
-*/
 TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_VmmCapability)
 {
     using Kind = ock::mf::MemSegment::DramSegmentKind;
@@ -1022,10 +864,6 @@ TEST_F(HybmMemSegmentTest, SelectDramSegmentKind_VmmCapability)
     EXPECT_FALSE(ock::mf::MemSegment::IsVmmSupported(opt, ock::mf::AscendSocType::ASCEND_910C));
 }
 
-/**
-* Create_Dram_Proxy_UsesConnBasedSegment
-*  - 独立部署 proxy（deploymentMode=STANDALONE + 设备传输 + PROXY 角色）→ HybmConnBasedSegment。
-*/
 TEST_F(HybmMemSegmentTest, Create_Dram_Proxy_UsesConnBasedSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -1046,10 +884,6 @@ TEST_F(HybmMemSegmentTest, Create_Dram_Proxy_UsesConnBasedSegment)
     EXPECT_NE(std::dynamic_pointer_cast<ock::mf::HybmConnBasedSegment>(seg), nullptr);
 }
 
-/**
-* Create_Dram_HostShmOnlyWithProxyRole_UsesHostShmSegment
-*  - 优先级回归：仅 HOST_SHM 但指定 PROXY 角色时仍走 HybmHostShmSegment。
-*/
 TEST_F(HybmMemSegmentTest, Create_Dram_HostShmOnlyWithProxyRole_UsesHostShmSegment)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -1069,10 +903,6 @@ TEST_F(HybmMemSegmentTest, Create_Dram_HostShmOnlyWithProxyRole_UsesHostShmSegme
     EXPECT_NE(std::dynamic_pointer_cast<ock::mf::HybmHostShmSegment>(seg), nullptr);
 }
 
-/**
-* Create_InvalidSegType_ReturnsNull
-*  - 非法 segType 走 default 分支，返回 nullptr。
-*/
 TEST_F(HybmMemSegmentTest, Create_InvalidSegType_ReturnsNull)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -1089,10 +919,6 @@ TEST_F(HybmMemSegmentTest, Create_InvalidSegType_ReturnsNull)
     EXPECT_EQ(seg, nullptr);
 }
 
-/**
-* Create_Fails_When_VaManagerInitFailed
-*  - HybmVaManager::Initialize 失败 → Create 返回 nullptr。
-*/
 TEST_F(HybmMemSegmentTest, Create_Fails_When_VaManagerInitFailed)
 {
     ock::mf::MemSegmentOptions opt{};
@@ -1113,9 +939,6 @@ TEST_F(HybmMemSegmentTest, Create_Fails_When_VaManagerInitFailed)
     EXPECT_EQ(seg, nullptr);
 }
 
-/**
-* InitDeviceInfo_AclrtSetDeviceFails
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_AclrtSetDeviceFails)
 {
     ock::mf::MemSegment::deviceInfoReady_ = false;
@@ -1125,9 +948,6 @@ TEST_F(HybmMemSegmentTest, InitDeviceInfo_AclrtSetDeviceFails)
     EXPECT_EQ(ock::mf::MemSegment::InitDeviceInfo(0), BM_DL_FUNCTION_FAILED);
 }
 
-/**
-* InitDeviceInfo_RtGetLogicDevIdFails
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtGetLogicDevIdFails)
 {
     ock::mf::MemSegment::deviceInfoReady_ = false;
@@ -1137,9 +957,6 @@ TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtGetLogicDevIdFails)
     EXPECT_EQ(ock::mf::MemSegment::InitDeviceInfo(0), BM_DL_FUNCTION_FAILED);
 }
 
-/**
-* InitDeviceInfo_RtDeviceGetBareTgidFails
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtDeviceGetBareTgidFails)
 {
     ock::mf::MemSegment::deviceInfoReady_ = false;
@@ -1149,10 +966,6 @@ TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtDeviceGetBareTgidFails)
     EXPECT_EQ(ock::mf::MemSegment::InitDeviceInfo(0), BM_DL_FUNCTION_FAILED);
 }
 
-/**
-* InitDeviceInfo_RtGetDeviceInfoFails_Sdid / ServerId / SuperPodId
-*  - 分别在第一次/第二次/第三次 RtGetDeviceInfo 调用处失败。
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtGetDeviceInfoFails_Sdid)
 {
     ock::mf::MemSegment::deviceInfoReady_ = false;
@@ -1204,10 +1017,6 @@ TEST_F(HybmMemSegmentTest, InitDeviceInfo_RtGetDeviceInfoFails_SuperPodId)
     EXPECT_EQ(ock::mf::MemSegment::InitDeviceInfo(0), BM_DL_FUNCTION_FAILED);
 }
 
-/**
-* InitDeviceInfo_SuccessWithInvalidPodServer_FallsBackToBootId
-*  - 设备信息全成功但 superPodId/serverId 均为无效值 → serverId_ 回退为 bootIdHead_。
-*/
 TEST_F(HybmMemSegmentTest, InitDeviceInfo_SuccessWithInvalidPodServer_FallsBackToBootId)
 {
     ock::mf::MemSegment::deviceInfoReady_ = false;

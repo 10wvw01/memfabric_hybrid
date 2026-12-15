@@ -30,7 +30,6 @@ public:
 
     inline void DecreaseRef()
     {
-        // delete itself if reference count equal to 0
         if (refCount_.fetch_sub(1, std::memory_order_acq_rel) == 0) {
             delete this;
         }
@@ -43,14 +42,12 @@ protected:
 template<typename T>
 class ZRef {
 public:
-    // constructor
     ZRef() noexcept = default;
 
     // fix: can't be explicit
     ZRef(T *newObj) noexcept
     {
         // if new obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (newObj != nullptr) {
             newObj->IncreaseRef();
             mObj = newObj;
@@ -60,20 +57,14 @@ public:
     ZRef(const ZRef<T> &other) noexcept
     {
         // if other's obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (other.mObj != nullptr) {
             other.mObj->IncreaseRef();
             mObj = other.mObj;
         }
     }
 
-    ZRef(ZRef<T> &&other) noexcept : mObj(std::exchange(other.mObj, nullptr))
-    {
-        // move constructor
-        // since this mObj is null, just exchange
-    }
+    ZRef(ZRef<T> &&other) noexcept : mObj(std::exchange(other.mObj, nullptr)) {}
 
-    // de-constructor
     ~ZRef()
     {
         if (mObj != nullptr) {
@@ -81,7 +72,6 @@ public:
         }
     }
 
-    // operator =
     inline ZRef<T> &operator=(T *newObj)
     {
         this->Set(newObj);
@@ -108,7 +98,6 @@ public:
         return *this;
     }
 
-    // equal operator
     inline bool operator==(const ZRef<T> &other) const
     {
         return mObj == other.mObj;

@@ -70,7 +70,6 @@ public:
     }
 };
 
-// 测试夹具
 class JoinableRanksQpManagerTest : public ::testing::Test {
 protected:
     void SetUp() override
@@ -80,7 +79,6 @@ protected:
         devNet.sin_family = AF_INET;
         devNet.sin_port = htons(PORT8002);
         inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-        // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
         manager = std::make_unique<TestableJoinableRanksQpManager>(0, 0, K_RANK_ID_0, K_RANK_COUNT, devNet,
                                                                    HYBM_SCENE_DEFAULT);
     }
@@ -95,14 +93,12 @@ protected:
     std::unique_ptr<TestableJoinableRanksQpManager> manager;
 };
 
-// 测试构造函数
 TEST_F(JoinableRanksQpManagerTest, Constructor)
 {
     EXPECT_TRUE(manager != nullptr);
     EXPECT_EQ(manager->GetQpHandleWithRankId(0), nullptr);
 }
 
-// 测试 SetRemoteRankInfo 添加远程排名、空参数、越界分支
 TEST_F(JoinableRanksQpManagerTest, SetRemoteRankInfo)
 {
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
@@ -113,28 +109,23 @@ TEST_F(JoinableRanksQpManagerTest, SetRemoteRankInfo)
     ranks.emplace(K_RANK_ID_1, ock::mf::transport::device::ConnectRankInfo(net, {}));
     int ret = manager->SetRemoteRankInfo(ranks);
     EXPECT_EQ(ret, BM_OK);
-    // 空 ranks
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> emptyRanks;
     ret = manager->SetRemoteRankInfo(emptyRanks);
     EXPECT_EQ(ret, BM_OK);
-    // 越界 rankId
     ranks.clear();
     ranks.emplace(K_OUT_OF_RANGE_RANK, ock::mf::transport::device::ConnectRankInfo(net, {}));
     ret = manager->SetRemoteRankInfo(ranks);
     EXPECT_EQ(ret, BM_OK);
 }
 
-// 测试 RemoveRanks 正常、空参数、越界分支
 TEST_F(JoinableRanksQpManagerTest, RemoveRanks)
 {
     std::unordered_set<uint32_t> toRemove{K_RANK_ID_1, K_RANK_ID_3};
     int ret = manager->RemoveRanks(toRemove);
     EXPECT_EQ(ret, BM_OK);
-    // 空 ranks
     std::unordered_set<uint32_t> emptyRemove;
     ret = manager->RemoveRanks(emptyRemove);
     EXPECT_EQ(ret, BM_OK);
-    // 越界 rankId
     std::unordered_set<uint32_t> outOfRange{K_OUT_OF_RANGE_RANK};
     ret = manager->RemoveRanks(outOfRange);
     EXPECT_EQ(ret, BM_OK);
@@ -152,7 +143,6 @@ TEST_F(JoinableRanksQpManagerTest, RemoveRanksClearsNewClients)
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置远程 rank 2,3 的连接信息 → newClients_ = {2, 3}
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -164,11 +154,9 @@ TEST_F(JoinableRanksQpManagerTest, RemoveRanksClearsNewClients)
     EXPECT_TRUE(clientManager->newClients_.count(K_RANK_ID_2));
     EXPECT_TRUE(clientManager->newClients_.count(K_RANK_ID_3));
 
-    // 模拟 WaitQpConnections 尚未执行, 上层已调用 RemoveRanks
     std::unordered_set<uint32_t> toRemove{K_RANK_ID_2};
     clientManager->RemoveRanks(toRemove);
 
-    // 验证 newClients_ 中的 rank 2 已被清理, rank 3 仍然保留
     EXPECT_FALSE(clientManager->newClients_.count(K_RANK_ID_2));
     EXPECT_TRUE(clientManager->newClients_.count(K_RANK_ID_3));
 }
@@ -302,7 +290,6 @@ TEST_F(JoinableRanksQpManagerTest, ScenarioRegression_NoIpAddressAfterLeave)
     net.sin_port = htons(K_PORT_8001);
     inet_pton(AF_INET, "192.168.1.1", &net.sin_addr);
 
-    // Phase 1: 新 rank 2 加入 → newClients_ = {2}, connections_[2] 有有效 IP
     mgr->SetRemoteRankInfo({{K_RANK_ID_2, ConnectRankInfo(net, {})}});
     ASSERT_TRUE(mgr->newClients_.count(K_RANK_ID_2));
     ASSERT_NE(mgr->connections_[K_RANK_ID_2].remoteNet.sin_addr.s_addr, 0U);
@@ -311,43 +298,28 @@ TEST_F(JoinableRanksQpManagerTest, ScenarioRegression_NoIpAddressAfterLeave)
     //         (UT 环境 RaSocketWhiteListAdd 调用会失败)
     //         WaitQpConnections 没走到 → rank 2 残留在 newClients_
     mgr->ServerSideHandleNewClients({K_RANK_ID_2});
-    ASSERT_TRUE(mgr->newClients_.count(K_RANK_ID_2)); // 残留确认
+    ASSERT_TRUE(mgr->newClients_.count(K_RANK_ID_2));
 
-    // Phase 3: 模拟上层触发 leave → RemoveRanks({2})
-    //   (修复前): 不清理 newClients_ → mgr->newClients_ 仍有 2
-    //   (修复后): 清理 newClients_   → mgr->newClients_ 已清 2
     mgr->RemoveRanks({K_RANK_ID_2});
 
-    // Phase 4: 模拟 RemoveRanksProcess 清空 connections_[2] (IP 被清零)
     std::memset(&mgr->connections_[K_RANK_ID_2], 0, sizeof(ConnectionChannel));
     ASSERT_EQ(mgr->connections_[K_RANK_ID_2].remoteNet.sin_addr.s_addr, 0U);
 
-    // Phase 5: ★ 模拟下一轮 ServerSideRunLoop 的拷贝行为
-    //   修复前: snapshot = {2}  → 非空 → 走 GenerateWhiteList({2})
-    //           connections_[2].remoteNet.s_addr = 0 → 打印 "rankId: 2, no ip address."
-    //   修复后: snapshot = {}   → 空 → 不会走 GenerateWhiteList → 无错误
     auto snapshot = mgr->newClients_;
 
-    // 如果 snapshot 非空, 显式调用 GenerateWhiteList 展示 "no ip address" 错误
     if (!snapshot.empty()) {
-        // 仅在修复前会进入此分支: 触发实际的 "no ip address" 错误
         int ret = mgr->GenerateWhiteList(snapshot);
         EXPECT_EQ(ret, BM_ERROR) << "修复前: newClients_ 残留 rank " << *snapshot.begin()
                                  << ", GenerateWhiteList 返回 BM_ERROR, 日志应出现 'no ip address'.";
     }
 
-    // ★★ 核心断言: snapshot 应为空 (修复前: 残留 → 断言失败; 修复后: 已清 → 断言通过)
     EXPECT_TRUE(snapshot.empty()) << "修复前: newClients_ 残留 rank "
                                   << (snapshot.empty() ? -1 : static_cast<int>(*snapshot.begin()))
                                   << ", 下一轮循环必调 GenerateWhiteList 并报 'no ip address'";
 }
 
-// 模拟完整异常场景: ServerSideHandleNewClients 管线未到达 WaitQpConnections 就提前返回
-// (因 GenerateWhiteList 调用 HW API 失败), 随后 RemoveRanks 被调用.
-// 验证修复: RemoveRanks 能清理 newClients_ 中残留的 rank, 不再报 "no ip address"
 TEST_F(JoinableRanksQpManagerTest, RemoveRanksAfterPipelineFailure)
 {
-    // rank 1 作为 server, 接待 client rank 2, 3
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
@@ -355,7 +327,6 @@ TEST_F(JoinableRanksQpManagerTest, RemoveRanksAfterPipelineFailure)
     auto serverManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置 remote rank 2, 3 的 IP 信息 → newClients_ = {2, 3}
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -365,31 +336,24 @@ TEST_F(JoinableRanksQpManagerTest, RemoveRanksAfterPipelineFailure)
     ranks.emplace(K_RANK_ID_3, ConnectRankInfo(net, {}));
     serverManager->SetRemoteRankInfo(ranks);
 
-    // Step 1: ServerSideHandleNewClients 执行管线
     //   GenerateWhiteList → UT 环境 RaSocketWhiteListAdd 失败 → return ERROR
     //   WaitSocketConnections / WaitQpConnections 没有走到，因此 rank 2, 3 残留在 newClients_ 中
     serverManager->ServerSideHandleNewClients({K_RANK_ID_2, K_RANK_ID_3});
     EXPECT_TRUE(serverManager->newClients_.count(K_RANK_ID_2));
     EXPECT_TRUE(serverManager->newClients_.count(K_RANK_ID_3));
 
-    // Step 2: 模拟上层触发 rank 2 leave → RemoveRanks
     serverManager->RemoveRanks({K_RANK_ID_2});
 
-    // Step 3: ★ 验证 newClients_ 中的 rank 2 被清理, rank 3 保留
-    //   (修复前: rank 2 残留 → 下一轮循环报 "no ip address")
-    //   (修复后: rank 2 被 RemoveRanks 同步删除)
     EXPECT_FALSE(serverManager->newClients_.count(K_RANK_ID_2));
     EXPECT_TRUE(serverManager->newClients_.count(K_RANK_ID_3));
 }
 
-// 测试 RemoveRanks 会清理 newServers_ 中待处理的 server rank
 TEST_F(JoinableRanksQpManagerTest, RemoveRanksClearsNewServers)
 {
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // rank 2 作为 client, 连接 server (rank 0, 1)
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(2, 2, 2, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
@@ -404,59 +368,48 @@ TEST_F(JoinableRanksQpManagerTest, RemoveRanksClearsNewServers)
     EXPECT_TRUE(clientManager->newServers_.count(0));
     EXPECT_TRUE(clientManager->newServers_.count(K_RANK_ID_1));
 
-    // 移除 server rank 0
     std::unordered_set<uint32_t> toRemove{0};
     clientManager->RemoveRanks(toRemove);
 
-    // 验证 newServers_ 中的 rank 0 已被清理, rank 1 仍然保留
     EXPECT_FALSE(clientManager->newServers_.count(0));
     EXPECT_TRUE(clientManager->newServers_.count(K_RANK_ID_1));
 }
 
-// 测试 Startup 和 Shutdown，空参数、重复调用分支
 TEST_F(JoinableRanksQpManagerTest, StartupShutdown)
 {
     void *fakeRdma = ToVoidPtr(0x1234);
     int ret = manager->Startup(fakeRdma);
     EXPECT_EQ(ret, BM_DL_FUNCTION_FAILED);
     manager->Shutdown();
-    // 多次 Shutdown
     manager->Shutdown();
 }
 
-// 测试 Startup 使用空 rdma 句柄
 TEST_F(JoinableRanksQpManagerTest, StartupWithNullRdma)
 {
     int ret = manager->Startup(nullptr);
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// 测试 GetQpHandleWithRankId 边界和异常分支
 TEST_F(JoinableRanksQpManagerTest, GetQpHandleWithRankIdEdgeCases)
 {
-    // rankId 超出 rankCount_
     auto *qp = manager->GetQpHandleWithRankId(K_OUT_OF_RANGE_RANK);
     EXPECT_EQ(qp, nullptr);
-    // qpArray_[rankId] == nullptr
     qp = manager->GetQpHandleWithRankId(K_RANK_ID_2);
     EXPECT_EQ(qp, nullptr);
 }
 
-// 测试 GetQpHandleWithRankId 在超出范围时返回 nullptr
 TEST_F(JoinableRanksQpManagerTest, GetQpHandleWithRankIdOutOfRange)
 {
     auto *qp = manager->GetQpHandleWithRankId(K_OUT_OF_RANGE_INDEX);
     EXPECT_EQ(qp, nullptr);
 }
 
-// 测试 PutQpHandle 边界分支
 TEST_F(JoinableRanksQpManagerTest, PutQpHandle)
 {
     auto *qp = new ock::mf::transport::device::UserQpInfo;
     qp->qpHandle = ToVoidPtr(0x5555);
     qp->ref.store(1);
     manager->PutQpHandle(qp);
-    // ref > 1
     qp = new ock::mf::transport::device::UserQpInfo;
     qp->qpHandle = ToVoidPtr(0x5555);
     qp->ref.store(K_RANK_ID_2);
@@ -464,37 +417,29 @@ TEST_F(JoinableRanksQpManagerTest, PutQpHandle)
     delete qp;
 }
 
-// 测试 CheckQpReady 边界和异常分支
 TEST_F(JoinableRanksQpManagerTest, CheckQpReadyEdgeCases)
 {
-    // 没有连接
     std::vector<uint32_t> rankIds{1, 2};
     bool ready = manager->CheckQpReady(rankIds);
     EXPECT_FALSE(ready);
-    // 超出范围
     std::vector<uint32_t> outOfRange{K_OUT_OF_RANGE_INDEX};
     ready = manager->CheckQpReady(outOfRange);
     EXPECT_FALSE(ready);
-    // 空 rankIds
     std::vector<uint32_t> emptyIds;
     ready = manager->CheckQpReady(emptyIds);
     EXPECT_TRUE(ready);
-    // 忽略自身排名
     std::vector<uint32_t> selfIds{0};
     ready = manager->CheckQpReady(selfIds);
     EXPECT_TRUE(ready);
 }
 
-// 测试线程循环在运行标志为 false 时退出
 TEST_F(JoinableRanksQpManagerTest, StartupClient)
 {
     void *fakeRdma = ToVoidPtr(0x1234);
-    // 初始化 manager【1卡】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
     clientManager->Startup(fakeRdma);
@@ -502,7 +447,6 @@ TEST_F(JoinableRanksQpManagerTest, StartupClient)
     clientManager->Shutdown();
 }
 
-// 测试线程循环在运行标志为 false 时退出
 TEST_F(JoinableRanksQpManagerTest, ThreadLoopExit)
 {
     void *fakeRdma = ToVoidPtr(0x1234);
@@ -522,16 +466,13 @@ TEST_F(JoinableRanksQpManagerTest, ServerSideHandleNewClients)
     std::set<uint32_t> newRanks = {K_RANK_ID_0, K_RANK_ID_1, K_RANK_ID_2, K_RANK_ID_3};
     manager->ServerSideHandleNewClients(newRanks);
 
-    // 初始化 manager【1卡】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(0, 0, K_RANK_ID_0, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置remoet 连接信息【2，3】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -554,59 +495,42 @@ TEST_F(JoinableRanksQpManagerTest, ServerSideHandleNewClients)
 
 TEST_F(JoinableRanksQpManagerTest, ServerSideRunLoop)
 {
-    // 设置运行标志
     manager->running_.store(true);
-    // 添加一些新客户端以触发处理分支
     manager->newClients_ = {K_RANK_ID_1, K_RANK_ID_2};
-    // 在单独线程中运行循环
     std::thread loopThread([this]() { manager->ServerSideRunLoop(); });
-    // 等待一小段时间让循环开始
     std::this_thread::sleep_for(std::chrono::milliseconds(K_DEFAULT_SLEEP_MS));
-    // 停止循环
     manager->running_.store(false);
     manager->cond_.notify_all();
-    // 等待线程结束
     loopThread.join();
-    // 验证循环已停止（无崩溃）
     EXPECT_FALSE(manager->running_.load());
 }
 
 TEST_F(JoinableRanksQpManagerTest, ClientSideRunLoop)
 {
-    // 设置运行标志
     manager->running_.store(true);
     // 添加一些新服务器以触发处理分支（假设 rankId_ = 0，服务器是较低的 ranks）
     manager->newServers_ = {K_RANK_ID_1, K_RANK_ID_2}; // 模拟新服务器连接
-    // 在单独线程中运行循环
     std::thread loopThread([this]() { manager->ClientSideRunLoop(); });
-    // 等待一小段时间让循环开始
     std::this_thread::sleep_for(std::chrono::milliseconds(K_DEFAULT_SLEEP_MS));
-    // 停止循环
     manager->running_.store(false);
     manager->cond_.notify_all();
-    // 等待线程结束
     loopThread.join();
-    // 验证循环已停止（无崩溃）
     EXPECT_FALSE(manager->running_.load());
 }
 
 TEST_F(JoinableRanksQpManagerTest, WaitSocketConnections)
 {
-    // 测试空 newRanks
     std::set<uint32_t> emptyRanks;
     int ret = manager->WaitSocketConnections(emptyRanks);
     EXPECT_EQ(ret, BM_OK);
-    // 测试非空 newRanks
     std::set<uint32_t> newRanks = {0, 1, 2};
 
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager = std::make_unique<JoinableRanksQpManager>(0, 0, 0, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置remoet 连接信息【1，1】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -626,7 +550,6 @@ TEST_F(JoinableRanksQpManagerTest, WaitSocketConnections)
 
 TEST_F(JoinableRanksQpManagerTest, MakeQpConnections)
 {
-    // 空集合分支
     std::set<uint32_t> emptyRanks = {};
     manager->MakeQpConnections(emptyRanks);
 
@@ -634,11 +557,9 @@ TEST_F(JoinableRanksQpManagerTest, MakeQpConnections)
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager = std::make_unique<JoinableRanksQpManager>(0, 0, 0, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
     std::set<uint32_t> newRanks = {K_RANK_ID_0, K_RANK_ID_1, K_RANK_ID_2};
 
-    // 设置remoet 连接信息【1，1】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -660,16 +581,13 @@ TEST_F(JoinableRanksQpManagerTest, MakeQpConnections)
 
 TEST_F(JoinableRanksQpManagerTest, WaitQpConnections)
 {
-    // 空集合分支
     std::set<uint32_t> emptyRanks = {};
     manager->WaitQpConnections(emptyRanks);
 
-    // 初始化 manager【1卡】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
@@ -688,16 +606,13 @@ TEST_F(JoinableRanksQpManagerTest, WaitQpConnections)
 
 TEST_F(JoinableRanksQpManagerTest, GenerateWhiteList)
 {
-    // 初始化 manager【1卡】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置remoet 连接信息【2，3】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -715,16 +630,13 @@ TEST_F(JoinableRanksQpManagerTest, GenerateWhiteList)
 
 TEST_F(JoinableRanksQpManagerTest, GenerateWhiteListEmpty)
 {
-    // 初始化 manager【1卡】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(1, 1, 1, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置remoet 连接信息【2，3】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -745,16 +657,13 @@ TEST_F(JoinableRanksQpManagerTest, GenerateWhiteListEmpty)
 
 TEST_F(JoinableRanksQpManagerTest, CreateConnectionToServers)
 {
-    // 初始化 manager【2卡是client】
     sockaddr_in devNet{};
     devNet.sin_family = AF_INET;
     devNet.sin_port = htons(K_PORT_8000);
     inet_pton(AF_INET, "127.0.0.1", &devNet.sin_addr);
-    // uint32_t userDeviceId, uint32_t deviceId, uint32_t rankId, uint32_t rankCount, sockaddr_in devNet
     auto clientManager =
         std::make_unique<TestableJoinableRanksQpManager>(2, 2, 2, K_RANK_COUNT, devNet, HYBM_SCENE_DEFAULT);
 
-    // 设置server连接信息【0卡是server】
     std::unordered_map<uint32_t, ock::mf::transport::device::ConnectRankInfo> ranks;
     sockaddr_in net{};
     net.sin_family = AF_INET;
@@ -763,16 +672,12 @@ TEST_F(JoinableRanksQpManagerTest, CreateConnectionToServers)
     ranks.emplace(0, ock::mf::transport::device::ConnectRankInfo(net, {}));
     clientManager->SetRemoteRankInfo(ranks);
 
-    // client客户端【2卡】连接 server【0卡】
     std::set<uint32_t> newServers = {0};
     int ret = clientManager->CreateConnectionToServers(newServers);
     // CreateLocalSocket依赖动态库接口，ut环境无法打通，肯定失败
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// AicpuJoinableRanksQpManager (AI QP manager) unit tests
-// ---------------------------------------------------------------------------
 namespace {
 
 constexpr uint32_t K_AI_DB_INDEX = 0x00030000U;

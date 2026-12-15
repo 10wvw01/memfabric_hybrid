@@ -711,7 +711,6 @@ int32_t MockHcommChannelGetStatusUnknown(const ChannelHandle *channelList, uint3
     return BM_OK;
 }
 
-// 前向声明（原 mock 定义在后）
 int32_t MockHcommChannelDestroy(const ChannelHandle *channels, uint32_t channelNum);
 int32_t MockHcommThreadFree(const ThreadHandle *threads, uint32_t threadNum);
 
@@ -2711,10 +2710,6 @@ TEST(DeviceUrmaTransportManagerTest, CloseDeviceReleasesRemoteLocalAndDeviceReso
     EXPECT_TRUE(manager.deviceMarkerHcommHandle_.empty());
 }
 
-// ============================================================================
-// DeviceUrmaTransportManager tests — kernel failure / sync paths
-// ============================================================================
-
 TEST(DeviceUrmaTransportManagerTest, RemoteBatchInterfacesAreUnsupported)
 {
     DeviceUrmaTransportManager manager;
@@ -2863,10 +2858,6 @@ TEST(DeviceUrmaTransportManagerTest, SynchronizeNotOpenedFails)
     EXPECT_NE(manager.Synchronize(0), BM_OK);
 }
 
-// ============================================================================
-// DeviceUrmaTransportManager tests — pending transfer synchronization
-// ============================================================================
-
 TEST(DeviceUrmaTransportManagerTest, MultipleAsyncThenSynchronizeClearsAll)
 {
     TlsContextGuard tlsContextGuard;
@@ -2977,7 +2968,6 @@ TEST(DeviceUrmaTransportManagerTest, CrossRankAsyncSynchronizeOneClearsAll)
     localReg.deviceVa = 0;
     manager.localRegistrations_.emplace(MOCK_LOCAL_ADDR, localReg);
 
-    // Launch transfers on two different ranks from same thread (same context)
     EXPECT_EQ(manager.ReadRemoteAsync(1, MOCK_LOCAL_ADDR, MOCK_REMOTE_ADDR, MOCK_SIZE), BM_OK);
     EXPECT_EQ(manager.ReadRemoteAsync(2, MOCK_LOCAL_ADDR + 0x100U, MOCK_REMOTE_ADDR, MOCK_SIZE), BM_OK);
 
@@ -2991,13 +2981,11 @@ TEST(DeviceUrmaTransportManagerTest, CrossRankAsyncSynchronizeOneClearsAll)
     ASSERT_NE(rankTwoNotify, nullptr);
     EXPECT_NE(rankOneNotify, rankTwoNotify);
 
-    // Synchronize rank 1 clears only rank 1's pending; rank 2 remains
     EXPECT_EQ(manager.Synchronize(1), BM_OK);
     ExpectNotifyReusable(manager, rankOneNotify);
     EXPECT_EQ(ctx->pendingTransfers.size(), 1U);
     EXPECT_EQ(ctx->pendingTransfers[0].rankId, 2U);
 
-    // Synchronize rank 2 clears the remaining pending
     EXPECT_EQ(manager.Synchronize(2), BM_OK);
     ExpectNotifyReusable(manager, rankTwoNotify);
     EXPECT_TRUE(ctx->pendingTransfers.empty());
@@ -3026,7 +3014,6 @@ TEST(DeviceUrmaTransportManagerTest, LaunchFailureKeepsReusableBufferUntilClose)
         .will(returnValue(ock::mf::AscendSocType::ASCEND_950));
     InstallPeer2NetEidMock();
     MOCKER(&ock::mf::HybmStreamManager::GetThreadAclStream).stubs().will(returnValue(MOCK_STREAM));
-    // Make kernel launch fail
     AscendRtApi().pAclrtKernelArgsInit_ = MockAclrtKernelArgsInit;
     AscendRtApi().pAclrtKernelArgsAppend_ = MockAclrtKernelArgsAppend;
     AscendRtApi().pAclrtKernelArgsFinalize_ = [](aclrtArgsHandle) { return BM_ERROR; };
@@ -3086,7 +3073,6 @@ TEST(DeviceUrmaTransportManagerTest, LaunchFailureDefersReusableBufferRelease)
         .will(returnValue(ock::mf::AscendSocType::ASCEND_950));
     InstallPeer2NetEidMock();
     MOCKER(&ock::mf::HybmStreamManager::GetThreadAclStream).stubs().will(returnValue(MOCK_STREAM));
-    // Make kernel launch fail. The context buffer must not be freed on this path.
     AscendRtApi().pAclrtKernelArgsInit_ = MockAclrtKernelArgsInit;
     AscendRtApi().pAclrtKernelArgsAppend_ = MockAclrtKernelArgsAppend;
     AscendRtApi().pAclrtKernelArgsFinalize_ = [](aclrtArgsHandle) { return BM_ERROR; };
@@ -3304,16 +3290,11 @@ TEST(DeviceUrmaTransportManagerTest, SynchronizeKeepsContextBufferForReuse)
     fix.CleanupAndClose(manager);
 }
 
-// ============================================================================
-// DeviceUrmaTransportManager tests — supplemental validation & edge cases
-// ============================================================================
-
 TEST(DeviceUrmaTransportManagerTest, GetPrivateDataBeforeEndpointReadyReturnsEmpty)
 {
     DeviceUrmaTransportManager manager;
     // localEndpoint_ is null by default — GetPrivateData must not crash
     const auto data = manager.GetPrivateData();
-    // Expect empty key (all zeros) — peer will reject with magic mismatch
     bool allZero = true;
     for (const auto &k : data.key.keys) {
         if (k != 0) {
@@ -3339,7 +3320,6 @@ TEST(DeviceUrmaTransportManagerTest, GetPrivateDataContainsValidEndpointDesc)
 
     const auto data = manager.GetPrivateData();
     const auto *raw = data.key.ByteData();
-    // Check header (magic=0xA5FAC003, version=2, payloadLen=sizeof(UrmaEndpointDesc))
     uint32_t magic = 0;
     uint16_t version = 0;
     uint16_t payloadLen = 0;
@@ -3350,7 +3330,6 @@ TEST(DeviceUrmaTransportManagerTest, GetPrivateDataContainsValidEndpointDesc)
     EXPECT_EQ(version, 2U);
     EXPECT_EQ(payloadLen, sizeof(UrmaEndpointDesc));
 
-    // Check payload matches expectedDesc
     UrmaEndpointDesc decodedDesc{};
     std::memcpy(&decodedDesc, raw + sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint16_t), sizeof(UrmaEndpointDesc));
     EXPECT_EQ(decodedDesc.devPhyId, expectedDesc.devPhyId);
@@ -3977,10 +3956,6 @@ TEST(DeviceUrmaTransportManagerTest, LoadDeviceKernelRejectsNullFuncAndNullRetur
     EXPECT_EQ(LoadDeviceKernelAndGetHandles(names, binHandle, handles), BM_DL_FUNCTION_FAILED);
 }
 
-// ============================================================================
-// DeviceUrmaTransportManager tests — DRAM DVA conversion in RegisterMemoryRegion
-// ============================================================================
-
 constexpr uint64_t MOCK_DRAM_HVA = 0xFFF000001000ULL;
 constexpr uint64_t MOCK_DRAM_DVA = 0x124000000000ULL;
 constexpr uint64_t MOCK_DRAM_SIZE = 0x100000ULL;
@@ -4144,11 +4119,6 @@ TEST(DeviceUrmaTransportManagerTest, RegisterMemoryRegionHbmSkipsDvaConversion)
     EXPECT_EQ(reg.deviceVa, 0U);
 }
 
-// ============================================================================
-// DeviceUrmaTransportManager tests — CorrectLocalRegAddressLocked single IO
-// ============================================================================
-
-// Verify single read IO uses DVA from ACL_DRAM local registration as staged dst address.
 TEST(DeviceUrmaTransportManagerTest, RemoteIoConvertsAclDramLocalAddrToDva)
 {
     g_kernelLaunchCallCount = 0;
@@ -4785,7 +4755,6 @@ TEST(DeviceUrmaTransportManagerTest, ConcurrentMultiRankIoUsesPerThreadContexts)
     fix.CleanupAndClose(manager);
 }
 
-// ===================== DeviceUrmaEidReader tests =====================
 // Using UT_ENABLED seam (urma_topo_helper.h) to inject
 // mock hccn_tool and mock /etc/hccn.conf paths deterministically.
 
@@ -4994,9 +4963,7 @@ TEST(DeviceUrmaEidReaderTest, BothSourcesFail)
 {
     EidReaderTempDir tmp;
     ASSERT_TRUE(tmp.IsCreated()) << "Failed to create temp dir: " << tmp.path();
-    // Tool not found (file does not exist at this path)
     const std::string confPath = tmp.path() + "/hccn.conf";
-    // Config has key for wrong device (address_2, not address_1)
     CreateHccnConf(confPath, {"address_2=10.10.21.2"});
 
     CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
@@ -5009,7 +4976,6 @@ TEST(DeviceUrmaEidReaderTest, NonexistentToolFallsBackToConfig)
 {
     EidReaderTempDir tmp;
     ASSERT_TRUE(tmp.IsCreated()) << "Failed to create temp dir: " << tmp.path();
-    // Tool does not exist at this path -> fall back to config
     const std::string confPath = tmp.path() + "/hccn.conf";
     CreateHccnConf(confPath, {"address_1=10.10.21.55"});
 
@@ -5126,10 +5092,8 @@ TEST(DeviceUrmaEidReaderTest, InvalidToolIpAndInvalidConfigIpFails)
 {
     EidReaderTempDir tmp;
     ASSERT_TRUE(tmp.IsCreated()) << "Failed to create temp dir: " << tmp.path();
-    // Tool returns invalid IP -> falls back to config
     CreateMockHccnTool(tmp.path(), 1, "ipaddr: not_an_ip");
     const std::string confPath = tmp.path() + "/hccn.conf";
-    // Config has valid key but invalid IP value -> overall failure
     CreateHccnConf(confPath, {"address_1=bad_ip_value"});
 
     CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
@@ -5143,7 +5107,6 @@ TEST(DeviceUrmaEidReaderTest, BothSourcesFailConfigMissing)
     EidReaderTempDir tmp;
     ASSERT_TRUE(tmp.IsCreated()) << "Failed to create temp dir: " << tmp.path();
     CreateMockHccnTool(tmp.path(), 1, "ipaddr: invalid_ip_here");
-    // Config does not exist at this path
     const std::string confPath = tmp.path() + "/nonexistent/hccn.conf";
     CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
     std::array<uint8_t, URMA_ENDPOINT_RAW_LEN> addrData{};

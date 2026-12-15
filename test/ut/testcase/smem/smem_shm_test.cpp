@@ -572,14 +572,11 @@ TEST_F(SmemShmTest, smem_shm_query_support_data_operation_basic)
 // smem_shm_global_exit: 覆盖空句柄、非法句柄、正常广播的分支
 TEST_F(SmemShmTest, smem_shm_global_exit_paths)
 {
-    // 1) handle 为 nullptr，直接早退
     smem_shm_global_exit(nullptr, 0);
 
-    // 2) 非法 handle，manager 查不到
     void *invalidHandle = reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR);
     smem_shm_global_exit(invalidHandle, 0);
 
-    // 3) 正常场景：有有效 group，触发 GroupBroadcastExit
     void *gva = nullptr;
     uint32_t rankId = 0;
     uint32_t rankCount = 1;
@@ -601,11 +598,9 @@ TEST_F(SmemShmTest, smem_shm_global_exit_paths)
 
 TEST_F(SmemShmTest, smem_shm_get_symmetric_size_paths)
 {
-    // 1) 非法 handle: manager 查不到，返回 0
     uint64_t size = smem_shm_get_symmetric_size(reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR));
     EXPECT_EQ(size, 0u);
 
-    // 2) 正常创建后：返回 entry 的 HBM max size（可用 mock 强化断言）
     void *gva = nullptr;
     uint32_t rankId = 0;
     uint32_t rankCount = 1;
@@ -630,17 +625,14 @@ TEST_F(SmemShmTest, smem_shm_topology_can_reach_paths)
 {
     uint32_t reachInfo = 0;
 
-    // 1) 参数非法
     auto ret = smem_shm_topology_can_reach(nullptr, 0, &reachInfo);
     EXPECT_EQ(ret, SM_INVALID_PARAM);
     ret = smem_shm_topology_can_reach(reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR), 0, nullptr);
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 
-    // 2) 未初始化
     ret = smem_shm_topology_can_reach(reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR), 0, &reachInfo);
     EXPECT_EQ(ret, SM_NOT_INITIALIZED);
 
-    // 3) 初始化后，但 handle 非法
     void *gva = nullptr;
     uint32_t rankId = 0;
     uint32_t rankCount = 1;
@@ -654,7 +646,6 @@ TEST_F(SmemShmTest, smem_shm_topology_can_reach_paths)
     ret = smem_shm_topology_can_reach(reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR), 0, &reachInfo);
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 
-    // 4) 正常 handle：mock entry->GetReachInfo 覆盖成功分支
     auto handle = smem_shm_create(UT_SMEM_ID, rankCount, rankId, UT_CREATE_MEM_SIZE, SMEMS_DATA_OP_RDMA, 0, &gva);
     EXPECT_NE(handle, nullptr);
 
@@ -706,7 +697,6 @@ TEST_F(SmemShmTest, smem_shm_entry_init_steps_create_unreserve_free_slice)
 {
     SmemShmEntry entry(UT_SMEM_ID);
 
-    // 1) InitStepCreateEntity: create 返回 null -> error
     MOCKER_CPP(hybm_create_entity, hybm_entity_t(*)(uint64_t, const hybm_options *, uint32_t))
         .stubs()
         .will(returnValue(static_cast<hybm_entity_t>(nullptr)));
@@ -714,7 +704,6 @@ TEST_F(SmemShmTest, smem_shm_entry_init_steps_create_unreserve_free_slice)
     EXPECT_NE(ret, SM_OK);
     EXPECT_EQ(entry.entity_, nullptr);
 
-    // 2) create 返回非空 -> success，entity_ 被赋值
     GlobalMockObject::verify();
     GlobalMockObject::reset();
     const auto kEntity = reinterpret_cast<hybm_entity_t>(UT_CREATED_ENTITY_ADDR);
@@ -725,13 +714,13 @@ TEST_F(SmemShmTest, smem_shm_entry_init_steps_create_unreserve_free_slice)
     EXPECT_EQ(ret, SM_OK);
     EXPECT_EQ(entry.entity_, kEntity);
 
-    // 3) InitStepUnreserveMemory: 即使失败也要把 gva_ 清空
+    // InitStepUnreserveMemory: 即使失败也要把 gva_ 清空
     entry.gva_ = reinterpret_cast<void *>(UT_INVALID_HANDLE_ADDR);
     MOCKER_CPP(hybm_unreserve_mem_space, int32_t(*)(hybm_entity_t, uint32_t)).stubs().will(returnValue(-1));
     entry.InitStepUnreserveMemory();
     EXPECT_EQ(entry.gva_, nullptr);
 
-    // 4) InitStepFreeSlice: free 失败也会把 slice_ 置空
+    // InitStepFreeSlice: free 失败也会把 slice_ 置空
     entry.slice_ = reinterpret_cast<hybm_mem_slice_t>(UT_SLICE_ADDR);
     MOCKER_CPP(hybm_free_local_memory, int32_t(*)(hybm_entity_t, hybm_mem_slice_t, uint32_t, uint32_t))
         .stubs()
@@ -758,7 +747,6 @@ TEST_F(SmemShmTest, smem_shm_entry_get_reach_info_paths)
     EXPECT_EQ(ret, SM_ERROR);
 }
 
-// === Cover invalid handle paths in smem_shm API functions ===
 // These tests initialize shm then pass fake handles to trigger GetEntryByPtr failure
 
 TEST_F(SmemShmTest, smem_shm_control_barrier_invalid_handle)

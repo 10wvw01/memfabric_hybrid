@@ -341,7 +341,6 @@ c10::intrusive_ptr<c10d::Work> ProcessGroupZBAL::collective(std::vector<at::Tens
         for (const auto i : c10::irange(inputs.size())) {
             npuGuard.set_index(devices[i].index());
             // to avoid to much task pushed to the stream, leading to stream overflow
-            // insert sync point fluxLimit(key, i)
 
             int32_t ret = fn(inputs[i], outputs[i], zbalStreams[i], zbalComms[i]);
             ZBAL_CHECK_S(ret == 0, "zbal process group fn exec failed");
@@ -561,7 +560,6 @@ c10::intrusive_ptr<c10d::Work> ProcessGroupZBAL::allgather(std::vector<std::vect
         },
         [&](std::vector<c10_npu::NPUStream> &, c10::intrusive_ptr<ProcessGroupZBAL::WorkZBAL> &) {},
         [&](std::vector<c10_npu::NPUStream> &streams, c10::intrusive_ptr<ProcessGroupZBAL::WorkZBAL> &work) {
-            // Copy the flattened output tensors to the outputs.
             (void)work;
             for (const auto i : c10::irange(outputTensors.size())) {
                 c10_npu::NPUStreamGuard guard(streams[i]);
@@ -661,7 +659,6 @@ c10::intrusive_ptr<c10d::Work> ProcessGroupZBAL::gather(std::vector<std::vector<
         },
         [&](std::vector<c10_npu::NPUStream> &, c10::intrusive_ptr<ProcessGroupZBAL::WorkZBAL> &) {},
         [&](std::vector<c10_npu::NPUStream> &streams, c10::intrusive_ptr<ProcessGroupZBAL::WorkZBAL> &work) {
-            // Copy the flattened output tensors to the outputs for root rank.
             (void)work;
             if (isRoot) {
                 c10_npu::NPUStreamGuard guard(streams[0]);

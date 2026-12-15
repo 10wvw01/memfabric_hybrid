@@ -68,7 +68,6 @@ class Buffer:
             moe_all_to_all_group_name = backend.get_zbal_comm_name()
             # warm up comm group since its lazy init
             backend.init_zbal_comm_meta()
-            # dist.barrier(group=cloned_group)
         except Exception as e:
             print("get_hccl_comm_name failed", e)
             moe_all_to_all_group_name = ""
@@ -293,14 +292,11 @@ class Buffer:
             handle: the returned communication handle.
             event: the event after executing the kernel (valid only if `async_finish` is set).
         """
-        # Default config
         config = self.get_dispatch_config(self.group_size) if config is None else config
 
-        # Internode
         if self.runtime.get_num_rdma_ranks() > 1:
             raise NotImplementedError("Not support internode")
 
-        # Launch the kernel with cached or non-cached mode
         _tuple = isinstance(x, tuple)
         if _tuple:
             x, x_scales = x
@@ -420,7 +416,6 @@ class Buffer:
             recv_topk_weights: the reduced top-k weights from its dispatch ranks.
             event: the event after executing the kernel (valid only if `async_finish` is set).
         """
-        # Internode
         if self.runtime.get_num_rdma_ranks() > 1:
             raise NotImplementedError("Not support internode")
 
@@ -433,7 +428,6 @@ class Buffer:
             balance_matrix,
         ) = handle
 
-        # Launch the kernel
         recv_x, recv_topk_weights, event = self.runtime.intranode_combine(
             x,
             topk_idx,
@@ -721,14 +715,6 @@ class Buffer:
             output: combined output tokens, shape [bs, h], same dtype as x.
             expert_token_nums: token count per local expert, shape [moeExpertNumPerRank], dtype int64.
         """
-        # C++ pybind signature order:
-        #   x, expert_ids, gmm1_weight, gmm1_scale, gmm2_weight, gmm2_scale,
-        #   expert_scales,
-        #   expert_smooth_scales=None, share_gmm1_weight=None, share_gmm1_scale=None,
-        #   share_gmm2_weight=None, share_gmm2_scale=None, share_smooth_scales=None,
-        #   x_active_mask=None,
-        #   moe_expert_num, quant_mode, global_bs=0,
-        #   gmm1_h_len, share_gmm1_h_len=0, is_tensor_list=false
         has_share_weights = share_gmm1_weight is not None and share_gmm1_weight.numel() > 0
         if has_share_weights and share_gmm1_h_len <= 0:
             print(

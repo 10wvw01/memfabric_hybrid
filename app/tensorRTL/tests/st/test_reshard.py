@@ -38,10 +38,9 @@ def base_distributed_args():
     parser.add_argument('--master-port', type=str, default='29500')
 
     args, unknown = parser.parse_known_args()
-    sys.argv = [sys.argv[0]] + unknown  # Only keep arguments recognized by unittest
+    sys.argv = [sys.argv[0]] + unknown
     local_rank = args.local_rank
 
-    # Get rank and world size.
     rank = int(os.getenv('RANK', '0'))
     world_size = int(os.getenv("WORLD_SIZE", '8'))
     logging.info(
@@ -50,11 +49,9 @@ def base_distributed_args():
         )
     )
 
-    # Set the device id.
     if rank is not None:
         device = rank
     torch.npu.set_device(device)
-    # Call the init process.
     init_method = 'tcp://'
     master_ip = os.getenv('MASTER_ADDR', 'localhost')
     master_port = os.getenv('MASTER_PORT', '6000')
@@ -82,14 +79,12 @@ def test_norm(base_distributed_args, old_device_meshes, update_device_meshes):
 
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.nn.LayerNorm(1024, device=torch.npu.current_device()).weight
                 logging.info(f"[SRC WEIGHT]{torch.distributed.get_rank()} norm_weight: {torch.sum(local_tensor)}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1024,), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -132,7 +127,6 @@ def test_qkv(base_distributed_args, old_device_meshes, update_device_meshes):
 
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
@@ -142,7 +136,6 @@ def test_qkv(base_distributed_args, old_device_meshes, update_device_meshes):
                       qkv: {torch.sum(local_tensor)} {local_tensor.size()}"
                 )
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1536, 1024), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -182,7 +175,6 @@ def test_o_proj(base_distributed_args, old_device_meshes, update_device_meshes):
     executor = BatchP2PExecutor()
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
@@ -192,7 +184,6 @@ def test_o_proj(base_distributed_args, old_device_meshes, update_device_meshes):
                       qkv: {torch.sum(local_tensor)} {local_tensor.size()}"
                 )
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1024, 1024), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -235,14 +226,12 @@ def test_reshard_etp_expert_weight(base_distributed_args, old_device_meshes, upd
 
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.randn((1024, 2048), device=torch.npu.current_device())
                 logging.info(f"[SRC WEIGHT]{torch.distributed.get_rank()} expert_weight: {torch.sum(local_tensor)}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1024, 2048), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -284,14 +273,12 @@ def test_shuffle_etp_expert_weight(base_distributed_args, old_device_meshes, upd
 
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.randn((1024, 2048), device=torch.npu.current_device())
                 logging.info(f"[SRC WEIGHT]{torch.distributed.get_rank()} expert_weight: {torch.sum(local_tensor)}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1024, 2048), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -334,14 +321,12 @@ def test_ep_expert_weight(base_distributed_args, old_device_meshes, update_devic
 
     ptensor_list = []
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.randn((1024, 1024), device=torch.npu.current_device())
                 logging.info(f"[SRC WEIGHT]{torch.distributed.get_rank()} expert_weight: {torch.sum(local_tensor)}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((1024, 1024), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -386,14 +371,12 @@ def test_all2allv_executor_basic(base_distributed_args, old_device_meshes, updat
     ptensor_list = []
 
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.randn((256, 256), device=torch.npu.current_device())
                 logging.info(f"[SRC TENSOR]{torch.distributed.get_rank()} tensor shape: {local_tensor.shape}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((256, 256), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -412,10 +395,8 @@ def test_all2allv_executor_basic(base_distributed_args, old_device_meshes, updat
     ptensor_set = PTensorSet(ptensor_list)
     ptensor_set.transfer_map(update_device_meshes)
 
-    # Get communication task list
     task_list = ptensor_set.get_transfer_list()
     if len(task_list) > 0:
-        # Execute All2AllV communication
         try:
             recv_tensor, _ = executor.execute(task_list)
             executor.wait()
@@ -443,14 +424,12 @@ def test_all2allv_executor_async(base_distributed_args, old_device_meshes, updat
     ptensor_list = []
 
     for ptensor_device_mesh in old_device_meshes:
-        # Create local tensor for the current rank
         local_tensor = None
         for rank in ptensor_device_mesh:
             if torch.distributed.get_rank() == rank:
                 local_tensor = torch.randn((256, 256), device=torch.npu.current_device())
                 logging.info(f"[SRC TENSOR]{torch.distributed.get_rank()} tensor shape: {local_tensor.shape}")
             else:
-                # For other ranks, create empty tensor with correct shape
                 local_tensor = torch.empty((256, 256), dtype=torch.float32, device=torch.npu.current_device())
 
         ptensor_list.append(
@@ -469,10 +448,8 @@ def test_all2allv_executor_async(base_distributed_args, old_device_meshes, updat
     ptensor_set = PTensorSet(ptensor_list)
     ptensor_set.transfer_map(update_device_meshes)
 
-    # Get communication task list
     task_list = ptensor_set.get_transfer_list()
     if len(task_list) > 0:
-        # Asynchronous execution
         try:
             recv_tensor, _ = executor.execute_async(task_list, task_list)
             executor.wait()

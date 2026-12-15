@@ -37,9 +37,6 @@ protected:
     std::unique_ptr<HybmEntityTagInfo> tagInfo_;
 };
 
-// ========================
-// Test Case 1: TagInfoInit
-// ========================
 TEST_F(HybmEntityTagInfoTest, TagInfoInit)
 {
     hybm_options opt;
@@ -53,18 +50,12 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit)
     EXPECT_EQ(tagInfo_->TagInfoInit(opt), BM_OK);
 }
 
-// ========================
-// Test Case 24: GetRank2RankOpType - Invalid rank
-// ========================
 TEST_F(HybmEntityTagInfoTest, GetRank2RankOpType_InvalidRank)
 {
     auto opType = tagInfo_->GetRank2RankOpType(999, 1000);
     EXPECT_EQ(opType, HYBM_DOP_TYPE_DEFAULT);
 }
 
-// ========================
-// Test Case 30: GetOpTypeStr - All known op types
-// ========================
 TEST_F(HybmEntityTagInfoTest, GetOpTypeStr_AllKnownOpTypes)
 {
     EXPECT_EQ(HybmEntityTagInfo::GetOpTypeStr(HYBM_DOP_TYPE_SDMA), "DEVICE_SDMA");
@@ -78,9 +69,6 @@ TEST_F(HybmEntityTagInfoTest, GetOpTypeStr_AllKnownOpTypes)
     EXPECT_EQ(HybmEntityTagInfo::GetOpTypeStr(HYBM_DOP_TYPE_AIV_SDMA), "AIV_SDMA");
 }
 
-// ========================
-// Test Case 31: GetOpTypeStr - Unknown op type returns "OP_TYPE_BUTT"
-// ========================
 TEST_F(HybmEntityTagInfoTest, GetOpTypeStr_UnknownOpType)
 {
     EXPECT_EQ(HybmEntityTagInfo::GetOpTypeStr(static_cast<hybm_data_op_type>(0xFF)), "OP_TYPE_BUTT");

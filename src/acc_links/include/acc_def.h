@@ -25,8 +25,8 @@
 
 namespace ock {
 namespace acc {
-constexpr uint32_t MAX_RECV_BODY_LEN = 64 * 1024 * 1024;        /* max receive body len limit */
-constexpr size_t HTTP_DEFAULT_MAX_BODY_SIZE = 10 * 1024 * 1024; /* default max HTTP request body size */
+constexpr uint32_t MAX_RECV_BODY_LEN = 64 * 1024 * 1024;
+constexpr size_t HTTP_DEFAULT_MAX_BODY_SIZE = 10 * 1024 * 1024;
 constexpr uint32_t UNO_1024 = 1024;
 constexpr uint32_t UNO_1000 = 1000;
 constexpr uint32_t UNO_500 = 500;
@@ -75,11 +75,11 @@ enum AccMsgSentResult {
  * @brief Header of message
  */
 struct AccMsgHeader {
-    int16_t type = 0;     /* data type or opCode */
-    int16_t result = 0;   /* result for response */
-    uint32_t bodyLen = 0; /* length of data */
-    uint32_t seqNo = 0;   /* seqNo */
-    uint32_t crc = 0;     /* reserved crc */
+    int16_t type = 0;   /* data type or opCode */
+    int16_t result = 0; /* result for response */
+    uint32_t bodyLen = 0;
+    uint32_t seqNo = 0;
+    uint32_t crc = 0; /* reserved crc */
 
     AccMsgHeader() = default;
 
@@ -100,27 +100,27 @@ struct AccMsgHeader {
  * @brief Common server options shared by TCP and HTTP
  */
 struct AccCommonServerOptions {
-    std::string listenIp;                    /* listen ip */
-    uint16_t listenPort = 9966L;             /* listen port */
-    uint16_t workerCount = UNO_2;            /* number of worker threads */
-    int16_t workerThreadPriority = 0;        /* priority of worker threads */
-    int16_t workerPollTimeoutMs = UNO_500;   /* epoll timeout */
-    int16_t workerStartCpuId = -1;           /* start cpu id of workers */
-    uint16_t linkSendQueueSize = UNO_128;    /* send queue size */
-    uint16_t keepaliveIdleTime = UNO_32;     /* tcp keepalive idle time */
-    uint16_t keepaliveProbeTimes = UNO_7;    /* tcp keepalive probe times */
+    std::string listenIp;
+    uint16_t listenPort = 9966L;
+    uint16_t workerCount = UNO_2;
+    int16_t workerThreadPriority = 0;
+    int16_t workerPollTimeoutMs = UNO_500;
+    int16_t workerStartCpuId = -1;
+    uint16_t linkSendQueueSize = UNO_128;
+    uint16_t keepaliveIdleTime = UNO_32; /* tcp keepalive idle time */
+    uint16_t keepaliveProbeTimes = UNO_7;
     uint16_t keepaliveProbeInterval = UNO_2; /* tcp keepalive probe interval */
-    bool reusePort = true;                   /* reuse listen port */
-    bool enableListener = false;             /* start listener or not */
-    uint32_t maxWorldSize = UNO_1024;        /* max client number */
+    bool reusePort = true;
+    bool enableListener = false;
+    uint32_t maxWorldSize = UNO_1024; /* max client number */
 };
 
 /**
  * @brief Options of Tcp Server, required when start a tcp server
  */
 struct AccTcpServerOptions : public AccCommonServerOptions {
-    int16_t magic = 0;   /* magic number */
-    int16_t version = 0; /* version */
+    int16_t magic = 0;
+    int16_t version = 0;
 };
 
 /**
@@ -155,8 +155,8 @@ struct AccTlsOption {
     std::string tlsCaPath;            /* ca file path */
     std::set<std::string> tlsCaFile;  /* paths of ca */
     std::set<std::string> tlsCrlFile; /* path of crl file */
-    std::string tlsPk;                /* private key */
-    std::string tlsPkPwd;             /* private key password, required, encrypt or plain both allowed */
+    std::string tlsPk;
+    std::string tlsPkPwd; /* private key password, required, encrypt or plain both allowed */
 
     AccTlsOption() : enableTls(false) {}
 };

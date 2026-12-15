@@ -48,7 +48,6 @@ using ock::mf::aicpu::RdmaMemoryRegionCache;
 using ock::mf::aicpu::HYBM_RDMA_SPARSE_FLAG;
 using ock::mf::aicpu::HYBM_RDMA_SPARSE_CAPACITY;
 
-// ============================================================================
 // AICPU-side native RoCE data path (A2/A3, 910B / 910_93).
 //
 //   host  : 传入专用 doorbell ACL 流的 sqId/streamId 与 doorbell 寄存器地址
@@ -58,7 +57,6 @@ using ock::mf::aicpu::HYBM_RDMA_SPARSE_CAPACITY;
 //   device: 把 WRITE_VALUE / RDMA_DB_SEND SQE 写进该 SQ，并用
 //           halSqCqConfig(DRV_SQCQ_PROP_SQ_TAIL) 推进 SQ tail（算子侧敲铃）
 //   host  : 只等待硬件 notify（cq_cstm=0：CQ 归 hccp，调用方无法轮询）
-// ============================================================================
 
 namespace {
 

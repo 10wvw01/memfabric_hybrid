@@ -24,9 +24,6 @@ namespace ock {
 namespace acc {
 using LinkBrokenHandlerInner = std::function<int32_t(const AccTcpLinkDefaultPtr &link)>;
 
-/*
- * Worker is for epoll event from connection sockets
- */
 class AccTcpWorker : public AccReferable {
 public:
     explicit AccTcpWorker(AccTcpWorkerOptions options) : options_(std::move(options)) {}
@@ -80,17 +77,16 @@ private:
     }
 
 private:
-    int epollFD_ = -1;      /* epoll fd */
-    bool needStop_ = false; /* if the worker need to be stopped */
+    int epollFD_ = -1;
+    bool needStop_ = false;
     AccNewReqHandler newRequestHandle_ = nullptr;
     AccReqSentHandler requestSentHandle_ = nullptr;
     LinkBrokenHandlerInner linkBrokenHandle_ = nullptr;
 
-    /* non-hot variables */
     std::mutex mutex_;
-    AccTcpWorkerOptions options_;      /* worker options */
-    std::atomic<bool> started_{false}; /* if the worker started */
-    std::thread epollThread_;          /* thread */
+    AccTcpWorkerOptions options_;
+    std::atomic<bool> started_{false};
+    std::thread epollThread_;
     std::atomic<bool> threadStarted_{false};
 
     /* iterStartUs_ 为本轮迭代起始时刻(us)，0 表示尚未进入首轮；由 worker 线程写、判定线程读 */

@@ -74,10 +74,6 @@ protected:
     }
 };
 
-/**
-* Mmap_RemoteSlice_SucceedsAndSkipsLocal
-*  - 远端可达时完成映射；本 rank 记录跳过。
-*/
 TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
 {
     MemSegmentOptions opt{};
@@ -139,10 +135,6 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     EXPECT_EQ(vaManager.TransformVa(remote.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
 }
 
-/**
-* Mmap_MapFailure_RollsBackVaInfo
-*  - 后续 HalMemMap 失败时，已登记的外部 VA 应回滚。
-*/
 TEST_F(HybmVmmBasedSegmentTest, Mmap_MapFailure_RollsBackVaInfo)
 {
     MemSegmentOptions opt{};
@@ -369,17 +361,12 @@ TEST_F(HybmVmmBasedSegmentTest, ValidateOptions_Hbm_Passes)
     EXPECT_EQ(seg.ValidateOptions(), BM_OK);
 }
 
-// 空析构不崩溃
 TEST_F(HybmVmmBasedSegmentTest, Destroy_NoCrash)
 {
     MemSegmentOptions opts;
     opts.segType = HYBM_MST_HBM;
     HybmVmmBasedSegment seg(opts, 0);
 }
-
-// =========================
-// ValidateOptions / ReleaseSliceMemory / MemoryInRange 错误分支
-// =========================
 
 TEST_F(HybmVmmBasedSegmentTest, ValidateOptions_ErrorBranches)
 {

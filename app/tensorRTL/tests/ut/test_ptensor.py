@@ -10,7 +10,6 @@ from tensor_rtl.core.ptensor import PTensor, PTensorSet
 class TestPTensor(unittest.TestCase):
     def test_ptensor_validate_params_valid(self):
         """Test PTensor validation with valid parameters"""
-        # Mock distributed environment
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
                 tensor = torch.randn(4, 4)
@@ -20,7 +19,7 @@ class TestPTensor(unittest.TestCase):
                         dtype=torch.float32,
                         ndim=2,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=(16, 4),  # (4*4, 4) = (16, 4)
+                        global_size=(16, 4),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
@@ -168,7 +167,7 @@ class TestPTensor(unittest.TestCase):
                         global_size=(4, 4),
                         shard_dim=0,
                         rank=0,
-                        backend='nccl',  # Invalid backend
+                        backend='nccl',
                     )
                     self.fail("Expected ValueError was not raised")
                 except ValueError as e:
@@ -248,7 +247,7 @@ class TestPTensor(unittest.TestCase):
                         dtype=torch.float32,
                         ndim=2,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=(16, 4),  # 4*4=16, 4=4
+                        global_size=(16, 4),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
@@ -268,7 +267,7 @@ class TestPTensor(unittest.TestCase):
                         dtype=torch.float32,
                         ndim=2,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=(4, 16),  # 4=4, 4*4=16
+                        global_size=(4, 16),
                         shard_dim=1,
                         rank=0,
                         backend='hccl',
@@ -287,7 +286,7 @@ class TestPTensor(unittest.TestCase):
                         tensor=tensor,
                         dtype=torch.float32,
                         ndim=2,
-                        device_mesh=[],  # Empty device mesh
+                        device_mesh=[],
                         global_size=(4, 4),
                         shard_dim=0,
                         rank=0,
@@ -295,7 +294,6 @@ class TestPTensor(unittest.TestCase):
                     )
                     logging.info("[PTensor][VALIDATION] empty device_mesh test passed")
                 except Exception as e:
-                    # Empty device mesh might be valid in some cases, but let's see
                     logging.info(f"[PTensor][VALIDATION] empty device_mesh test result: {e}")
 
 
@@ -304,7 +302,6 @@ class TestPTensorSet(unittest.TestCase):
         """Test transfer_map method with empty update_map"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instances with correct parameters
                 tensor1 = torch.tensor([1, 2, 3])
                 try:
                     ptensor1 = PTensor(
@@ -312,16 +309,14 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor1.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
                     )
 
-                    # Create a PTensorSet instance
                     ptensor_set = PTensorSet(ptensor_list=[ptensor1])
 
-                    # Test transfer_map method with empty update_map
                     ptensor_set.transfer_map([])
                     logging.info("[PTensorSet][VALIDATION] empty update_map test passed")
                 except Exception as e:
@@ -331,7 +326,6 @@ class TestPTensorSet(unittest.TestCase):
         """Test transfer_map method with single PTensor in set"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instances with correct parameters
                 tensor1 = torch.tensor([1, 2, 3])
                 try:
                     ptensor1 = PTensor(
@@ -339,16 +333,14 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor1.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
                     )
 
-                    # Create a PTensorSet instance with single PTensor
                     ptensor_set = PTensorSet(ptensor_list=[ptensor1])
 
-                    # Test transfer_map method
                     ptensor_set.transfer_map([[0, 1]])
                     logging.info("[PTensorSet][VALIDATION] single PTensor test passed")
                 except Exception as e:
@@ -358,7 +350,6 @@ class TestPTensorSet(unittest.TestCase):
         """Test transfer_map method with multiple PTensors in set"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instances with correct parameters
                 tensor1 = torch.tensor([1, 2, 3])
                 tensor2 = torch.tensor([4, 5, 6])
                 try:
@@ -367,7 +358,7 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor1.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
@@ -377,16 +368,14 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor2.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
                     )
 
-                    # Create a PTensorSet instance with multiple PTensors
                     ptensor_set = PTensorSet(ptensor_list=[ptensor1, ptensor2])
 
-                    # Test transfer_map method
                     ptensor_set.transfer_map([[0, 1]])
                     logging.info("[PTensorSet][VALIDATION] multiple PTensors test passed")
                 except Exception as e:
@@ -396,7 +385,6 @@ class TestPTensorSet(unittest.TestCase):
         """Test collect_tensor method with multiple PTensors in set"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instances with correct parameters
                 tensor1 = torch.tensor([1, 2, 3])
                 tensor2 = torch.tensor([4, 5, 6])
                 try:
@@ -405,7 +393,7 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor1.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
@@ -415,16 +403,14 @@ class TestPTensorSet(unittest.TestCase):
                         dtype=tensor2.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='hccl',
                     )
 
-                    # Create a PTensorSet instance with multiple PTensors
                     ptensor_set = PTensorSet(ptensor_list=[ptensor1, ptensor2])
 
-                    # Test transfer_map method
                     ptensor_set.transfer_map([[0, 1]])
                     tensor_list = ptensor_set.collect_tensor()
                     logging.info("[PTensorSet][VALIDATION] collect tensors test passed")
@@ -437,7 +423,6 @@ class TestMFBackendTransferMap(unittest.TestCase):
         """Test transfer_map method with MF backend for single PTensor"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instance with MF backend
                 tensor = torch.tensor([1, 2, 3])
                 try:
                     ptensor = PTensor(
@@ -445,16 +430,13 @@ class TestMFBackendTransferMap(unittest.TestCase):
                         dtype=tensor.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='mf',
                     )
 
-                    # Test transfer_map method - only call public interface
-                    # Create a PTensorSet instance with single PTensor
                     ptensor_set = PTensorSet(ptensor_list=[ptensor])
-                    # Test transfer_map method
                     ptensor_set.transfer_map([[0, 1]])
                     logging.info("[PTensor][VALIDATION] MF backend single PTensor test passed")
                 except Exception as e:
@@ -464,7 +446,6 @@ class TestMFBackendTransferMap(unittest.TestCase):
         """Test transfer_map method with multiple PTensors in set using MF backend"""
         with patch('torch.distributed.get_world_size', return_value=4):
             with patch('torch.distributed.get_rank', return_value=0):
-                # Create PTensor instances with MF backend
                 tensor1 = torch.tensor([1, 2, 3])
                 tensor2 = torch.tensor([4, 5, 6])
                 try:
@@ -473,7 +454,7 @@ class TestMFBackendTransferMap(unittest.TestCase):
                         dtype=tensor1.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='mf',
@@ -483,16 +464,14 @@ class TestMFBackendTransferMap(unittest.TestCase):
                         dtype=tensor2.dtype,
                         ndim=1,
                         device_mesh=[0, 1, 2, 3],
-                        global_size=torch.Size([12]),  # 3 * 4 = 12
+                        global_size=torch.Size([12]),
                         shard_dim=0,
                         rank=0,
                         backend='mf',
                     )
 
-                    # Create a PTensorSet instance with multiple PTensors using MF backend
                     ptensor_set = PTensorSet(ptensor_list=[ptensor1, ptensor2])
 
-                    # Test transfer_map method - only call public interface
                     ptensor_set.transfer_map([[0, 1]])
                     logging.info("[PTensorSet][VALIDATION] MF backend multiple PTensors test passed")
                 except Exception as e:

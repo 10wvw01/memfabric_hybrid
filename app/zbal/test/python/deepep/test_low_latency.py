@@ -68,7 +68,6 @@ def test(
     topk_idx_cpu = topk_idx.cpu()
     topk_weights_cpu = topk_weights.cpu()
 
-    # Check dispatch correctness
     do_check = True
     return_recv_hook = False
     hash_value, num_times = 0, 0
@@ -206,7 +205,6 @@ def test(
             out=out,
         )
 
-    # Calculate bandwidth
     num_dispatch_bytes_per_sel = quant_dispatch_bytes_per_sel[quant_type]
     num_combine_bytes_per_sel = num_bf16_bytes
     num_dispatch_comm_bytes, num_combine_comm_bytes = 0, 0
@@ -215,7 +213,6 @@ def test(
         num_dispatch_comm_bytes += num_dispatch_bytes_per_sel * num_selections
         num_combine_comm_bytes += num_combine_bytes_per_sel * num_selections
 
-    # Dispatch + combine testing
     avg_t, min_t, max_t = bench(partial(test_func, zero_copy=False, return_recv_hook=False))
     logging.info(
         f"[rank {rank}] Dispatch + combine bandwidth: "
@@ -224,7 +221,6 @@ def test(
         f"max_t={max_t * 1e6:.2f} us"
     )
 
-    # Separate profiling
     # return_recv_hook=True is not supported now
     for return_recv_hook in (False,):
         enable_neg_one = int(os.getenv("MOE_ENABLE_TOPK_NEG_ONE", 0))

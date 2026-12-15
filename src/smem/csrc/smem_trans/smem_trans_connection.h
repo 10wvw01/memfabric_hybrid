@@ -39,7 +39,7 @@ struct WorkerUniqueId {
     ock::mf::net_addr_t address{};
     uint32_t pid{0};
     uint16_t port{0};
-    uint16_t reserved{0}; // used in join
+    uint16_t reserved{0};
 };
 
 using WorkerId = std::array<uint8_t, sizeof(WorkerUniqueId)>;
@@ -106,15 +106,6 @@ using RankAllocCb = std::function<Result(const std::string &, uint32_t &)>;
 // (store link broken / uninit).
 using RankReleaseCb = std::function<void(const std::string &)>;
 
-/*
- * One transfer connection to a remote store (or to the local store server via the
- * self connection). Borrows the entry-owned hybm entity (send entity for actively
- * created connections, recv entity for the self connection), the auto-ranked
- * client store and the group manager callbacks of that store. Every remote peer
- * (group member) gets its own locally-allocated override-rank window so that
- * peers' slices never collide inside the entity; imports are mapped via
- * HYBM_IMPORT_RANK_ENCODE flags and recycled per member on leave.
- */
 class SmemTransConnection : public SmReferable {
 public:
     explicit SmemTransConnection(const smem_trans_config_t &config, const std::string &name,
@@ -172,19 +163,15 @@ private:
     // so BatchSyncTransfer with the self uniqueId can transform registered addresses to gva
     void RecordSelfSlice(const void *sliceVa, uint64_t sliceSize, uint64_t gva) noexcept;
 
-    // Convert a WorkerId to the peer's unique-id string (ip:port)
     std::string WorkerIdToUniqueId(const WorkerId &id) const noexcept;
 
-    // Group-manager callback plumbing (extracted to keep SetupGroupManagerCallbacks small)
     int RegisterAsyncCallbacks(SmemGroupCommandAsyncDispatcher *asyncMgr) noexcept;
     int RegisterExecutorCallbacks(SmemGroupManagerClient *executor, SmemGroupCommandAsyncDispatcher *asyncMgr) noexcept;
 
-    // Parse a peer's baseInfo/externalInfo into exchange info (shared by whitelist/establish paths)
     bool ParsePeerEntity(const RankFullInfo &peer, SmemTransExchangeInfo &entityInfo, smem_trans_role_t &role,
                          WorkerId &id) noexcept;
     int ParsePeerSlices(const RankFullInfo &peer, std::vector<SmemTransExchangeInfo> &slices,
                         std::vector<LocalMapAddress> &local) noexcept;
-    // Per-peer import/dedup/record for the establish path (extracted from OnEstablishConnection)
     int ImportPeerInfo(const RankFullInfo &peer) noexcept;
     int ParseAddSlicesPayload(const MultiBytes &newSlices, uint32_t extendingRankId,
                               std::vector<hybm_exchange_info> &hybmInfos, std::vector<LocalMapAddress> &local) noexcept;
@@ -216,8 +203,8 @@ private:
     };
 
     std::mutex rankMutex_;
-    std::unordered_map<uint32_t, PeerWindow> peerOverrideRanks_; /* group rank -> 对端窗口 */
-    RankAllocCb rankAlloc_;                                      /* entry 级 override rank 分配回调 */
+    std::unordered_map<uint32_t, PeerWindow> peerOverrideRanks_;
+    RankAllocCb rankAlloc_;
     RankReleaseCb rankRelease_; /* 仅 self connection 注入：对端离开本组时归还引用 */
 
     const std::string name_; /* local unique id, format: ip:port */

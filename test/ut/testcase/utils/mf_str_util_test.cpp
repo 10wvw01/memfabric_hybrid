@@ -26,9 +26,6 @@ public:
     void TearDown() override {}
 };
 
-// ============================================================
-// StrUtil::StrTrim
-// ============================================================
 TEST_F(MFStrUtilTest, StrTrim_Empty)
 {
     EXPECT_EQ(StrUtil::StrTrim(""), "");
@@ -54,9 +51,6 @@ TEST_F(MFStrUtilTest, StrTrim_NoSpaces)
     EXPECT_EQ(StrUtil::StrTrim("hello"), "hello");
 }
 
-// ============================================================
-// StrUtil::Split
-// ============================================================
 TEST_F(MFStrUtilTest, Split_Basic)
 {
     auto parts = StrUtil::Split("a,b,c", ',');
@@ -88,9 +82,6 @@ TEST_F(MFStrUtilTest, Split_TrailingDelimiter)
     EXPECT_EQ(parts[1], "b");
 }
 
-// ============================================================
-// StrUtil::StartWith
-// ============================================================
 TEST_F(MFStrUtilTest, StartWith_Exact)
 {
     EXPECT_TRUE(StrUtil::StartWith("hello", "hello"));
@@ -116,9 +107,6 @@ TEST_F(MFStrUtilTest, StartWith_DoesNotStart)
     EXPECT_FALSE(StrUtil::StartWith("world", "hello"));
 }
 
-// ============================================================
-// StrUtil::String2Uint
-// ============================================================
 TEST_F(MFStrUtilTest, String2Uint_Basic)
 {
     uint64_t val = 0;
@@ -198,9 +186,6 @@ TEST_F(MFStrUtilTest, String2Uint_ExceedsTypeMax)
     EXPECT_FALSE(StrUtil::String2Uint("65536", val));
 }
 
-// ============================================================
-// StrUtil::String2Int
-// ============================================================
 TEST_F(MFStrUtilTest, String2Int_Basic)
 {
     int64_t val = 0;
@@ -272,9 +257,6 @@ TEST_F(MFStrUtilTest, String2Int_MixedChars)
     EXPECT_FALSE(StrUtil::String2Int("123abc", val));
 }
 
-// ============================================================
-// StrUtil::GetNowTime
-// ============================================================
 TEST_F(MFStrUtilTest, GetNowTime_ReturnsNonZero)
 {
     auto t = StrUtil::GetNowTime();

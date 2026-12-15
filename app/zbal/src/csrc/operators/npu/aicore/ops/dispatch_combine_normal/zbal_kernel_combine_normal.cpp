@@ -107,7 +107,6 @@ int32_t ZBALOpCombineNormal(const zbal_tensor_info_t *srcTokens, const zbal_tens
     zbal_datatype_t srcDataType = static_cast<zbal_datatype_t>(srcTokens->dataType);
     zbal_datatype_t dstDataType = static_cast<zbal_datatype_t>(destTokens->dataType);
 
-    // launch kernel
     combine_normal<<<blockDim, nullptr, stream>>>(
         fftsAddr, metaAddr, srcTokensAddr, putOffsetAddr, topKWeightAddr, topkIndexAddr, sendTokensIndexAddr,
         balanceMatrixAddr, rank, numExperts, bs, hidden, topK, enableBalance, destTokensAddr, srcDataType, dstDataType);

@@ -49,16 +49,7 @@ class ConfigStoreBackend : public SmReferable {
 public:
     ~ConfigStoreBackend() noexcept override = default;
 
-    /**
-     * @brief Get backend implementation name
-     *
-     * @return Backend type identifier (e.g., "LocalMemory", "Etcd")
-     */
     [[nodiscard]] virtual std::string BackendName() const noexcept = 0;
-
-    // -------------------------------------------------------------------------
-    // Basic CRUD operations
-    // -------------------------------------------------------------------------
 
     /**
      * @brief Retrieve value associated with key
@@ -128,14 +119,7 @@ public:
      */
     [[nodiscard]] virtual StoreErrorCode Exist(const std::string &key) const noexcept = 0;
 
-    /**
-     * @brief Remove all data from backend
-     */
     virtual void Clear() noexcept = 0;
-
-    // -------------------------------------------------------------------------
-    // Capability queries
-    // -------------------------------------------------------------------------
 
     /**
      * @brief Check if backend is distributed
@@ -151,11 +135,8 @@ public:
      */
     [[nodiscard]] virtual bool SupportsTTL() const noexcept = 0;
 
-    // -------------------------------------------------------------------------
-    // Distributed Lock
     // Note: These are logical locks for distributed coordination, not mutex-style locks.
     // For local backends, these track lock names without providing actual mutual exclusion.
-    // -------------------------------------------------------------------------
 
     /**
      * @brief Acquire a distributed lock
@@ -255,11 +236,9 @@ public:
         }
     }
 
-    // Disable copy to prevent double-release
     DistributedLockGuard(const DistributedLockGuard &) = delete;
     DistributedLockGuard &operator=(const DistributedLockGuard &) = delete;
 
-    // Enable move
     DistributedLockGuard(DistributedLockGuard &&other) noexcept
         : backend_(std::move(other.backend_)), lockName_(std::move(other.lockName_)), isLocked_(other.isLocked_)
     {
@@ -269,7 +248,6 @@ public:
     DistributedLockGuard &operator=(DistributedLockGuard &&other) noexcept
     {
         if (this != &other) {
-            // Release current lock if held
             if (isLocked_ && backend_ != nullptr) {
                 backend_->ReleaseDistributedLock(lockName_);
             }
@@ -282,11 +260,6 @@ public:
         return *this;
     }
 
-    /**
-     * @brief Check if lock is currently held
-     *
-     * @return true if lock was successfully acquired and not yet released
-     */
     [[nodiscard]] bool IsLocked() const noexcept
     {
         return isLocked_;

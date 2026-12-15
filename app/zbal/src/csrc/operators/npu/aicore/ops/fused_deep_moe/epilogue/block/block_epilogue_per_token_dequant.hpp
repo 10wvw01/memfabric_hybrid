@@ -37,7 +37,6 @@ public:
     static constexpr uint32_t UB_STAGES = UB_STAGES_;
     static constexpr uint32_t EXEC_FLAG = EXEC_FLAG_;
 
-    // Data infos
     using ElementC = typename CType_::Element;
     using LayoutC = typename CType_::Layout;
     using ElementRawScale = ScaleType_;
@@ -48,7 +47,6 @@ public:
     using ElementD = typename DType_::Element;
     using LayoutD = typename DType_::Layout;
 
-    // Check data infos
     static_assert(std::is_same_v<ElementC, int32_t> &&
                       (std::is_same_v<ElementD, half> || std::is_same_v<ElementD, bfloat16_t>),
                   "The element type template parameters of BlockEpilogue are wrong");
@@ -57,12 +55,10 @@ public:
                       std::is_same_v<LayoutD, layout::RowMajor>,
                   "The layout template parameters of BlockEpilogue are wrong");
 
-    // Tile compute ops
     using TileRowBroadcastMul = TileRowBroadcastMul_;
     using TileBroadcastOneBlk = TileBroadcastOneBlk_;
     using TileOneBlkColumnBroadcastMul = TileOneBlkColumnBroadcastMul_;
 
-    // Tile copy
     using CopyGmToUbC = typename TileCopy_::CopyGmToUbC;
     using CopyGmToUbScale = typename TileCopy_::CopyGmToUbX;
     using CopyGmToUbPerTokenScale = typename TileCopy_::CopyGmToUbY;
@@ -277,7 +273,6 @@ public:
         }
 
         callback();
-        // Calculate the offset of the current block
         MatrixCoord blockShape = blockShapeMNK.GetCoordMN();
         MatrixCoord blockCoord = blockCoordMNK.GetCoordMN();
         MatrixCoord actualBlockShape = actualBlockShapeMNK.GetCoordMN();

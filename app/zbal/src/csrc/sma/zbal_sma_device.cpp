@@ -45,7 +45,6 @@ namespace device {
 using Blocks = std::set<DeviceBlock *, Comparison>;
 using StreamSet = ska::flat_hash_set<c10_npu::NPUStream>;
 
-// private funcs
 DeviceBlock *DeviceSMACachingAllocator::alloc_found_block(DeviceAllocParams params, size_t orig_size,
                                                           std::shared_ptr<c10::GatheredContext> context,
                                                           bool split_remainder, uint8_t allocator_type)
@@ -240,7 +239,7 @@ bool DeviceSMACachingAllocator::get_free_block(DeviceAllocParams &p)
     }
     p.block_ = *it;
     p.block_type_ = (*it)->block_type_;
-    (*it)->gc_count_ = 0; // Denote this block has been used
+    (*it)->gc_count_ = 0;
     pool.eraseBlock(p.block_type_, *it);
     return true;
 }
@@ -253,7 +252,6 @@ void DeviceSMACachingAllocator::garbage_collect_cached_blocks(const std::shared_
     // therefore should be of less overheads.
 
     size_t gc_threshold = static_cast<size_t>(SMAConfig::garbage_collection_threshold() * allowed_memory_maximum_);
-    // No need to trigger GC yet
     if (total_allocated_memory_ <= gc_threshold) {
         return;
     }
@@ -269,7 +267,6 @@ void DeviceSMACachingAllocator::garbage_collect_cached_blocks(const std::shared_
             ++freeable_block_count;
         }
     }
-    // No free-able blocks?
     if (freeable_block_count == 0) {
         return;
     }
@@ -279,12 +276,9 @@ void DeviceSMACachingAllocator::garbage_collect_cached_blocks(const std::shared_
         c10_npu::npuSynchronizeDevice(true);
     }
 
-    // Repeat GC until we reach reclaim > target size.
     bool block_freed = true;
     while (gc_reclaimed < target_size && block_freed && freeable_block_count > 0) {
-        // Free blocks exceeding this age threshold first.
         double age_threshold = total_age / freeable_block_count;
-        // Stop iteration if we can no longer free a block.
         block_freed = false;
 
         // Free blocks of > avg age. Don't stop upon reaching the target_size,
@@ -296,8 +290,8 @@ void DeviceSMACachingAllocator::garbage_collect_cached_blocks(const std::shared_
             if (!block->isSplit() && block->gc_count_ >= age_threshold) {
                 block_freed = true;
                 gc_reclaimed += block->size_;
-                total_age -= block->gc_count_; // Decrement the age
-                freeable_block_count--;        // One less block that can be freed
+                total_age -= block->gc_count_;
+                freeable_block_count--;
                 release_block(block, ctx);
 
                 ZBAL_LOG_DEBUG("SMACachingAllocator gc: free = " << block->size_
@@ -336,7 +330,6 @@ bool DeviceSMACachingAllocator::alloc_block(DeviceAllocParams &p, bool isRetry,
     }
 
     if (p.pool_->is_private_) {
-        // The block is for a NPU graph's PrivatePool.
         p.pool_->npuMalloc_count_++;
     }
 
@@ -399,7 +392,6 @@ bool DeviceSMACachingAllocator::release_available_cached_blocks(const DeviceAllo
             return false;
         }
     } else {
-        // free a single block large enough and return
         release_block(*it, ctx);
     }
     return true;
@@ -421,7 +413,6 @@ void DeviceSMACachingAllocator::release_block(DeviceBlock *block, const std::sha
     auto *pool = block->pool_;
 
     if (pool->is_private_) {
-        // The npuFreed block belonged to a NPU graph's PrivatePool.
         ZBAL_ASSERT(pool->npuMalloc_count_ > 0);
         pool->npuMalloc_count_--;
     }
@@ -456,8 +447,6 @@ void DeviceSMACachingAllocator::remove_block(DeviceBlock *block, const std::shar
 void DeviceSMACachingAllocator::release_pool(DeviceBlockPool &pool,
                                              const std::shared_ptr<c10::GatheredContext> &context, bool free_private)
 {
-    // Frees all non-split blocks
-    // skip private pool if not free_private
     if (!free_private && pool.is_private_) {
         return;
     }
@@ -495,9 +484,7 @@ bool DeviceSMACachingAllocator::release_cached_blocks(bool check_error,
     // outstanding events are returned to the pool.
     synchronize_and_free_events(check_error, context);
 
-    // Free all non-split cached blocks, including graph pools which use_count is down to 0
     release_pool(default_pool_, context, false);
-    // Free all free-able graph pools
     for (auto it = graph_defers_.graph_pools_freeable_.begin(); it != graph_defers_.graph_pools_freeable_.end();) {
         // See notifyCaptureDestroy for the strategy here.
         ZBAL_ASSERT(it->second->use_count_ == 0);
@@ -528,7 +515,6 @@ void DeviceSMACachingAllocator::synchronize_and_free_events(bool check_error,
 
 void DeviceSMACachingAllocator::insert_events(DeviceBlock *block)
 {
-    // insert events ctx guard
     int pre_device = -1;
     c10_npu::GetDevice(&pre_device);
     aclrtContext compiler_ctx = aclrtContext();
@@ -631,7 +617,6 @@ void DeviceSMACachingAllocator::update_stat_array(StatArray &stat_array, int64_t
         stat_types, [&stat_array, amount, this](size_t stat_type) { update_stat(stat_array[stat_type], amount); });
 }
 
-// public funcs
 void DeviceSMACachingAllocator::releaseAndFreeEvents()
 {
     std::unique_lock<std::recursive_mutex> lock(mutex_);
@@ -678,16 +663,9 @@ DeviceBlock *DeviceSMACachingAllocator::malloc(int device, size_t orig_size, acl
     }
 
     if (ZBAL_LIKELY(graph_defers_.captures_underway_.empty())) {
-        // Processes end-of-life events for outstanding allocations used on
-        // multiple streams (checks if their NPU-side uses are complete and
-        // recycles their memory if so)
-        //
         // Q. Why skip process_events if a capture might be underway?
         // A. process_events involves npuEventQueries, illegal during NPU graph
         //    capture.
-        //    Dumb simple solution: defer reclaiming these allocations until after
-        //    capture. Cross-stream memory use is uncommon, so the deferral's
-        //    effect on memory use during capture should be small.
         process_events(context);
     }
     auto size = round_size(orig_size);
@@ -697,25 +675,19 @@ DeviceBlock *DeviceSMACachingAllocator::malloc(int device, size_t orig_size, acl
 
     DeviceAllocParams params(device, size, stream, &pool, alloc_size, block_type);
 
-    // First, try to get a block from the existing pool.
     bool block_found = get_free_block(params);
-    // Can't reuse an existing block; try to get a new one.
     if (!block_found) {
-        // Do garbage collection if the flag is set.
         if (ZBAL_UNLIKELY(set_fraction_ && SMAConfig::garbage_collection_threshold() > 0.0)) {
             garbage_collect_cached_blocks(context, lock);
         }
-        // Attempt allocate
         block_found =
             alloc_block(params, false, context, lock) ||
-            // Free enough available cached blocks to satisfy alloc and retry alloc.
             (release_available_cached_blocks(params, context, lock) && alloc_block(params, false, context, lock));
     }
 
     if (!block_found && ZBAL_UNLIKELY(graph_defers_.captures_underway_.empty())) {
         ZBAL_LOG_WARN("Get a block from the existing pool failed. "
                       "Try to free cached blocks and reallocate. This warning log can be ignored.");
-        // Free all non-split cached blocks and retry alloc.
         {
             UnlockGuard guard(lock);
             // Make sure taskqueue is empty, then execute release_cached_blocks
@@ -872,8 +844,6 @@ void DeviceSMACachingAllocator::releasePool(c10_npu::MempoolId_t mempool_id)
     auto uc = --(it->second->use_count_);
     ZBAL_ASSERT(uc >= 0);
     if (uc == 0) {
-        // Allows free_cached_blocks to begin npuFreeing this pool's memory,
-        // and makes sure this pool wasn't somehow made freeable already.
         // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
         bool inserted = graph_defers_.graph_pools_freeable_.insert({mempool_id, it->second.get()}).second;
         ZBAL_ASSERT(inserted);

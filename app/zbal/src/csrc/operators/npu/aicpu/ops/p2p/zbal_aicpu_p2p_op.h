@@ -62,7 +62,6 @@ public:
         volatile uint8_t *buf = AicpuWorkspace::CoreRingBuf(workspace, 0);
         volatile uint64_t *scratch = reinterpret_cast<volatile uint64_t *>(buf + rbSize - 16);
 
-        /* 1. Write sendBuf GVA + sentinel → peer */
         scratch[0] = op.sendBuf;
         scratch[1] = 0x1U;
         /* Flush scratch so SDMA reads correct sendBuf GVA + sentinel values.
@@ -90,7 +89,6 @@ public:
             AicpuMemBarrier();
         }
 
-        /* 2. Poll local ack[peer] */
         int ret = 0;
         volatile uint64_t *ackBase = reinterpret_cast<volatile uint64_t *>(op.exchangeGva + ackOff);
         bool got = false;
@@ -106,7 +104,6 @@ public:
             ret = ERR_WAIT_TIMEOUT;
         }
 
-        /* 3. Clear local ack[peer] */
         if (ret == 0) {
             ackBase[peer * ZBAL_AICPU_EXCHANGE_STRIDE] = 0;
             uintptr_t fa =

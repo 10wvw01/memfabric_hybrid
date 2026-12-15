@@ -77,7 +77,6 @@ Result AccTcpServerDefault::Start(const AccTcpServerOptions &opt, const AccTlsOp
         return result;
     }
 
-    /* start listener secondly */
     result = StartListener();
     if (result != ACC_OK) {
         StopAndCleanDelayCleanup();
@@ -113,11 +112,8 @@ void AccTcpServerDefault::Stop()
         return;
     }
 
-    /* stop listener firstly */
     StopAndCleanListener();
-    /* stop workers secondly */
     StopAndCleanWorkers();
-    /* stop delay cleanup */
     StopAndCleanDelayCleanup();
 
     StopAndCleanSSLHelper();
@@ -130,11 +126,8 @@ void AccTcpServerDefault::StopAfterFork()
         return;
     }
 
-    /* stop listener firstly */
     StopAndCleanListener(true);
-    /* stop workers secondly */
     StopAndCleanWorkers(true);
-    /* stop delay cleanup */
     StopAndCleanDelayCleanup(true);
 
     StopAndCleanSSLHelper(true);
@@ -417,7 +410,6 @@ Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const Acc
         newLink->EnableNonBlocking();
     }
     {
-        /* check and add new link into map */
         std::lock_guard<std::mutex> guard(mutex_);
         if (!started_) {
             LOG_WARN("The server is being destroyed or has been destroyed. can't receive new connection.");
@@ -431,14 +423,12 @@ Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const Acc
             return ACC_ERROR;
         }
 
-        /* added to worker */
         result = worker->AddLink(newLink, EPOLLIN | EPOLLOUT | EPOLLET);
         if (UNLIKELY(result != ACC_OK)) {
             WorkerLinkCntUpdate(workIndex);
             return result;
         }
 
-        /* emplace map */
         connectedLinks_.emplace(newLink->Id(), newLink);
     }
 
@@ -447,13 +437,8 @@ Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const Acc
 
 uint64_t AccTcpServerDefault::GetWorkerUnobservableMs(uint32_t workerIdx) const
 {
-    /* 查询可能与 StopAndCleanWorkers 的 clear 并发（clear 会释放 worker 对象），故读侧须持
-       workersMutex_ 叶子锁；不复用 mutex_ 以避免与断链回调路径上的长持锁相互牵连 */
     std::lock_guard<std::mutex> workersGuard(workersMutex_);
     if (workerIdx >= workers_.size()) {
-        /* 本函数位于心跳巡检热路径上（按每条心跳记录调用）：服务停止时 workers_ 已被 clear、
-           或 worker 列表变更后会持续命中越界，属可预期的过渡态。若按次打 WARN 会形成日志风暴，
-           故进程内仅在首次出现时提示一次。 */
         static std::atomic<bool> invalidWorkerIdxReported{false};
         bool expected = false;
         if (invalidWorkerIdxReported.compare_exchange_strong(expected, true)) {
@@ -516,7 +501,6 @@ void AccTcpServerDefault::WorkerLinkCntUpdate(uint32_t workerIdx)
 }
 
 namespace {
-// 依据对端 ip:port 构造 URL，IPv6 需加方括号，保证解析出的地址族与对端一致。
 std::string BuildPeerUrl(const std::string &ip, uint16_t port)
 {
     if (ip.find(':') != std::string::npos && (ip.empty() || ip.front() != '[')) {
@@ -550,7 +534,7 @@ Result AccTcpServerDefault::ConnectToPeerServer(const std::string &peerIp, uint1
 
     int flags = 1;
     setsockopt(tmpFD, SOL_TCP, TCP_NODELAY, reinterpret_cast<void *>(&flags), sizeof(flags));
-    int synCnt = 1; /* Set connect() retry time for quick connect */
+    int synCnt = 1;
     setsockopt(tmpFD, IPPROTO_TCP, TCP_SYNCNT, &synCnt, sizeof(synCnt));
 
     uint32_t timesRetried = 0;
@@ -689,7 +673,6 @@ Result AccTcpServerDefault::LinkReceive(AccRef<AccTcpLinkComplexDefault> &tmpLin
 Result AccTcpServerDefault::Handshake(int &tmpFD, const AccConnReq &connReq, const std::string &ipAndPort,
                                       AccTcpLinkComplexPtr &newLink)
 {
-    /* send connection request */
     auto result = SocketSendNoSignal(tmpFD, reinterpret_cast<const void *>(&connReq), sizeof(connReq));
     if (result != sizeof(connReq)) {
         LOG_ERROR("Failed to send connecting handshake to " << ipAndPort << ", errno " << errno);
@@ -734,7 +717,6 @@ Result AccTcpServerDefault::Handshake(int &tmpFD, const AccConnReq &connReq, con
         tmpLink->EnableNonBlocking();
     }
     {
-        /* check and add new link into map */
         std::lock_guard<std::mutex> guard(mutex_);
         auto iter = connectedLinks_.find(tmpLink->Id());
         if (iter != connectedLinks_.end()) {
@@ -744,14 +726,12 @@ Result AccTcpServerDefault::Handshake(int &tmpFD, const AccConnReq &connReq, con
         }
 
         auto linkDefault = AccConvert<AccTcpLinkComplexDefault, AccTcpLinkDefault>(tmpLink);
-        /* added to worker */
         result = worker->AddLink(linkDefault, EPOLLIN | EPOLLOUT | EPOLLET);
         if (UNLIKELY(result != ACC_OK)) {
             WorkerLinkCntUpdate(workIndex);
             return result;
         }
 
-        /* emplace map */
         connectedLinks_.emplace(tmpLink->Id(), linkDefault);
     }
 
@@ -818,8 +798,6 @@ Result AccTcpServerDefault::ReleaseLink(const AccTcpLinkComplexPtr &link)
         }
     }
 
-    // 复用既有断链路径：Break -> 清理排队消息 -> 回调上层 LinkBrokenHandler（业务侧簿记）->
-    // RemoveLink（递减 worker 引用）/ delayCleanup / connectedLinks_ 摘除
     Result ret = HandleLinkBroken(AccTcpLinkDefaultPtr(defaultLink));
 
     // 清理完再关 fd，立即向对端发 FIN 让其感知并重连。顺序不能反：Close() 会把 established_ 置 0，

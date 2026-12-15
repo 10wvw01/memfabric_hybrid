@@ -32,7 +32,7 @@ public:
         Instance().CleanupLibrary();
     }
 
-    static VendorApiImpl *Api() // use VendorApi::Api()->func()
+    static VendorApiImpl *Api()
     {
         static VendorApiImpl *const api = LoadInstance();
         return api;

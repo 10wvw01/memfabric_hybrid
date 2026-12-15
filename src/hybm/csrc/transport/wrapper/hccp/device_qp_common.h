@@ -31,7 +31,6 @@ namespace device {
         (const type *)(const void *)((const char *)__mptr - offsetof(type, member)); \
     })
 
-// 注册内存结果结构体
 struct RegMemResult {
     uint64_t address;
     uint64_t size;

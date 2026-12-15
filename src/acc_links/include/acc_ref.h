@@ -34,7 +34,6 @@ public:
 
     inline void DecreaseRef()
     {
-        // delete itself if reference count equal to 0
         if (__sync_sub_and_fetch(&mRefCount, 1) == 0) {
             delete this;
         }
@@ -44,20 +43,14 @@ protected:
     int32_t mRefCount = 0;
 };
 
-/**
- * @brief Smart ptr class
- */
 template<typename T>
 class AccRef {
 public:
-    /* constructor */
     AccRef() noexcept = default;
 
-    /* dont fix: can't be explicit */
+    // Existing callers initialize AccRef from a raw pointer using implicit conversion.
     AccRef(T *newObj) noexcept
     {
-        // if new obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (newObj != nullptr) {
             newObj->IncreaseRef();
             mObj = newObj;
@@ -66,21 +59,14 @@ public:
 
     AccRef(const AccRef<T> &other) noexcept
     {
-        // if other's obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (other.mObj != nullptr) {
             other.mObj->IncreaseRef();
             mObj = other.mObj;
         }
     }
 
-    AccRef(AccRef<T> &&other) noexcept : mObj(std::__exchange(other.mObj, nullptr))
-    {
-        // move constructor
-        // since this mObj is null, just exchange
-    }
+    AccRef(AccRef<T> &&other) noexcept : mObj(std::__exchange(other.mObj, nullptr)) {}
 
-    // de-constructor
     ~AccRef()
     {
         if (mObj != nullptr) {
@@ -88,7 +74,6 @@ public:
         }
     }
 
-    // operator =
     inline AccRef<T> &operator=(T *newObj)
     {
         this->Set(newObj);
@@ -115,7 +100,6 @@ public:
         return *this;
     }
 
-    // equal operator
     inline bool operator==(const AccRef<T> &other) const
     {
         return mObj == other.mObj;
@@ -136,7 +120,6 @@ public:
         return mObj != other;
     }
 
-    // get operator and set
     inline T *operator->() const
     {
         return mObj;

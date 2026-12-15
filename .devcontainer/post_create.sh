@@ -9,31 +9,8 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-# =============================================================================
-# post_create.sh — MemFabric Dev Container bootstrap
-# =============================================================================
-# This script runs once after the container is created.  It:
-#   1. Initializes git submodules (third-party test dependencies).
-#   2. Installs Python dev / test dependencies.
-#   3. Verifies that the build toolchain is functional.
-#   4. Runs a quick CMake configure smoke test.
-#   5. Installs Go toolchain (for gitleaks hook) and pre-commit hooks.
-#
-# VS Code's `postCreateCommand` in devcontainer.json invokes this file.
-# Git submodule initialisation is performed in step 1 below (runs once
-# after container creation; re-run manually if you switch branches).
-#
-# IMPORTANT — working directory:
-#   Dev Containers run postCreateCommand in /workspaces/<repo-name> by default
-#   (the mount point of the project root).  This script uses the PROJECT_DIR
-#   variable, which resolves to the directory containing this .sh file's parent
-#   (i.e. the repo root).  No hardcoded paths.
-# =============================================================================
-
 set -euo pipefail
 
-# Resolve project root: the script lives at .devcontainer/post_create.sh,
-# so its grandparent is the repo root.  No dependency on $PWD.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
@@ -41,10 +18,6 @@ echo "============================================"
 echo " MemFabric Dev Container — Post-Create Setup"
 echo " Project dir: ${PROJECT_DIR}"
 echo "============================================"
-
-# ------------------------------------------------------------------
-# 1. third party development dependencies
-# ------------------------------------------------------------------
 
 
 echo "[1/5] Initializing git submodules …"
@@ -62,9 +35,6 @@ else
     fi
 fi
 
-# ------------------------------------------------------------------
-# 2. Python development dependencies
-# ------------------------------------------------------------------
 echo ""
 echo "[2/5] Installing Python development dependencies …"
 if [ -f "${SCRIPT_DIR}/requirements.txt" ]; then
@@ -75,9 +45,6 @@ else
     echo "  - requirements.txt not found — skipping."
 fi
 
-# ------------------------------------------------------------------
-# 3. Verify toolchain
-# ------------------------------------------------------------------
 echo ""
 echo "[3/5] Verifying build toolchain …"
 echo "  gcc:  $(gcc --version | head -1)"
@@ -88,9 +55,6 @@ echo "  python: $(python3 --version)"
 echo "  pip:  $(pip3 --version | head -1)"
 echo "  ✓ Toolchain ready."
 
-# ------------------------------------------------------------------
-# 4. (Optional) Quick CMake configure smoke-test
-# ------------------------------------------------------------------
 echo ""
 echo "[4/5] Quick CMake smoke test …"
 if [[ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ]]; then
@@ -110,9 +74,6 @@ cmake -S . -B /tmp/build-smoke \
 rm -rf /tmp/build-smoke
 echo "  ✓ CMake configure passed (smoke test)."
 
-# ------------------------------------------------------------------
-# 5. Install Go toolchain and pre-commit hooks
-# ------------------------------------------------------------------
 # pre-commit's golang language probes https://go.dev/dl/?mode=json to infer the
 # latest Go version; that endpoint is SSL-unstable on restricted networks, so
 # the gitleaks hook install fails.  A system `go` on PATH makes pre-commit use

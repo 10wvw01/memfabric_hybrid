@@ -22,7 +22,7 @@
 
 using namespace ZbalCam;
 namespace MoeDistributeCombineImpl {
-constexpr uint8_t BUFFER_NUM = 2; // multi-buf
+constexpr uint8_t BUFFER_NUM = 2;
 constexpr uint32_t STATE_OFFSET = 512;
 constexpr uint32_t STATE_SIZE = 1024 * 1024; // 1M
 constexpr uint32_t RANK_SIZE_ON_WIN_512 = 512 * 1024;
@@ -63,8 +63,8 @@ struct CombineCalcInfo {
     uint64_t winDataSizeOffset_;
     // GVA of each remote rank's combine workspace (lazy-loaded).
     uint64_t remoteCombineGva_[16];
-    uint32_t gvaLoadedMask_{0};  // bit r = 1 when remoteCombineGva_[r] is valid
-    GM_ADDR localCombineWs_{0};  // local combine workspace base
+    uint32_t gvaLoadedMask_{0}; // bit r = 1 when remoteCombineGva_[r] is valid
+    GM_ADDR localCombineWs_{0};
     int32_t gvaEpStateValue_{0}; // expected flag value for GVA ready check
 };
 
@@ -163,7 +163,7 @@ private:
     GlobalTensor<ExpandXType> rowTmpGlobal_;
     GM_ADDR workspaceGM_;
     GM_ADDR epWindowGM_;
-    GM_ADDR gmCombineWs_; // local combine workspace (replaces data window)
+    GM_ADDR gmCombineWs_;
     GM_ADDR epStatusSpaceGm_;
     GM_ADDR tpWindowGM_;
     GM_ADDR tpStatusSpaceGm_;
@@ -188,7 +188,7 @@ private:
     uint32_t tpWorldSize_{0};
     uint32_t epRankId_{0};
     uint32_t tpRankId_{0};
-    uint32_t coreIdx_{0}; // aiv id
+    uint32_t coreIdx_{0};
     uint32_t moeExpertNum_{0};
     uint32_t moeExpertPerRankNum_{0};
     uint32_t moeSendNum_{0}; // moeExpertPerRankNum_ * epWorldSize_
@@ -230,7 +230,7 @@ private:
     TBuf<> gmTpSendCountFloatBuf_;
     TBuf<> tokenBuf_;
     TBuf<> statusBuf_;
-    TBuf<> gatherMaskOutBuf_; // gather mask output buf
+    TBuf<> gatherMaskOutBuf_;
     TBuf<> gatherTmpBuf_;
     TBuf<> statusSumOutBuf_;
     TBuf<> xActMaskTBuf_;
@@ -250,7 +250,6 @@ __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::Init(
     coreIdx_ = GetBlockIdx();
     epRankId_ = tilingData->disGmmDeqSwigluQuantGmmDeqComInfo.epRankId;
 
-    // Store zbal contexts
     calcInfo_.epZbalContext_ = epCtx;
     calcInfo_.tpZbalContext_ = tpCtx;
 
@@ -304,7 +303,7 @@ __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::Init(
         static_cast<uint64_t>(axisMaxBs_) * static_cast<uint64_t>(axisH_) * static_cast<uint64_t>(sizeof(ExpandXType));
     winDataSizeOffset_ = 0ULL; // no longer used (was data window ping-pong offset)
     gmCombineWs_ = combineWs;
-    epWindowGM_ = combineWs; // local combine workspace replaces data window
+    epWindowGM_ = combineWs;
     epStatusSpaceGm_ = GetWinStateAddrByRankId(epRankId_, EP_DOMAIN);
     epStatusSpaceGlobalTensor_.SetGlobalBuffer((__gm__ float *)epStatusSpaceGm_);
     epDataOffsetOnWin_ =
@@ -350,7 +349,6 @@ __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::Init(
 template<TemplateMC2TypeClass>
 __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::InitStatusTargetSum()
 {
-    // ep state
     GlobalTensor<int32_t> selfStatusTensor;
     selfStatusTensor.SetGlobalBuffer((__gm__ int32_t *)(epStatusSpaceGm_ + SELF_STATE_OFFSET));
     __asm__ __volatile__("");
@@ -681,7 +679,7 @@ __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::PublishComb
     uint64_t myGva = reinterpret_cast<uint64_t>(gmCombineWs_);
     ub.SetValue(0, static_cast<uint32_t>(myGva & 0xFFFFFFFFULL));
     ub.SetValue(1, static_cast<uint32_t>((myGva >> 32) & 0xFFFFFFFFULL));
-    ub.SetValue(2, epStateValue_); // flag
+    ub.SetValue(2, epStateValue_);
     for (uint32_t i = 3; i < 8; i++)
         ub.SetValue(i, 0); // pad to 32B
     SyncFunc<AscendC::HardEvent::S_MTE3>();
@@ -702,7 +700,6 @@ __aicore__ inline void CamMoeDistributeCombine<TemplateMC2TypeFunc>::LoadRemoteG
         return;
     }
 
-    // Read GVA flag from the local state window.
     GM_ADDR gvaBase = GetZbalStateAddr(calcInfo_.epZbalContext_, epRankId_, COMBINE_GVA_OFFSET);
     AscendC::GlobalTensor<uint32_t> gvaGm;
     gvaGm.SetGlobalBuffer((__gm__ uint32_t *)gvaBase);

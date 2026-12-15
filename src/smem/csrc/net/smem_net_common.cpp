@@ -119,7 +119,6 @@ Result UrlExtraction::ExtractIpPortFromUrl(const std::string &url)
     std::string ipStr = parser->GetIp();
     std::string portStr = std::to_string(parser->GetPort());
 
-    /* covert port */
     long tmpPort = 0;
     if (!mf::StrUtil::String2Int<long>(portStr, tmpPort)) {
         SM_LOG_ERROR("Invalid url, portStr: " << portStr << " url: " << url);
@@ -133,7 +132,6 @@ Result UrlExtraction::ExtractIpPortFromUrl(const std::string &url)
         }
     }
 
-    /* set ip and port */
     ip = ipStr;
     port = tmpPort;
     return SM_OK;

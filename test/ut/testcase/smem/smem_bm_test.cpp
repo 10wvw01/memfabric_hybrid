@@ -60,7 +60,6 @@ const int32_t K_RANDOM_MULTIPLIER = 23;
 const int32_t K_RANDOM_INCREMENT = 17;
 const int32_t K_NEGATIVE_RATIO_DIVISOR = 3;
 
-// 测试用例公共常量：超时、容量、rank 数、缓冲区大小等
 constexpr uint32_t K_UT_TIMEOUT_MS = 1000;
 constexpr uint32_t K_UT_RANK_COUNT = 4;
 constexpr uint32_t K_UT_WORLD_SIZE = 2;
@@ -512,7 +511,6 @@ TEST_F(SmemBmTest, smem_bm_copy_batch_invalid_params)
     EXPECT_EQ(ret, ock::smem::SM_NOT_INITIALIZED);
 }
 
-// RegisterMem: 首次注册成功；再次以相同 size 注册返回 SM_OK；size 不一致返回 SM_ERROR。
 TEST_F(SmemBmTest, smem_bm_entry_register_mem_basic)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -524,7 +522,6 @@ TEST_F(SmemBmTest, smem_bm_entry_register_mem_basic)
     uint64_t addr = 0x1000;
     uint64_t size = 0x200;
 
-    // mock hybm_register_local_memory 返回非空 slice
     MOCKER_CPP(&hybm_register_local_memory, hybm_mem_slice_t(*)(hybm_entity_t, void *, uint64_t, uint32_t))
         .stubs()
         .will(returnValue(reinterpret_cast<hybm_mem_slice_t>(0x2)));
@@ -532,16 +529,13 @@ TEST_F(SmemBmTest, smem_bm_entry_register_mem_basic)
     ock::smem::Result ret1 = entry.RegisterMem(addr, size);
     EXPECT_EQ(ret1, ock::smem::SM_OK);
 
-    // 再次以相同 size 注册，应直接返回 SM_OK，不再走底层注册逻辑
     ock::smem::Result ret2 = entry.RegisterMem(addr, size);
     EXPECT_EQ(ret2, ock::smem::SM_OK);
 
-    // 以不同 size 再次注册，应返回 SM_ERROR
     ock::smem::Result ret3 = entry.RegisterMem(addr, size + 0x10);
     EXPECT_EQ(ret3, ock::smem::SM_ERROR);
 }
 
-// UnRegisterMem: 已注册地址正常释放；未注册地址直接返回 SM_OK。
 TEST_F(SmemBmTest, smem_bm_entry_unregister_mem_basic)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -563,12 +557,10 @@ TEST_F(SmemBmTest, smem_bm_entry_unregister_mem_basic)
     EXPECT_EQ(ret1, ock::smem::SM_OK);
     EXPECT_TRUE(entry.registedSlice_.empty());
 
-    // 未注册地址，直接返回 SM_OK
     ock::smem::Result ret2 = entry.UnRegisterMem(0x3000);
     EXPECT_EQ(ret2, ock::smem::SM_OK);
 }
 
-// GetRankIdByGva: host/device GVA 范围内返回正确 rank，下界/上界之外返回 UINT32_MAX。
 TEST_F(SmemBmTest, smem_bm_entry_get_rank_id_by_gva)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, K_UT_RANK_COUNT, K_UT_TIMEOUT_MS};
@@ -578,7 +570,6 @@ TEST_F(SmemBmTest, smem_bm_entry_get_rank_id_by_gva)
     entry.coreOptions_.maxHBMSize = K_UT_MEM_SIZE_2K;
     entry.coreOptions_.rankCount = K_UT_RANK_COUNT;
 
-    // 构造虚拟 host/device GVA 区域
     std::vector<uint8_t> hostBuf(entry.coreOptions_.maxDRAMSize * entry.coreOptions_.rankCount);
     std::vector<uint8_t> devBuf(entry.coreOptions_.maxHBMSize * entry.coreOptions_.rankCount);
     entry.hostGva_ = hostBuf.data();
@@ -597,7 +588,6 @@ TEST_F(SmemBmTest, smem_bm_entry_get_rank_id_by_gva)
     EXPECT_EQ(entry.GetRankIdByGva(&dummy), UINT32_MAX);
 }
 
-// DataCopyBatch: 参数校验分支覆盖。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_basic)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -618,7 +608,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_basic)
     params.dataSizes = sizes;
     params.batchSize = 1;
 
-    // 先验证参数非法分支
     params.sources = nullptr;
     EXPECT_EQ(entry.DataCopyBatch(&params, SMEMB_COPY_G2G, 0), SM_INVALID_PARAM);
     params.sources = srcs;
@@ -629,11 +618,7 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_basic)
     EXPECT_EQ(entry.DataCopyBatch(&params, SMEMB_COPY_G2G, 0), SM_INVALID_PARAM);
     params.batchSize = 1;
 
-    // 非法 type
     EXPECT_EQ(entry.DataCopyBatch(&params, SMEMB_COPY_BUTT, 0), SM_INVALID_PARAM);
-
-    // 由于 DataCopyBatch 的后续逻辑依赖底层 hybm 实现，这里只覆盖参数校验分支，
-    // 不再强行验证成功路径。
 }
 
 TEST_F(SmemBmTest, smem_bm_entry_trans_to_hybm_direction_switch_cases)
@@ -642,7 +627,6 @@ TEST_F(SmemBmTest, smem_bm_entry_trans_to_hybm_direction_switch_cases)
     StorePtr dummyStore;
     SmemBmEntry entry(opt, dummyStore);
 
-    // 构造 host/device GVA 区域，使 GetHybmMemTypeFromGva 可判定
     entry.coreOptions_.rankCount = 1;
     entry.coreOptions_.maxHBMSize = K_UT_MEM_SIZE_4K;
     entry.coreOptions_.maxDRAMSize = K_UT_MEM_SIZE_4K;
@@ -664,7 +648,6 @@ TEST_F(SmemBmTest, smem_bm_entry_trans_to_hybm_direction_switch_cases)
     EXPECT_NE(entry.TransToHybmDirection(SMEMB_COPY_GH2H, gHost, 1, localPtr, 1), HYBM_DATA_COPY_DIRECTION_BUTT);
 }
 
-// JoinHandle / LeaveHandle / Join / Leave 的未初始化早退分支。
 TEST_F(SmemBmTest, smem_bm_entry_join_leave_not_initialized)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -677,7 +660,6 @@ TEST_F(SmemBmTest, smem_bm_entry_join_leave_not_initialized)
     EXPECT_EQ(entry.Leave(0), SM_NOT_INITIALIZED);
 }
 
-// DataCopy: 正常执行路径。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_success)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -686,7 +668,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_success)
     entry.inited_ = true;
     entry.entity_ = reinterpret_cast<hybm_entity_t>(0x1);
 
-    // 模拟 hybm_data_copy 成功
     MOCKER_CPP(&hybm_data_copy,
                int32_t(*)(hybm_entity_t, const hybm_copy_params *, hybm_data_copy_direction, const void *, uint32_t))
         .stubs()
@@ -699,7 +680,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_success)
     EXPECT_NE(ret, SM_OK);
 }
 
-// DataCopy: 无效参数 - src 为 nullptr。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_src)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -712,7 +692,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_src)
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 }
 
-// DataCopy: 无效参数 - dest 为 nullptr。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_dest)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -725,7 +704,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_dest)
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 }
 
-// DataCopy: 无效参数 - size 为 0。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_size)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -739,7 +717,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_size)
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 }
 
-// DataCopy: 无效参数 - 无效的 copy type。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_type)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -753,7 +730,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_invalid_type)
     EXPECT_EQ(ret, SM_INVALID_PARAM);
 }
 
-// DataCopy: 未初始化的情况。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_not_initialized)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -780,7 +756,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_not_joined)
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
 
-// DataCopyBatch: 正常执行路径。
 TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_success)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -789,7 +764,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_success)
     entry.inited_ = true;
     entry.entity_ = reinterpret_cast<hybm_entity_t>(0x1);
 
-    // 模拟 hybm_data_batch_copy 成功
     MOCKER_CPP(&hybm_data_batch_copy, int32_t(*)(hybm_entity_t, const hybm_batch_copy_params *,
                                                  hybm_data_copy_direction, const void *, uint32_t))
         .stubs()
@@ -837,7 +811,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_not_joined)
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
 
-// Wait: 正常执行路径。
 TEST_F(SmemBmTest, smem_bm_entry_wait_success)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -846,14 +819,12 @@ TEST_F(SmemBmTest, smem_bm_entry_wait_success)
     entry.inited_ = true;
     entry.entity_ = reinterpret_cast<hybm_entity_t>(0x1);
 
-    // 模拟 hybm_wait 成功
     MOCKER_CPP(&hybm_wait, int32_t(*)(hybm_entity_t)).stubs().will(returnValue(0));
 
     ock::smem::Result ret = entry.Wait();
     EXPECT_EQ(ret, SM_OK);
 }
 
-// Wait: 未初始化的情况。
 TEST_F(SmemBmTest, smem_bm_entry_wait_not_initialized)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -865,7 +836,6 @@ TEST_F(SmemBmTest, smem_bm_entry_wait_not_initialized)
     EXPECT_EQ(ret, SM_NOT_INITIALIZED);
 }
 
-// GetEntryById: 未初始化的情况。
 TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_not_initialized)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -874,11 +844,9 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_not_initialized)
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
 
-// GetEntryById: 查找不存在的entry。
 TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_not_exists)
 {
     auto &manager = SmemBmEntryManager::Instance();
-    // 初始化manager
     smem_bm_config_t config;
     smem_bm_config_init(&config);
     std::string storeURL = "tcp://127.0.0.1:7758";
@@ -893,11 +861,9 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_not_exists)
     manager.Destroy();
 }
 
-// GetEntryById: 查找存在的entry。
 TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_success)
 {
     auto &manager = SmemBmEntryManager::Instance();
-    // 初始化manager
     smem_bm_config_t config;
     smem_bm_config_init(&config);
     std::string storeURL = "tcp://127.0.0.1:7758";
@@ -905,12 +871,10 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_success)
     uint16_t deviceId = 0;
     manager.Initialize(storeURL, worldSize, deviceId, config);
 
-    // 创建一个entry
     SmemBmEntryPtr createEntry;
     ock::smem::Result ret = manager.CreateEntryById(1, createEntry);
     EXPECT_EQ(ret, SM_OK);
 
-    // 查找这个entry
     SmemBmEntryPtr getEntry;
     ret = manager.GetEntryById(1, getEntry);
     EXPECT_EQ(ret, SM_OK);
@@ -919,11 +883,9 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_get_entry_by_id_success)
     manager.Destroy();
 }
 
-// RacingForStoreServer: 测试RacingForStoreServer函数。
 TEST_F(SmemBmTest, smem_bm_entry_manager_racing_for_store_server)
 {
     auto &manager = SmemBmEntryManager::Instance();
-    // 初始化manager
     smem_bm_config_t config;
     smem_bm_config_init(&config);
     std::string storeURL = "tcp://127.0.0.1:7758";
@@ -931,7 +893,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_racing_for_store_server)
     uint16_t deviceId = 0;
     manager.Initialize(storeURL, worldSize, deviceId, config);
 
-    // 调用RacingForStoreServer
     int32_t ret = manager.RacingForStoreServer();
     // RacingForStoreServer在本地IP与目标IP不同时会返回SM_OK，否则会尝试启动配置存储服务器
     // 由于环境限制，这里可能会成功或失败，但测试代码结构正确
@@ -940,11 +901,9 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_racing_for_store_server)
     manager.Destroy();
 }
 
-// AutoRanking: 测试自动排名功能。
 TEST_F(SmemBmTest, smem_bm_entry_manager_auto_ranking)
 {
     auto &manager = SmemBmEntryManager::Instance();
-    // 初始化manager
     smem_bm_config_t config;
     smem_bm_config_init(&config);
     std::string storeURL = "tcp://127.0.0.1:7758";
@@ -952,7 +911,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_auto_ranking)
     uint16_t deviceId = 0;
     manager.Initialize(storeURL, worldSize, deviceId, config);
 
-    // 调用AutoRanking
     int32_t ret = manager.AutoRanking();
     // AutoRanking在配置存储中存在排名信息时会返回SM_OK，否则会失败
     // 由于环境限制，这里可能会成功或失败，但测试代码结构正确
@@ -961,7 +919,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_auto_ranking)
     manager.Destroy();
 }
 
-// UpdateStoreUrl: 未初始化的情况。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_not_initialized)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -969,7 +926,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_not_initialized)
     EXPECT_EQ(ret, SM_NOT_STARTED);
 }
 
-// UpdateStoreUrl: 空URL参数。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_empty_url)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -986,7 +942,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_empty_url)
     manager.Destroy();
 }
 
-// UpdateStoreUrl: 相同URL，跳过更新。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_same_url)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -1003,7 +958,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_same_url)
     manager.Destroy();
 }
 
-// UpdateStoreUrl: confStore_为空的情况。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_conf_store_null)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -1017,7 +971,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_conf_store_null)
     manager.inited_ = false;
 }
 
-// UpdateStoreUrl: 底层store不是TcpConfigStore的情况。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_not_tcp_store)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -1036,7 +989,6 @@ TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_not_tcp_store)
     manager.inited_ = false;
 }
 
-// UpdateStoreUrl: 成功路径。
 TEST_F(SmemBmTest, smem_bm_entry_manager_update_store_url_success)
 {
     auto &manager = SmemBmEntryManager::Instance();
@@ -1791,7 +1743,6 @@ TEST_F(SmemBmTest, smem_bm_gva_to_va_nullptr)
     auto ret = smem_bm_gva_to_va(handle, gva, memType, &va);
     EXPECT_EQ(ret, ock::smem::SM_INVALID_PARAM);
 
-    // Test with null va pointer
     handle = reinterpret_cast<smem_bm_t>(0x1);
     ret = smem_bm_gva_to_va(handle, gva, memType, nullptr);
     EXPECT_EQ(ret, ock::smem::SM_INVALID_PARAM);
@@ -1829,13 +1780,11 @@ TEST_F(SmemBmTest, smem_bm_gva_to_va_valid_address)
     smem_bm_mem_type memType = SMEM_MEM_TYPE_LOCAL_DEVICE;
     void *va = nullptr;
 
-    // Mock hybm_gva_to_va to return success
     MOCKER_CPP(&hybm_gva_to_va, int32_t(*)(uint64_t, hybm_mem_type, uint64_t *)).stubs().will(returnValue(0));
 
     auto ret = smem_bm_gva_to_va(handle, gva, memType, &va);
     EXPECT_EQ(ret, ock::smem::SM_OK);
 
-    // Test with HOST mem type
     memType = SMEM_MEM_TYPE_LOCAL_HOST;
     ret = smem_bm_gva_to_va(handle, gva, memType, &va);
     EXPECT_EQ(ret, ock::smem::SM_OK);
@@ -1940,7 +1889,6 @@ TEST_F(SmemBmTest, CheckRankConfigConsistency_enable_56_bits_gva_non_matches)
     ASSERT_FALSE(ret1);
 }
 
-// === Additional SmemBmEntry coverage ===
 TEST_F(SmemBmTest, smem_bm_entry_addr_in_host_gva_null)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -2069,7 +2017,6 @@ TEST_F(SmemBmTest, smem_bm_create2_null_option)
     EXPECT_EQ(code, SMEM_NOT_INIT);
 }
 
-// Test smem_bm_create2 option validation - both max sizes zero
 TEST_F(SmemBmTest, smem_bm_create2_option_max_size_zero)
 {
     EnsureSmemBmInited(K_UT_WORLD_SIZE);
@@ -2091,7 +2038,6 @@ TEST_F(SmemBmTest, smem_bm_create2_option_max_size_zero)
     EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);
 }
 
-// Test smem_bm_create2 option validation - invalid deployment mode
 TEST_F(SmemBmTest, smem_bm_create2_option_invalid_deployment_mode)
 {
     EnsureSmemBmInited(K_UT_WORLD_SIZE);
@@ -2114,7 +2060,6 @@ TEST_F(SmemBmTest, smem_bm_create2_option_invalid_deployment_mode)
     EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);
 }
 
-// Test smem_bm_create2 derives HOST_SHM from standalone deployment mode
 TEST_F(SmemBmTest, smem_bm_create2_standalone_derives_host_shm)
 {
     EnsureSmemBmInited(K_UT_WORLD_SIZE);
@@ -2137,7 +2082,6 @@ TEST_F(SmemBmTest, smem_bm_create2_standalone_derives_host_shm)
     EXPECT_EQ(code, ock::smem::SM_INVALID_PARAM);
 }
 
-// Test smem_bm_create2 option localDRAMSize too large
 TEST_F(SmemBmTest, smem_bm_create2_option_local_dram_exceeded)
 {
     EnsureSmemBmInited(K_UT_WORLD_SIZE);
@@ -2157,7 +2101,6 @@ TEST_F(SmemBmTest, smem_bm_create2_option_local_dram_exceeded)
     EXPECT_EQ(handle, nullptr);
 }
 
-// Test smem_bm_create2 option maxDramSize less than localDRAMSize
 TEST_F(SmemBmTest, smem_bm_create2_option_max_less_than_local)
 {
     EnsureSmemBmInited(K_UT_WORLD_SIZE);
@@ -2177,14 +2120,11 @@ TEST_F(SmemBmTest, smem_bm_create2_option_max_less_than_local)
     EXPECT_EQ(handle, nullptr);
 }
 
-// Test smem_bm_extend_local_mem with invalid handle
 TEST_F(SmemBmTest, smem_bm_extend_local_mem_invalid_handle)
 {
     int32_t ret = smem_bm_extend_local_mem(nullptr, SMEM_MEM_TYPE_HOST, K_UT_MEM_SIZE);
     EXPECT_EQ(ret, ock::smem::SM_INVALID_PARAM);
 }
-
-// === SmemBmEntry::Initialize coverage via mocked hybm dependencies ===
 
 // Initialize fails when hybm_create_entity returns null
 TEST_F(SmemBmTest, smem_bm_entry_initialize_entity_create_fails)
@@ -2290,8 +2230,6 @@ TEST_F(SmemBmTest, smem_bm_entry_initialize_alloc_device_mem_fails)
     EXPECT_NE(ret, 0);
 }
 
-// === Additional mock coverage for smem_bm_entry and smem_bm ===
-
 // UnRegisterMem: hybm_free_local_memory fails
 TEST_F(SmemBmTest, smem_bm_entry_unregister_mem_free_fails)
 {
@@ -2319,7 +2257,6 @@ TEST_F(SmemBmTest, smem_bm_entry_unregister_mem_free_fails)
 TEST_F(SmemBmTest, smem_bm_get_rank_id_simple)
 {
     uint32_t rankId = smem_bm_get_rank_id();
-    // Just verify it doesn't crash and returns something
     (void)rankId;
 }
 
@@ -2352,7 +2289,6 @@ TEST_F(SmemBmTest, smem_bm_entry_data_copy_batch_null_data_sizes)
     EXPECT_EQ(ret, ock::smem::SM_INVALID_PARAM);
 }
 
-// === Uninitialize coverage ===
 TEST_F(SmemBmTest, smem_bm_entry_uninitialize_cleans_up)
 {
     SmemBmEntryOptions opt{K_UT_SMEM_ID, 0, 1, K_UT_TIMEOUT_MS};
@@ -2461,7 +2397,6 @@ TEST_F(SmemBmTest, smem_bm_entry_get_rank_id_by_gva_host_past_end)
     entry.hostGva_ = hostBuf.data();
     entry.deviceGva_ = devBuf.data();
 
-    // Address past end of host GVA
     void *pastEnd = hostBuf.data() + entry.coreOptions_.maxDRAMSize * K_UT_RANK_COUNT;
     uint32_t rank = entry.GetRankIdByGva(pastEnd);
     EXPECT_EQ(rank, UINT32_MAX);

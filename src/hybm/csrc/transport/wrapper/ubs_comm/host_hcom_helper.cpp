@@ -66,13 +66,11 @@ Result HostHcomHelper::AnalysisNic(const std::string &nic, std::string &protocol
     if (!mask.empty()) {
         return AnalysisNicWithMask(nic, protocol, ipStr, port);
     }
-    // Validate port
     auto ret = StrUtil::String2Uint<uint32_t>(portStr, port);
     if (!ret || port < MIN_VALID_PORT || port > MAX_VALID_PORT) {
         BM_LOG_ERROR("Failed to check port, portStr: " << portStr << " nic: " << nic);
         return BM_INVALID_PARAM;
     }
-    // Validate IP with strict checking
     if (!ock::mf::NetValidator::IsValidIpV4Strict(ipStr)) {
         BM_LOG_ERROR("Failed to check ip, nic: " << nic << " ipStr: " << ipStr);
         return BM_INVALID_PARAM;

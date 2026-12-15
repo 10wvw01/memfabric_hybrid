@@ -35,7 +35,7 @@ public:
 
     __always_inline void TraceEnd(uint64_t diff, int32_t goodBadExecution)
     {
-        if (goodBadExecution != 0) { /* ignore the time cost counting for bad execution */
+        if (goodBadExecution != 0) {
             badEnd_.fetch_add(1u, std::memory_order_relaxed);
             return;
         }

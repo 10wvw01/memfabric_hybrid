@@ -440,9 +440,6 @@ TEST(PackLinkStateResponse, MissingRoleRejected)
     EXPECT_EQ(SmemMessage::UnpackLinkStateResponse(msg, resultInfo, result), -1);
 }
 
-/* ================================================================== */
-/*  Single ACK                                                         */
-/* ================================================================== */
 TEST(PackAck, InvalidMessageType)
 {
     SmemMessage msg{MessageType::SET};
@@ -493,9 +490,6 @@ TEST(PackAck, NonNumericSenderKey)
     EXPECT_EQ(SmemMessage::UnpackAck(msg, ackOp, senderRankId, targetRankId), -1);
 }
 
-/* ================================================================== */
-/*  Batch ACK                                                          */
-/* ================================================================== */
 TEST(PackAckBatch, RoundTrip_Single)
 {
     std::vector<uint32_t> targets = {42};
@@ -615,9 +609,6 @@ TEST(PackAckBatch, NonNumericSenderKey)
     EXPECT_EQ(SmemMessage::UnpackAckBatch(msg, ackOp, senderRankId, gotTargets, gotResults), -1);
 }
 
-/* ================================================================== */
-/*  Unpack error paths for EstablishConnection                         */
-/* ================================================================== */
 TEST(UnpackEstablishConnection, TruncatedValue)
 {
     auto msg = SmemMessage::PackEstablishConnection(5, {MakeRankFullInfo(1, {0x01}, {})});
@@ -629,9 +620,6 @@ TEST(UnpackEstablishConnection, TruncatedValue)
     EXPECT_EQ(SmemMessage::UnpackEstablishConnection(msg, rankId, result), -1);
 }
 
-/* ================================================================== */
-/*  Unpack error paths for RemoveFromWhitelist                         */
-/* ================================================================== */
 TEST(UnpackRemoveFromWhitelist, TruncatedValue)
 {
     auto msg = SmemMessage::PackRemoveFromWhitelist(5, {MakeRankBaseInfo(1, {0x01})});
@@ -665,9 +653,6 @@ TEST(PackLinkStateResponse, WrongControlOp)
     EXPECT_EQ(SmemMessage::UnpackQueryLinkState(respMsg, rankId), -1);
 }
 
-/* ================================================================== */
-/*  UnpackJoin error paths (truncated value buffer)                   */
-/* ================================================================== */
 TEST(UnpackJoin, TruncatedBaseInfo)
 {
     RankFullInfo info;
@@ -726,10 +711,6 @@ TEST(UnpackJoin, TruncatedExternalInfo)
     RankFullInfo result;
     EXPECT_EQ(SmemMessage::UnpackJoin(msg, result), -1);
 }
-
-/* ================================================================== */
-/*  PromoteToActive / ExtendMemory / AddSlices                         */
-/* ================================================================== */
 
 TEST(PackPromoteToActive, RoundTrip)
 {

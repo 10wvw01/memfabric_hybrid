@@ -173,7 +173,6 @@ void SmemTransConnection::ReleaseAllPeerRanks() noexcept
 void SmemTransConnection::RemoveImportedWindow(uint32_t overrideRank) noexcept
 {
     if (overrideRank == HYBM_IMPORT_RANK_INVALID) {
-        // 无效窗口（分配失败/未建窗），无需回收
         return;
     }
     if (entity_ != nullptr) {
@@ -289,8 +288,6 @@ int SmemTransConnection::RegisterExecutorCallbacks(SmemGroupManagerClient *execu
     };
     return SMEM_OK;
 }
-
-// SerializeTransExchangeInfo lives in smem_trans_connection.h (inline, shared with the entry)
 
 static size_t DeserializeTransExchangeInfo(const uint8_t *buf, size_t bufLen, SmemTransExchangeInfo &info) noexcept
 {
@@ -496,7 +493,6 @@ int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
         for (auto &s : slices) {
             hybm_export_info_free(&s.hybmInfo);
         }
-        // The segment already logged this transient state; keep the negative ACK and whitelist retry.
         if (ret == BM_P2P_NOT_READY) {
             return SMEM_GROUP_P2P_NOT_READY;
         }
@@ -509,7 +505,7 @@ int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
     }
 
     bool recorded = (role == SMEM_TRANS_BOTH || config_.role == SMEM_TRANS_BOTH || role != config_.role);
-    if (recorded) { // same role, skip record
+    if (recorded) {
         mf::WriteGuard locker(remoteSliceRwMutex_);
         for (auto i = 0U; i < local.size(); ++i) {
             remoteSlices_[id].emplace(local[i].address, LocalMapAddress(global[i], local[i].size));
@@ -727,7 +723,6 @@ Result SmemTransConnection::BroadcastSlices(const MultiBytes &slices, const void
 void SmemTransConnection::RecordSelfSlice(const void *sliceVa, uint64_t sliceSize, uint64_t gva) noexcept
 {
     if (gva == 0) {
-        // 根因已在 hybm GetSliceVa 记录，此处仅提示该 slice 的自拷贝路径不可用
         SM_LOG_WARN("slice gva is 0, skip self slice record, sliceVa: " << sliceVa << " size: " << sliceSize
                                                                         << " name: " << name_);
         return;

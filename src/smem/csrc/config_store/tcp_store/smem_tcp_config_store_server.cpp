@@ -305,7 +305,6 @@ bool AccStoreServer::CanReceiveNewLink()
 void AccStoreServer::UpdateRecoverState(uint32_t &srcState)
 {
     uint64_t nowT = mf::MonotonicTime::TimeUs();
-    // 无旧 rank 时立即退出恢复，避免第二任 leader 停在 RECOVERING 拒绝新连接。
     if (aliveRankFromBackend_.empty()) {
         if (state_.compare_exchange_strong(srcState, SS_RECOVERED)) {
             STORE_LOG_INFO("state RECOVERED (no old ranks to recover)");
@@ -313,9 +312,6 @@ void AccStoreServer::UpdateRecoverState(uint32_t &srcState)
         }
         return;
     }
-    // Exit recovery when:
-    // 1. All old ranks (aliveRankFromBackend_) have reconnected (in reconnectedRankSet_), OR
-    // 2. SERVER_RECOVER_TIME (60s) timeout kicks in
     bool allReconnected = std::all_of(aliveRankFromBackend_.begin(), aliveRankFromBackend_.end(),
                                       [this](uint32_t rk) { return reconnectedRankSet_.count(rk) > 0; });
     if (!allReconnected && nowT <= startupTimestamp_ + SERVER_RECOVER_TIME) {
@@ -361,7 +357,7 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
         return SM_RECONNECT;
     }
 
-    if (rankId >= std::numeric_limits<uint32_t>::max()) { // auto_rank
+    if (rankId >= std::numeric_limits<uint32_t>::max()) {
         return SM_OK;
     }
 
@@ -392,9 +388,6 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
     if (groupManager_ != nullptr && req.reconnect == 1) {
         groupManager_->MarkRankReconnected(rankId);
     }
-    // 注册完成后评估恢复退出：本次接入的 rank 立即参与 allReconnected 判定，
-    // "aliveRankFromBackend_ 中最后一个旧 rank 重连" 即时置位 SS_RECOVERED，
-    // 无需等待下一条连接事件或 60s 超时。
     uint32_t srcState = state_.load();
     if (srcState == SS_RECOVERING) {
         UpdateRecoverState(srcState);
@@ -404,11 +397,6 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
 
 Result AccStoreServer::LinkBrokenHandler(const ock::acc::AccTcpLinkComplexPtr &link) noexcept
 {
-    /* ReleaseLink 复用 acc 标准断链路径回调本函数，回调不携带断链原因，用 CheckerThreadTask
-       预置的标记还原为 HEARTBEAT_TIMEOUT。但两条路径（巡检线程的 ReleaseLink 与 acc worker
-       线程上报的真实 TCP 断链）复用同一回调：若标记预置后链路又发生真实断链，残留标记会把
-       真实断链误判为心跳超时，从而跳过 KEY_ALIVE_RANK_LIST 删除（该删不删）。故仅在回调确实
-       发生在巡检线程上时才信任该标记，否则按真实原因 TCP_BROKEN 处理。 */
     BrokenReason reason = BrokenReason::TCP_BROKEN;
     {
         std::lock_guard<std::mutex> guard{storeMutex_};
@@ -424,21 +412,12 @@ Result AccStoreServer::LinkBrokenHandler(const uint32_t linkId, BrokenReason rea
 {
     const char *reasonStr = (reason == BrokenReason::TCP_BROKEN) ? "tcp_broken" : "heartbeat_timeout";
     STORE_LOG_DEBUG("link broken, linkId: " << linkId << ", reason: " << reasonStr);
-    /* 上层注册的断链回调（memcache 侧 ClearResource → RemoveBlobs）在百万级元数据下为全表
-       扫描，单次可达秒级，必须放在 storeMutex_ 之外调用，否则长持锁会阻塞心跳写入与巡检。
-       回调受 storeMutex_ 保护（RegisterBrokenLinkCHandler 亦持锁写入），故先在锁内拷出副本，
-       避免换届重注册与本次调用并发读写同一 std::function。 */
     ConfigStoreServerBrokenHandler brokenHandler = nullptr;
     {
         std::lock_guard<std::mutex> handlerGuard{storeMutex_};
         brokenHandler = externalBrokenHandler_;
     }
     if (brokenHandler != nullptr) {
-        /* 被调体（memcache 侧 ClearResource → RemoveBlobs）在百万级元数据下为全表扫描且不保证可重入，
-           而本回调会被多个 acc worker 线程并发回调（不同 rank 同时断链即多线程同时进入本函数）。
-           修复前它在 storeMutex_ 临界区内调用、被全局串行化；挪到锁外后必须由
-           externalBrokenCallbackMutex_ 单独串行化，且不得复用 storeMutex_，否则又变成断链清理
-           全程持 store 锁——正是本次要消除的长持锁问题。 */
         std::lock_guard<std::mutex> brokenHandlerGuard{externalBrokenCallbackMutex_};
         brokenHandler(linkId, backend_);
     }
@@ -461,17 +440,8 @@ Result AccStoreServer::LinkBrokenHandler(const uint32_t linkId, BrokenReason rea
         reconnectedRankSet_.erase(rankId);
         rankLinks_.erase(rankId);
     }
-    /* 删除判据：不看本次断链原因，而看"删下去会丢什么"——持久化名单中是否还有既不在当前存活集、
-       也不等于本次刚确认退出 rank 的项，即被心跳超时摘除后保留、尚待恢复的 rank。心跳超时摘除不
-       写回名单，故名单可能比存活集多出这些项；KEY_ALIVE_RANK_LIST 是下一任 leader 恢复存活名单的
-       唯一来源，误删不可逆，因此只要存在保留项，下面的同步持久化与全断删除两条路径都不得抹掉它。
-       rankFound 为假时本链路无 rank 可摘，沿用最大 rankId 作占位，不排除任何项。 */
     const bool hasRetainedRanks = HasPersistedRanksOutside(aliveRankSet_, rankId);
     if (rankFound) {
-        /* 心跳超时仅表示本窗口内未观测到心跳：既可能是本进程 acc worker 被长耗时回调占满/被冻结
-           导致观测本身失效，也可能是对端确实停止上报（观测正常但无心跳到达），二者无法从超时本身
-           区分，故不足以断定 rank 真实退出，不允许同步持久化（PersistAliveRankIds 在集合清空时
-           会 Delete(KEY_ALIVE_RANK_LIST)，误删不可逆）。 */
         if (reason == BrokenReason::TCP_BROKEN && !hasRetainedRanks) {
             PersistAliveRankIds(aliveRankSet_);
         } else if (reason == BrokenReason::TCP_BROKEN) {
@@ -479,8 +449,6 @@ Result AccStoreServer::LinkBrokenHandler(const uint32_t linkId, BrokenReason rea
                                               << ", rankId: " << rankId
                                               << ", persisted alive ranks still hold ranks pending recovery");
         }
-        /* 心跳超时摘除 rank 是本进程观测失效与对端真实退出的共同结果，无法从超时本身区分，
-           发生频率低但影响不可逆，故升为 INFO 以便故障回溯；真实断链属正常事件，保持 DEBUG。 */
         if (reason == BrokenReason::HEARTBEAT_TIMEOUT) {
             STORE_LOG_INFO("link broken by heartbeat timeout, linkId: " << linkId << " remove rankId: " << rankId);
         } else {
@@ -506,8 +474,6 @@ Result AccStoreServer::LinkBrokenHandler(const uint32_t linkId, BrokenReason rea
             std::lock_guard<std::mutex> rankGuard{linkRankMutex_};
             linkRankMap_.clear();
         }
-        /* 与上面共用同一判据：集群虽已全断，但名单里若还留着待恢复的 rank（如前面几条链路是心跳
-           超时摘除、最后一条恰为真实断链），整份删除同样不可逆，故一并拦住。 */
         if (reason == BrokenReason::TCP_BROKEN && !hasRetainedRanks) {
             (void)backend_->Delete(KEY_ALIVE_RANK_LIST);
         } else {
@@ -589,7 +555,7 @@ Result AccStoreServer::SetHandler(const ock::acc::AccTcpRequestContext &context,
     std::vector<uint8_t> oldVal;
     std::unique_lock<std::mutex> lockGuard{storeMutex_};
     auto ret = backend_->Get(key, oldVal);
-    if (ret != SUCCESS || oldVal != value) { // not exist or update need to wake up waiter
+    if (ret != SUCCESS || oldVal != value) {
         reqVal = value;
         GetWakeupList(key, wakeupWaiters, wakeupWatchers);
     }
@@ -616,7 +582,6 @@ Result AccStoreServer::FindOrInsertRank(const ock::acc::AccTcpRequestContext &co
     // AutoRanking is in-memory only. Look up the rank assigned to this link.
     auto it = linkRankMap_.find(linkId);
     if (it != linkRankMap_.end()) {
-        // Rank already assigned to this link → return it.
         union Transfer {
             uint32_t rankId;
             uint8_t date[4];
@@ -629,7 +594,6 @@ Result AccStoreServer::FindOrInsertRank(const ock::acc::AccTcpRequestContext &co
         return SM_OK;
     }
 
-    // No rank assigned yet — allocate a new one.
     return AllocateAndReplyRank(context, responseMessage, linkId, lockGuard);
 }
 
@@ -643,7 +607,6 @@ Result AccStoreServer::AllocateAndReplyRank(const ock::acc::AccTcpRequestContext
         return SM_ERROR;
     }
 
-    // dump aliveRankSet_ before allocation
     {
         std::string aliveStr;
         for (auto r : aliveRankSet_) {
@@ -1437,13 +1400,10 @@ void AccStoreServer::CheckerThreadTask() noexcept
 {
     pthread_setname_np(pthread_self(), "store_chk_sts");
     {
-        // 记录本线程身份：ReleaseLink 触发的 LinkBrokenHandler(link) 在巡检线程上同步执行，
-        // 据此与 acc worker 线程上报的真实断链区分（见该函数实现）。
         std::lock_guard<std::mutex> idGuard{storeMutex_};
         checkerThreadId_ = std::this_thread::get_id();
     }
     std::unordered_set<uint32_t> brokenLinks;
-    // 心跳超时链路的句柄快照：摘除 rank 后仍需主动关闭该 TCP 链路（见下方说明）
     std::vector<ock::acc::AccTcpLinkComplexPtr> expiredLinks;
     while (state_.load() != SS_EXITED) {
         const int64_t curTime = NowMonotonicMs();
@@ -1462,7 +1422,7 @@ void AccStoreServer::CheckerThreadTask() noexcept
         {
             std::lock_guard<std::mutex> heartBeatGuard{heartBeatMutex_};
             for (auto it = heartBeatMap_.begin(); it != heartBeatMap_.end();) {
-                if (timeoutMs == 0) { /* 巡检关闭，不做超时判定 */
+                if (timeoutMs == 0) {
                     ++it;
                     continue;
                 }
@@ -1493,7 +1453,6 @@ void AccStoreServer::CheckerThreadTask() noexcept
             }
         }
         if (exemptedCount > 0) {
-            /* 每轮最多一条，天然限频 */
             STORE_LOG_WARN("heartbeat check exempted "
                            << exemptedCount << " link(s) that would otherwise time out, totalExemptedMs="
                            << exemptedTotalMs << ", worstWorkerIdx=" << worstWorkerIdx
@@ -1539,7 +1498,7 @@ void AccStoreServer::CheckerThreadTask() noexcept
         // 没有句柄（链路未映射到 rank）的超时 link 仍做本地簿记，保持既有行为
         for (auto linkId : brokenLinks) {
             if (releasedLinkIds.find(linkId) != releasedLinkIds.end()) {
-                continue; // 已在 ReleaseLink 回调的 LinkBrokenHandler 中完成
+                continue;
             }
             LinkBrokenHandler(linkId, BrokenReason::HEARTBEAT_TIMEOUT); // private func, locks storeMutex_ internally
         }
@@ -1771,7 +1730,6 @@ StoreErrorCode AccStoreServer::RecoverAliveRankIds(std::unordered_set<uint32_t> 
 Result AccStoreServer::LaunchCleanupThread()
 {
     const bool isFirstUpdate = aliveRankFromBackend_.empty();
-    // First status update
     if (UpdateStatus(isFirstUpdate) != SM_OK) {
         STORE_LOG_ERROR("backend update status failed.");
         return SM_ERROR;
@@ -1783,8 +1741,6 @@ Result AccStoreServer::LaunchCleanupThread()
         return SM_OK;
     }
 
-    // Launch recovery thread: SERVER_RECOVER_TIME window for old ranks to reconnect
-    // (polled every RECOVER_PERIOD_TIME), then cleanup orphans and set status active.
     if (cleanupThread_.joinable()) {
         cleanupThread_.join();
     }
@@ -1793,8 +1749,6 @@ Result AccStoreServer::LaunchCleanupThread()
         STORE_LOG_INFO("LaunchCleanupThread recovery before wait for state...");
         {
             std::unique_lock<std::mutex> recoveryLock(recoveryMutex_);
-            // 恢复窗口为 SERVER_RECOVER_TIME：以 RECOVER_PERIOD_TIME 为轮询周期
-            // 循环等待，期间 rank 全部重连（UpdateRecoverState 置位 SS_RECOVERED）则提前退出。
             const uint64_t recoverDeadlineT = startupTimestamp_ + SERVER_RECOVER_TIME;
             while (state_.load() < SS_RECOVERED && mf::MonotonicTime::TimeUs() <= recoverDeadlineT) {
                 recoveryCond_.wait_for(recoveryLock, std::chrono::seconds(RECOVER_PERIOD_TIME),
@@ -1839,7 +1793,6 @@ void AccStoreServer::CleanupStaleRanks() noexcept
         }
         ranksToRemove = aliveRankFromBackend_;
 
-        // 同步清除 aliveRankSet_ 中的 stale rank，释放rank槽位
         for (auto rankId : ranksToRemove) {
             aliveRankSet_.erase(rankId);
         }
@@ -1852,7 +1805,6 @@ void AccStoreServer::CleanupStaleRanks() noexcept
         }
     }
 
-    // Process removals: push orphan ranks for leave notification + hybm_remove cleanup
     {
         std::lock_guard<std::mutex> lock{storeMutex_};
         if (state_.load() == SS_EXITED) {
@@ -1863,12 +1815,6 @@ void AccStoreServer::CleanupStaleRanks() noexcept
         }
 
         // 更新 etcd 持久化的 alive rank 列表
-        /* 与 LinkBrokenHandler 共用同一删除判据（而不是沿用"集合为空就删"的老写法）：
-           ranksToRemove 中可能含"重连后又被心跳超时摘除"的 rank——心跳超时摘除会同时把它从
-           reconnectedRankSet_ 中 erase，故在 cleanup 眼里属于 stale rank；而心跳超时摘除不写回名单，
-           镜像 persistedAliveRanks_ 仍保留这些待恢复项。若清理后存活集为空，PersistAliveRankIds 会
-           直接 Delete(KEY_ALIVE_RANK_LIST)，把下一任 leader 恢复存活名单的唯一来源不可逆地抹掉，
-           正是本次修复要避免的后果，故存在保留项时只跳过该删除、不落盘空名单。 */
         if (aliveRankSet_.empty() && HasPersistedRanksOutside(aliveRankSet_, std::numeric_limits<uint32_t>::max())) {
             STORE_LOG_WARN("skip deleting " << KEY_ALIVE_RANK_LIST
                                             << " after cleaning stale ranks, persisted alive ranks still hold "
@@ -1922,7 +1868,6 @@ void AccStoreServer::RestoreFromEtcdIfNeeded() noexcept
             STORE_LOG_WARN("Recover: stale ranks not in alive_rank_list, reset to IDLE, ranks=" << rankStr);
             (void)etcdStore_->PersistStates(groupManager_->GetStates(), groupManager_->GetMaxRanks());
         }
-        // After recovery, subscribe to state changes for ongoing persistence
         groupManager_->SetOnStateChangeCallback([this]() {
             if (etcdStore_) {
                 etcdStore_->PersistStates(groupManager_->GetStates(), groupManager_->GetMaxRanks());
@@ -2228,7 +2173,6 @@ void AppendUintSetJson(std::string &out, const std::unordered_set<uint32_t> &val
     out.push_back(']');
 }
 
-// unstableLinks 明细条目：中间态链路，或双端存活却处于 IDLE 的断链
 struct UnstableLinkInfo {
     uint32_t src;
     uint32_t dst;
@@ -2237,7 +2181,6 @@ struct UnstableLinkInfo {
     int64_t elapsedMs;
 };
 
-// 链路矩阵单次遍历的产出：摘要计数 + 异常明细（输出聚合，替代多个出参）
 struct LinkSummary {
     uint32_t connectedLinks{0};
     uint32_t abnormalLinks{0};
@@ -2269,7 +2212,6 @@ uint64_t ExpectedLinks(uint32_t activeRanks, uint32_t activeProxyRanks) noexcept
     return directedPairs(activeRanks) - directedPairs(activeProxyRanks);
 }
 
-// 单次遍历链路矩阵（数据取自集群状态快照），同时产出 connected/abnormal 计数与 unstable 明细
 LinkSummary CollectLinkSummary(const AccStoreServer::ClusterStatusSnapshot &snap,
                                const std::chrono::steady_clock::time_point &now) noexcept
 {
@@ -2277,10 +2219,10 @@ LinkSummary CollectLinkSummary(const AccStoreServer::ClusterStatusSnapshot &snap
     for (uint32_t src = 0; src < snap.maxRanks; ++src) {
         for (uint32_t dst = 0; dst < snap.maxRanks; ++dst) {
             if (src == dst) {
-                continue; // 对角线无链路语义
+                continue;
             }
             if (IsPrunedPair(snap, src, dst)) {
-                continue; // 剪枝对：既不计 connected，也不计 abnormal/unstable
+                continue;
             }
             const size_t idx = static_cast<size_t>(src) * snap.maxRanks + dst;
             const LinkState st = snap.links[idx];
@@ -2310,8 +2252,6 @@ LinkSummary CollectLinkSummary(const AccStoreServer::ClusterStatusSnapshot &snap
     return summary;
 }
 
-// linkSummary 摘要输出：expectedLinks 以 activeRanks 为基数（未 join 完成时不用 worldSize 压低完成率），
-// 并已扣除 PROXY<->PROXY 剪枝对
 void AppendLinkSummaryJson(std::string &out, uint32_t activeRanks, uint64_t expectedLinks, uint32_t connectedLinks,
                            uint32_t abnormalLinks) noexcept
 {
@@ -2325,8 +2265,6 @@ void AppendLinkSummaryJson(std::string &out, uint32_t activeRanks, uint64_t expe
     out.append(",\"abnormalLinks\":").append(std::to_string(abnormalLinks)).append("}");
 }
 
-// unstableLinks 明细输出：按 (retry 降序, elapsedMs 降序) 排序——最可能卡死的排最前；
-// 超出 kUnstableLinksMaxEntries 截断，并在响应追加 unstableTruncated 计数
 void AppendUnstableLinksJson(std::string &out, std::vector<UnstableLinkInfo> &unstableLinks) noexcept
 {
     std::sort(unstableLinks.begin(), unstableLinks.end(), [](const UnstableLinkInfo &a, const UnstableLinkInfo &b) {
@@ -2357,7 +2295,6 @@ void AppendUnstableLinksJson(std::string &out, std::vector<UnstableLinkInfo> &un
     }
 }
 
-// lastHeartbeat 数组输出
 void AppendHeartbeatJson(std::string &out, const std::vector<std::pair<uint32_t, int64_t>> &heartbeats) noexcept
 {
     out.append(",\"lastHeartbeat\":[");
@@ -2374,9 +2311,6 @@ void AppendHeartbeatJson(std::string &out, const std::vector<std::pair<uint32_t,
     out.push_back(']');
 }
 
-// ranks 数组输出：单次遍历同时统计 ACTIVE rank 数、其中 Proxy（无内存）数（供期望链路数计算），
-// 并序列化非 IDLE rank（IDLE 属预期状态不输出），同时带上角色，便于现场直接解释
-// “为什么这两条链路没有”：role=proxy 之间的链路被剪枝。
 struct GmRankCounts {
     uint32_t activeRanks{0};
     uint32_t activeProxyRanks{0};
@@ -2434,7 +2368,7 @@ AccStoreServer::ClusterStatusSnapshot AccStoreServer::CaptureClusterStatus() noe
     for (const auto &item : heartBeatSnapshot) {
         const uint32_t rankId = GetRankIdByLinkId(item.first); // storeMutex_ 已持有
         if (rankId == UINT32_MAX) {
-            continue; // 尚未建立 rank 映射的连接不输出
+            continue;
         }
         snap.heartbeats.emplace_back(rankId, nowMs - item.second.stampMs);
     }
@@ -2447,7 +2381,6 @@ AccStoreServer::ClusterStatusSnapshot AccStoreServer::CaptureClusterStatus() noe
     return snap;
 }
 
-// 集群状态 JSON 输出
 void AccStoreServer::GetClusterStatusJson(std::string &out) noexcept
 {
     const ClusterStatusSnapshot snap = CaptureClusterStatus();
@@ -2470,7 +2403,6 @@ void AccStoreServer::GetClusterStatusJson(std::string &out) noexcept
     }
     out.append(",\"groupManager\":{\"maxRanks\":").append(std::to_string(snap.maxRanks));
     const GmRankCounts rankCounts = AppendGmRanksJson(out, snap);
-    // 单次遍历矩阵产出摘要计数与异常明细，替代原 activeLinks 全量矩阵输出
     LinkSummary summary = CollectLinkSummary(snap, std::chrono::steady_clock::now());
     AppendLinkSummaryJson(out, rankCounts.activeRanks,
                           ExpectedLinks(rankCounts.activeRanks, rankCounts.activeProxyRanks), summary.connectedLinks,

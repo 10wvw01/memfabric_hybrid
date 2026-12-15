@@ -322,7 +322,6 @@ int32_t TransferRank(HybmBatchTransferParam *param, uint32_t rankIdx, const char
                   param->rank_id_list[rankIdx], thread, channel, ret);
         return BM_ERROR;
     }
-    // notify部分
     if (param->marker_descs != nullptr) {
         const auto &marker = param->marker_descs[rankIdx];
         const int32_t markerRet = ReadOnThread(thread, channel, marker.transferInfo.read.dst,

@@ -344,7 +344,6 @@ TEST(FixedRanksQpManagerTestTest, ConstructorAndDestructor)
     devNet.sin_port = htons(12345);
     devNet.sin_family = AF_INET;
 
-    // Test constructor
     FixedRanksQpManagerTest manager(0, 0, 1, devNet);
     EXPECT_EQ(manager.deviceId_, 0U);
     EXPECT_EQ(manager.rankId_, 0U);
@@ -368,7 +367,6 @@ TEST(FixedRanksQpManagerTestTest, SetRemoteRankInfoSuccess)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     in_addr ip1, ip2;
     inet_aton("192.168.1.1", &ip1);
@@ -383,7 +381,6 @@ TEST(FixedRanksQpManagerTestTest, SetRemoteRankInfoSuccess)
     ranks.emplace(0, ConnectRankInfo(net1, {}));
     ranks.emplace(1, ConnectRankInfo(net2, {}));
 
-    // Test success case
     EXPECT_EQ(manager.SetRemoteRankInfo(ranks), BM_OK);
     EXPECT_EQ(manager.currentRanksInfo_.size(), 2U);
 }
@@ -407,7 +404,6 @@ TEST(FixedRanksQpManagerTestTest, SetRemoteRankInfoFailWhenStarted)
     net.sin_family = AF_INET;
     ranks.emplace(0, ConnectRankInfo(net, {}));
 
-    // Test failure case when already started
     EXPECT_EQ(manager.SetRemoteRankInfo(ranks), BM_ERROR);
 }
 
@@ -423,7 +419,6 @@ TEST(FixedRanksQpManagerTestTest, ReserveQpInfoSpaceSuccess)
     AclFnGuard guard;
     AscendRtApi().pAclrtMalloc_ = &FakeAclrtMallocOk;
 
-    // Test success case
     EXPECT_TRUE(manager.ReserveQpInfoSpace());
     EXPECT_NE(manager.qpInfo_, nullptr);
     EXPECT_GT(manager.qpInfoSize_, 0U);
@@ -441,7 +436,6 @@ TEST(FixedRanksQpManagerTestTest, ReserveQpInfoSpaceFail)
     AclFnGuard guard;
     AscendRtApi().pAclrtMalloc_ = &FakeAclrtMallocFail;
 
-    // Test failure case
     EXPECT_FALSE(manager.ReserveQpInfoSpace());
     EXPECT_EQ(manager.qpInfo_, nullptr);
     // qpInfoSize_ is computed before malloc; failure should not allocate qpInfo_.
@@ -461,11 +455,9 @@ TEST(FixedRanksQpManagerTestTest, ReleaseQpInfoSpace)
     AscendRtApi().pAclrtMalloc_ = &FakeAclrtMallocOk;
     AscendRtApi().pAclrtFree_ = &FakeAclrtFreeOk;
 
-    // Allocate first
     manager.ReserveQpInfoSpace();
     EXPECT_NE(manager.qpInfo_, nullptr);
 
-    // Release
     manager.ReleaseQpInfoSpace();
     EXPECT_EQ(manager.qpInfo_, nullptr);
 }
@@ -482,10 +474,8 @@ TEST(FixedRanksQpManagerTestTest, GetQpInfoAddress)
     AclFnGuard guard;
     AscendRtApi().pAclrtMalloc_ = &FakeAclrtMallocOk;
 
-    // Test with null qpInfo_
     EXPECT_EQ(manager.GetQpInfoAddress(), nullptr);
 
-    // Test with allocated qpInfo_
     manager.ReserveQpInfoSpace();
     EXPECT_EQ(manager.GetQpInfoAddress(), manager.qpInfo_);
 }
@@ -516,7 +506,6 @@ TEST(FixedRanksQpManagerTestTest, PutQpHandle)
     // This method is a no-op, just verify it doesn't crash
     UserQpInfo qp{};
     manager.PutQpHandle(&qp);
-    // No assertion needed, just ensure it completes
 }
 
 TEST(FixedRanksQpManagerTestTest, Shutdown)
@@ -532,11 +521,9 @@ TEST(FixedRanksQpManagerTestTest, Shutdown)
     AscendRtApi().pAclrtMalloc_ = &FakeAclrtMallocOk;
     AscendRtApi().pAclrtFree_ = &FakeAclrtFreeOk;
 
-    // Allocate resources
     manager.ReserveQpInfoSpace();
     EXPECT_NE(manager.qpInfo_, nullptr);
 
-    // Shutdown
     manager.Shutdown();
     EXPECT_EQ(manager.qpInfo_, nullptr);
 }
@@ -756,7 +743,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiWQInfo)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     struct ai_data_plane_wq src {};
     src.wqn = 123;
     src.buf_addr = 0x1000;
@@ -769,7 +755,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiWQInfo)
 
     struct AiQpRMAWQ dest {};
 
-    // Test with SW_DB
     manager.CopyAiWQInfo(dest, src, DBMode::SW_DB, 4);
     EXPECT_EQ(dest.wqn, src.wqn);
     EXPECT_EQ(dest.bufAddr, src.buf_addr);
@@ -781,7 +766,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiWQInfo)
     EXPECT_EQ(dest.dbAddr, src.swdb_addr);
     EXPECT_EQ(dest.sl, 4U);
 
-    // Test with HW_DB
     manager.CopyAiWQInfo(dest, src, DBMode::HW_DB, 8);
     EXPECT_EQ(dest.dbMode, DBMode::HW_DB);
     EXPECT_EQ(dest.dbAddr, src.db_reg);
@@ -797,7 +781,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiCQInfo)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     ai_data_plane_cq src{};
     src.cqn = 456;
     src.buf_addr = 0x6000;
@@ -810,7 +793,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiCQInfo)
 
     struct AiQpRMACQ dest {};
 
-    // Test with SW_DB
     manager.CopyAiCQInfo(dest, src, DBMode::SW_DB);
     EXPECT_EQ(dest.cqn, src.cqn);
     EXPECT_EQ(dest.bufAddr, src.buf_addr);
@@ -821,7 +803,6 @@ TEST(FixedRanksQpManagerTestTest, CopyAiCQInfo)
     EXPECT_EQ(dest.dbMode, DBMode::SW_DB);
     EXPECT_EQ(dest.dbAddr, src.swdb_addr);
 
-    // Test with HW_DB
     manager.CopyAiCQInfo(dest, src, DBMode::HW_DB);
     EXPECT_EQ(dest.dbMode, DBMode::HW_DB);
     EXPECT_EQ(dest.dbAddr, src.db_reg);
@@ -836,7 +817,6 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListSuccess)
 
     FixedRanksQpManagerTest manager(0, 0, 3, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     in_addr ip0, ip1, ip2;
     inet_aton("192.168.1.1", &ip0);
@@ -857,13 +837,11 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListSuccess)
     ranks.emplace(2, ConnectRankInfo(net2, {}));
     manager.currentRanksInfo_ = ranks;
 
-    // Mock server socket handle
     manager.serverSocketHandle_ = reinterpret_cast<void *>(0x1234UL);
 
     DlHccpApiFnGuard guard;
     DlHccpApi::gRaSocketWhiteListAdd = &FakeRaSocketWhiteListAddOk;
 
-    // Test success case
     EXPECT_EQ(manager.GenerateWhiteList(), BM_OK);
     EXPECT_EQ(manager.serverConnections_.size(), 2U); // ranks 1 and 2
 }
@@ -877,7 +855,6 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListEmpty)
 
     FixedRanksQpManagerTest manager(0, 2, 3, devNet); // rankId is 2, so no servers to connect to
 
-    // Prepare test data
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     in_addr ip0, ip1, ip2;
     inet_aton("192.168.1.1", &ip0);
@@ -898,7 +875,6 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListEmpty)
     ranks.emplace(2, ConnectRankInfo(net2, {}));
     manager.currentRanksInfo_ = ranks;
 
-    // Test empty whitelist case
     EXPECT_EQ(manager.GenerateWhiteList(), BM_OK);
     EXPECT_TRUE(manager.serverConnections_.empty());
 }
@@ -912,7 +888,6 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListFail)
 
     FixedRanksQpManagerTest manager(0, 0, 3, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, ConnectRankInfo> ranks;
     in_addr ip0, ip1, ip2;
     inet_aton("192.168.1.1", &ip0);
@@ -933,13 +908,11 @@ TEST(FixedRanksQpManagerTestTest, GenerateWhiteListFail)
     ranks.emplace(2, ConnectRankInfo(net2, {}));
     manager.currentRanksInfo_ = ranks;
 
-    // Mock server socket handle
     manager.serverSocketHandle_ = reinterpret_cast<void *>(0x1234UL);
 
     DlHccpApiFnGuard guard;
     DlHccpApi::gRaSocketWhiteListAdd = &FakeRaSocketWhiteListAddFail;
 
-    // Test failure case
     EXPECT_EQ(manager.GenerateWhiteList(), BM_ERROR);
 }
 
@@ -952,7 +925,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionSuccess)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
@@ -967,7 +939,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionSuccess)
     socketInfo.remoteIp.addr = ip;
     socketInfo.fd = reinterpret_cast<void *>(0x5678UL);
 
-    // Test success case
     EXPECT_EQ(manager.CheckReadyConnection(connections, addr2index, socketInfo), BM_OK);
     auto pos = connections.find(0);
     ASSERT_NE(pos, connections.end());
@@ -983,7 +954,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionIpNotInMap)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip1{};
     inet_aton("192.168.1.1", &ip1);
@@ -1000,7 +970,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionIpNotInMap)
     socketInfo.remoteIp.addr = ip2;
     socketInfo.fd = reinterpret_cast<void *>(0x5678UL);
 
-    // Test failure case: ip not in addr2index
     EXPECT_EQ(manager.CheckReadyConnection(connections, addr2index, socketInfo), BM_DL_FUNCTION_FAILED);
 }
 
@@ -1013,7 +982,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionRankNotInConnections)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     // Don't add rank 1 to connections
 
@@ -1027,7 +995,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionRankNotInConnections)
     socketInfo.remoteIp.addr = ip;
     socketInfo.fd = reinterpret_cast<void *>(0x5678UL);
 
-    // Test failure case: rank not in connections
     EXPECT_EQ(manager.CheckReadyConnection(connections, addr2index, socketInfo), BM_DL_FUNCTION_FAILED);
 }
 
@@ -1040,7 +1007,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionSocketFdAlreadySet)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
@@ -1058,7 +1024,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionSocketFdAlreadySet)
     socketInfo.remoteIp.addr = ip;
     socketInfo.fd = reinterpret_cast<void *>(0x5678UL);
 
-    // Test failure case: socketFd already set
     EXPECT_EQ(manager.CheckReadyConnection(connections, addr2index, socketInfo), BM_DL_FUNCTION_FAILED);
 }
 
@@ -1071,7 +1036,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionHandleMismatch)
 
     FixedRanksQpManagerTest manager(0, 0, 2, devNet);
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
@@ -1087,7 +1051,6 @@ TEST(FixedRanksQpManagerTestTest, CheckReadyConnectionHandleMismatch)
     socketInfo.remoteIp.addr = ip;
     socketInfo.fd = reinterpret_cast<void *>(0x9ABCUL);
 
-    // Test failure case: handle mismatch
     EXPECT_EQ(manager.CheckReadyConnection(connections, addr2index, socketInfo), BM_DL_FUNCTION_FAILED);
 }
 
@@ -1104,12 +1067,10 @@ TEST(FixedRanksQpManagerTestTest, CreateOneQpSuccess)
     DlHccpApiFnGuard guard;
     DlHccpApi::gRaQpAiCreate = &FakeRaQpAiCreateOk;
 
-    // Prepare test data
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
     FixedRanksQpManagerTest::AiCoreConnChannel channel(ip);
 
-    // Test success case
     EXPECT_EQ(manager.CreateOneQp(channel), 0);
     EXPECT_NE(channel.qpHandle, nullptr);
 }
@@ -1127,12 +1088,10 @@ TEST(FixedRanksQpManagerTestTest, CreateOneQpFail)
     DlHccpApiFnGuard guard;
     DlHccpApi::gRaQpAiCreate = &FakeRaQpAiCreateFail;
 
-    // Prepare test data
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
     FixedRanksQpManagerTest::AiCoreConnChannel channel(ip);
 
-    // Test failure case
     EXPECT_NE(manager.CreateOneQp(channel), 0);
     EXPECT_EQ(channel.qpHandle, nullptr);
 }
@@ -1149,7 +1108,6 @@ TEST(FixedRanksQpManagerTestTest, WaitConnectionsReadySuccess)
     DlHccpApiFnGuard guard;
     DlHccpApi::gRaGetSockets = &FakeRaGetSocketsOk;
 
-    // Prepare connections waiting for ready.
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
@@ -1271,7 +1229,6 @@ TEST(FixedRanksQpManagerTestTest, CloseConnections)
     DlHccpApi::gRaSocketBatchClose = &FakeRaSocketBatchCloseOk;
     DlHccpApi::gRaSocketDeinit = &FakeRaSocketDeinitOk;
 
-    // Prepare test data
     std::unordered_map<uint32_t, FixedRanksQpManagerTest::AiCoreConnChannel> connections;
     in_addr ip0{};
     inet_aton("192.168.1.1", &ip0);
@@ -1289,7 +1246,6 @@ TEST(FixedRanksQpManagerTestTest, CloseConnections)
     pos1->second.qpHandle = reinterpret_cast<void *>(0x12345UL);
     pos1->second.socketFd = reinterpret_cast<void *>(0x67890UL);
 
-    // Test close connections
     manager.CloseConnections(connections);
     EXPECT_TRUE(connections.empty());
 }
@@ -1308,7 +1264,6 @@ TEST(FixedRanksQpManagerTestTest, CloseClientConnections)
     DlHccpApi::gRaSocketBatchClose = &FakeRaSocketBatchCloseOk;
     DlHccpApi::gRaSocketDeinit = &FakeRaSocketDeinitOk;
 
-    // Prepare test data
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
     manager.clientConnections_.emplace(
@@ -1320,7 +1275,6 @@ TEST(FixedRanksQpManagerTestTest, CloseClientConnections)
         pos->second.socketFd = reinterpret_cast<void *>(0x9ABCUL);
     }
 
-    // Test close client connections
     manager.CloseClientConnections();
     EXPECT_TRUE(manager.clientConnections_.empty());
 }
@@ -1339,7 +1293,6 @@ TEST(FixedRanksQpManagerTestTest, CloseServerConnections)
     DlHccpApi::gRaSocketBatchClose = &FakeRaSocketBatchCloseOk;
     DlHccpApi::gRaSocketDeinit = &FakeRaSocketDeinitOk;
 
-    // Prepare test data
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
     manager.serverConnections_.emplace(
@@ -1351,7 +1304,6 @@ TEST(FixedRanksQpManagerTestTest, CloseServerConnections)
         pos->second.socketFd = reinterpret_cast<void *>(0x9ABCUL);
     }
 
-    // Test close server connections
     manager.CloseServerConnections();
     EXPECT_TRUE(manager.serverConnections_.empty());
 }
@@ -1370,7 +1322,6 @@ TEST(FixedRanksQpManagerTestTest, CloseServices)
     DlHccpApi::gRaSocketBatchClose = &FakeRaSocketBatchCloseOk;
     DlHccpApi::gRaSocketDeinit = &FakeRaSocketDeinitOk;
 
-    // Prepare test data
     in_addr ip{};
     inet_aton("192.168.1.1", &ip);
     manager.clientConnections_.emplace(
@@ -1391,7 +1342,6 @@ TEST(FixedRanksQpManagerTestTest, CloseServices)
         pos->second.socketFd = reinterpret_cast<void *>(0x67890UL);
     }
 
-    // Test close services
     manager.CloseServices();
     EXPECT_TRUE(manager.clientConnections_.empty());
     EXPECT_TRUE(manager.serverConnections_.empty());

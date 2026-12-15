@@ -25,9 +25,6 @@ public:
     void TearDown() override {}
 };
 
-// ============================================================
-// MfEnvUtil::GetUint
-// ============================================================
 TEST_F(MfEnvUtilTest, GetUint_Valid)
 {
     uint64_t val = 0;
@@ -55,9 +52,6 @@ TEST_F(MfEnvUtilTest, GetUint_Zero)
     EXPECT_EQ(val, 100U); // unchanged
 }
 
-// ============================================================
-// MfEnvUtil::GetOptionalUint
-// ============================================================
 TEST_F(MfEnvUtilTest, GetOptionalUint_Valid)
 {
     uint64_t val = 0;
@@ -85,9 +79,6 @@ TEST_F(MfEnvUtilTest, GetOptionalUint_Zero)
     EXPECT_EQ(val, 0U);
 }
 
-// ============================================================
-// MfEnvUtil::GetUintOrDefault
-// ============================================================
 TEST_F(MfEnvUtilTest, GetUintOrDefault_Valid)
 {
     uint64_t val = MfEnvUtil::GetUintOrDefault<uint64_t>("4096", 999);
@@ -112,9 +103,6 @@ TEST_F(MfEnvUtilTest, GetUintOrDefault_Zero_ReturnsDefault)
     EXPECT_EQ(val, 999U);
 }
 
-// ============================================================
-// MfEnvUtil::GetOptionalUintOrDefault
-// ============================================================
 TEST_F(MfEnvUtilTest, GetOptionalUintOrDefault_Valid)
 {
     uint64_t val = MfEnvUtil::GetOptionalUintOrDefault<uint64_t>("8192", 999);

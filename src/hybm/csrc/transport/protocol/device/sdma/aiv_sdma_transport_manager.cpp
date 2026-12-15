@@ -60,20 +60,16 @@ Result SdmaTransportManager::OpenDevice(const TransportOptions &options)
     auto ret = CreateStarsStreams(MAX_AIV_PER_NPU);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "create stars stream failed, ret=" << ret, ret);
 
-    // 申请AICPU和AIV的共享内存
     constexpr size_t workspaceSize = 16 * 1024; // 16KB
     ret = MallocSdmaWorkspace(workspaceSize);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "malloc sdma workspace failed, ret=" << ret, ret);
 
-    // 创建Notify并保存id到共享内存
     ret = CreateNotifyIds();
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "create notify ids failed, ret=" << ret, ret);
 
-    // 申请的资源H2D
     ret = CopyHostOpResToDevice();
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "copy host op res to device failed, ret=" << ret, ret);
 
-    // 调用内置aicpu算子
     ret = LaunchSdmaAicpuKernel(reinterpret_cast<uint64_t>(opResInfoDevicePtr_), opResInfo_.workspaceAddr);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "launch sdma aicpu kernel failed, ret=" << ret, ret);
 
@@ -87,7 +83,6 @@ Result SdmaTransportManager::CreateNotifyIds()
 {
     uint32_t notifyIds[MAX_AIV_PER_NPU] = {0};
 
-    // 获取NotifyId存储区的起始地址
     uint32_t *notifyIdBase =
         reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(sdmaWorkspaceAddr_) + STARS_NOTIFY_ADDR_OFFSET);
     int ret = 0;
@@ -221,8 +216,7 @@ Result SdmaTransportManager::CreateAclTensor(const std::vector<uint64_t> &host_d
                 sizeof(uint64_t);
     auto ret = VendorApi::Api()->Malloc(device_addr, size, 0);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "malloc device memory failed, ret=" << ret, ret);
-    auto dev_guard =
-        make_scope_guard(*device_addr, [](void *addr) { VendorApi::Api()->Free(addr); }); // 托管device_addr
+    auto dev_guard = make_scope_guard(*device_addr, [](void *addr) { VendorApi::Api()->Free(addr); });
     ret = VendorApi::Api()->Memcpy(*device_addr, size, host_data.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
     if (ret != 0) {
         BM_LOG_ERROR(rankId_ << " memcpy host data to device failed, ret=" << ret);
@@ -263,13 +257,11 @@ Result SdmaTransportManager::LaunchSdmaAicpuKernel(uint64_t streams_addr, uint64
     ret = VendorApi::Api()->SetStreamAttribute(aicpuStream, ACL_STREAM_ATTR_FAILURE_MODE, &value);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "set aicpu stream attribute failed, ret=" << ret, ret);
 
-    // 构造输入输出
     std::vector<int64_t> in_shape = {2};
     std::vector<int64_t> out_shape = {1};
     std::vector<uint64_t> in_host_data = {streams_addr, sdmaWorkspaceAddr};
     std::vector<uint64_t> out_host_data = {0};
 
-    // 创建输入aclTensor
     void *inDeviceAddr = nullptr;
     aclTensor *input = nullptr;
     ret = CreateAclTensor(in_host_data, in_shape, &inDeviceAddr, aclDataType::ACL_UINT64, &input);
@@ -277,7 +269,6 @@ Result SdmaTransportManager::LaunchSdmaAicpuKernel(uint64_t streams_addr, uint64
     auto input_dev_guard = make_scope_guard(inDeviceAddr, [](void *addr) { VendorApi::Api()->Free(addr); });
     auto input_tensor_guard = make_scope_guard(input, [](aclTensor *t) { DlOpApi::AclDestroyTensor(t); });
 
-    // 创建输出aclTensor
     void *outDeviceAddr = nullptr;
     aclTensor *output = nullptr;
     ret = CreateAclTensor(out_host_data, out_shape, &outDeviceAddr, aclDataType::ACL_UINT64, &output);
@@ -285,7 +276,6 @@ Result SdmaTransportManager::LaunchSdmaAicpuKernel(uint64_t streams_addr, uint64
     auto output_dev_guard = make_scope_guard(outDeviceAddr, [](void *addr) { VendorApi::Api()->Free(addr); });
     auto output_tensor_guard = make_scope_guard(output, [](aclTensor *t) { DlOpApi::AclDestroyTensor(t); });
 
-    // 调用aclnn二段式接口
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
     ret = DlOpApi::AclnnShmemSdmaStarsQueryGetWorkspaceSize(input, output, &workspaceSize, &executor);

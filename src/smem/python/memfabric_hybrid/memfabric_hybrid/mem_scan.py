@@ -23,7 +23,6 @@ ASCEND_910C = "ASCEND_910C"
 ASCEND_950 = "ASCEND_950"
 ASCEND_UNKNOWN = "ASCEND_UNKNOWN"
 
-# ===== 地址段配置 =====
 RANGES = [
     0x29580000000,
     0xA9580000000,
@@ -283,9 +282,6 @@ def run_for_node(node, min_mb, target_ranges, zone_page):
             print(f"FREE∩RANGE: {fmt(pfn_to_addr(s))} - {fmt(pfn_to_addr(e))}  size={size_mb:.2f} MB")
     print(f"Total intersect FREE: {total_intersect_mb:.2f} MB")
     return total_intersect_mb
-
-
-# ===== 并行扫描 =====
 
 
 def _scan_node(node, min_mb, target_ranges, zone_page, use_ranges, progress=None, on_block=None):

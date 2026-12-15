@@ -316,7 +316,6 @@ protected:
     const char *oldEidEnv_{nullptr};
 };
 
-// Create a DeviceRdmaHcommTransportManager with kernel handles preset (bypasses real AICPU kernel)
 inline std::shared_ptr<DeviceRdmaHcommTransportManager> CreateHcommMgr()
 {
     auto mgr = std::make_shared<DeviceRdmaHcommTransportManager>();
@@ -324,7 +323,6 @@ inline std::shared_ptr<DeviceRdmaHcommTransportManager> CreateHcommMgr()
     return mgr;
 }
 
-// CloseDevice helper (file-scope for non-capturing function pointer)
 bool gEndpointDestroyed = false;
 int32_t StubEndpointDestroy(EndpointHandle)
 {
@@ -460,14 +458,12 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, CloseDevice_WithResources)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // Register some memory to create localRegistrations_
     TransportMemoryRegion mr{};
     mr.addr = MOCK_LOCAL_ADDR;
     mr.size = MOCK_SIZE;
     mr.flags = REG_MR_FLAG_HBM;
     ASSERT_EQ(mgr->RegisterMemoryRegion(mr), BM_OK);
 
-    // Add a CompletionContext with notify/stream/pending transfers
     auto ctx = std::make_shared<DeviceRdmaHcommTransportManager::CompletionContext>();
     ctx->notify = reinterpret_cast<void *>(0xE002UL);
     ctx->notifyId = 42U;
@@ -475,12 +471,10 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, CloseDevice_WithResources)
     ctx->notifyLen = 0x100UL;
     ctx->notifyHcommHandle = reinterpret_cast<HcommMemHandle>(0xB003UL);
     ctx->stream = reinterpret_cast<void *>(0xE001UL);
-    // Add a pending transfer
     ctx->pendingTransfers.emplace_back();
     ctx->pendingTransfers.back().rankId = 1;
     mgr->registry_.push_back(ctx);
 
-    // Close should clean everything up
     auto ret = mgr->CloseDevice();
     ASSERT_EQ(ret, BM_OK);
     ASSERT_TRUE(gEndpointDestroyed);
@@ -504,7 +498,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, OpenDevice_RejectInvalidOptions)
 
 TEST_F(DeviceRdmaHcommTransportManagerTest, ConvertGvaToDva_UnregisteredAddr)
 {
-    // No registrations → ConvertGvaToDva returns input addr unchanged
     auto mgr = CreateHcommMgr();
     uint64_t dva = mgr->ConvertGvaToDva(0xDEAD0000UL);
     ASSERT_EQ(dva, 0xDEAD0000UL);
@@ -521,7 +514,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, ImportPeerMems_EmptyKeys)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // Empty memKeys → OK
     auto ret = mgr->ImportPeerMems(1, {});
     ASSERT_EQ(ret, BM_OK);
 }
@@ -668,7 +660,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, ReadWriteAsync_NotOpened_Fails)
 {
     auto mgr = CreateHcommMgr();
     constexpr uint64_t SZ = 1024;
-    // RemoteIo checks remoteRanks_; empty → not connected
     ASSERT_EQ(mgr->ReadRemoteAsync(0, 0, 0, SZ), BM_NOT_CONNECTED);
     ASSERT_EQ(mgr->WriteRemoteAsync(0, 0, 0, SZ), BM_NOT_CONNECTED);
 }
@@ -684,7 +675,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, UnregisterMemoryUnknownAddr)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // Unregistering an address that was never registered → OK (no-op)
     auto ret = mgr->UnregisterMemoryRegion(0xCAFE0000UL);
     ASSERT_EQ(ret, BM_OK);
 }
@@ -692,7 +682,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, UnregisterMemoryUnknownAddr)
 TEST_F(DeviceRdmaHcommTransportManagerTest, RemoteIoZeroSizeReturnsOk)
 {
     auto mgr = CreateHcommMgr();
-    // RemoteIo returns BM_OK immediately for size==0, no remote rank needed
     ASSERT_EQ(mgr->ReadRemoteAsync(1, 0x1000, 0x2000, 0), BM_OK);
     ASSERT_EQ(mgr->WriteRemoteAsync(1, 0x1000, 0x2000, 0), BM_OK);
 }
@@ -708,7 +697,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, QueryMemoryKeyBeforeRegister)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // QueryMemoryKey for unregistered address → should fail or return empty key
     TransportMemoryKey key{};
     auto ret = mgr->QueryMemoryKey(0xCAFE0000UL, key);
     ASSERT_NE(ret, BM_OK);
@@ -717,7 +705,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, QueryMemoryKeyBeforeRegister)
 TEST_F(DeviceRdmaHcommTransportManagerTest, CloseDeviceWithoutOpen)
 {
     auto mgr = CreateHcommMgr();
-    // CloseDevice when never opened → should be OK (no-op)
     auto ret = mgr->CloseDevice();
     ASSERT_EQ(ret, BM_OK);
 }
@@ -725,7 +712,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, CloseDeviceWithoutOpen)
 TEST_F(DeviceRdmaHcommTransportManagerTest, GetPrivateDataWithoutOpen)
 {
     auto mgr = CreateHcommMgr();
-    // GetPrivateData without OpenDevice → should return empty descriptor
     auto ret = mgr->GetPrivateData();
     ASSERT_TRUE(ret.key.keys.empty());
 }
@@ -840,7 +826,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, RegisterAndQueryMemoryHbm)
     mr.flags = REG_MR_FLAG_HBM;
     ASSERT_EQ(mgr->RegisterMemoryRegion(mr), BM_OK);
 
-    // Store a mock key to verify HCommand export path
     auto &registration = mgr->localRegistrations_[MOCK_LOCAL_ADDR];
     ASSERT_NE(registration.handle, nullptr);
 }
@@ -856,7 +841,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, SynchronizeRankNoState)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // rank not found in remoteRanks_ → should return BM_NOT_CONNECTED
     auto ret = mgr->Synchronize(99);
     ASSERT_EQ(ret, BM_NOT_CONNECTED);
 }
@@ -864,7 +848,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, SynchronizeRankNoState)
 TEST_F(DeviceRdmaHcommTransportManagerTest, RemoteIoOnlyWithSizeZero)
 {
     auto mgr = CreateHcommMgr();
-    // size=0 on async (no Synchronize) → RemoteIo returns BM_OK immediately
     ASSERT_EQ(mgr->ReadRemoteAsync(1, 0x1000, 0x2000, 0), BM_OK);
     ASSERT_EQ(mgr->WriteRemoteAsync(1, 0x1000, 0x2000, 0), BM_OK);
 }
@@ -897,7 +880,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, CloseDeviceTwice)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
     ASSERT_EQ(mgr->CloseDevice(), BM_OK);
-    // Close again → should be no-op
     ASSERT_EQ(mgr->CloseDevice(), BM_OK);
 }
 
@@ -922,7 +904,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, ReadWrite_NotConnected)
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
     constexpr uint64_t SZ = 1024;
 
-    // Not connected → all remote ops return BM_NOT_CONNECTED
     ASSERT_EQ(mgr->ReadRemote(1, 0x1000, 0x2000, SZ), BM_NOT_CONNECTED);
     ASSERT_EQ(mgr->WriteRemote(1, 0x1000, 0x2000, SZ), BM_NOT_CONNECTED);
     ASSERT_EQ(mgr->ReadRemoteAsync(1, 0x1000, 0x2000, SZ), BM_NOT_CONNECTED);
@@ -940,7 +921,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, QueryHasRegisteredEmpty)
     auto mgr = CreateHcommMgr();
     ASSERT_EQ(mgr->OpenDevice(MakeOptions()), BM_OK);
 
-    // No registrations → should return false
     bool hasReg = mgr->QueryHasRegistered(0x1000, 0x100);
     ASSERT_FALSE(hasReg);
 }
@@ -951,7 +931,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, UpdateMemoryKey)
     TransportMemoryKey key{};
     void *newAddr = reinterpret_cast<void *>(0x12345678UL);
     mgr->UpdateMemoryKey(key, newAddr);
-    // UpdateMemoryKey writes to HcommKeyMetaAt().addr which is at TRANS_KEY_DEV_SLOT2
     auto &meta = HcommKeyMetaAt(key);
     ASSERT_EQ(meta.addr, 0x12345678UL);
     // gvaBase shares its origin with addr and must be rewritten together; otherwise the offset base of
@@ -968,7 +947,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, UpdateMemoryKeyNullAddr)
     key.ResizeWords(TRANS_KEY_DEV_SLOT2 + KEY_SIZE);
     HcommKeyMetaAt(key).gvaBase = 0xABCDUL;
     mgr->UpdateMemoryKey(key, nullptr);
-    // null addr → no change
     ASSERT_EQ(HcommKeyMetaAt(key).addr, 0UL);
     ASSERT_EQ(HcommKeyMetaAt(key).gvaBase, 0xABCDUL);
 }
@@ -1002,7 +980,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, OpenDeviceTransferFlagBuffer)
     };
 
     auto mgr = CreateHcommMgr();
-    // OpenDevice with transfer flag buffer registration
     auto ret = mgr->OpenDevice(MakeOptions());
     ASSERT_EQ(ret, BM_OK);
     // openGeneration_ should be valid after OpenDevice success
@@ -1012,7 +989,6 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, OpenDeviceTransferFlagBuffer)
 TEST_F(DeviceRdmaHcommTransportManagerTest, ConvertGvaToDva_KnownAddr)
 {
     auto mgr = CreateHcommMgr();
-    // Unknown address → returns input address unchanged
     uint64_t result = mgr->ConvertGvaToDva(0xABCD0000UL);
     ASSERT_EQ(result, 0xABCD0000UL);
 }

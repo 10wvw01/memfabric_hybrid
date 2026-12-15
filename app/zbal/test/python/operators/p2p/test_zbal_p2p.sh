@@ -39,7 +39,6 @@ node_rank=$(get_node_idx)
 export WORLD_SIZE=$WORLD_SIZE
 export TEST_TYPE=$TEST_TYPE
 export CURRENT_DIR=$CURRENT_DIR
-# export HCCL_OP_EXPANSION_MODE="AIV"
 
 rm -rf golden output profiling.hccl* profiling.zbal*
 mkdir -p golden output

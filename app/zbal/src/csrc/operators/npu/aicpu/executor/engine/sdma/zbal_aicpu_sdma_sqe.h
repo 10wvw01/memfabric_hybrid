@@ -29,9 +29,9 @@ constexpr uint8_t AC_LINK_TYPE_RESERVED = 255U;
 constexpr uint32_t AC_ADDR_HIGH_SHIFT = 32U;
 constexpr uint32_t AC_NOTIFY_SQE_RES5_COUNT = 11U;
 
-/* ================================================================
+/*
  * SQE header (8 bytes, identical to stars_sqe_header_t in AIV)
- * ================================================================ */
+ */
 struct AicpuSqeHeader {
     uint8_t type : 6; /* SQE type: 11=SDMA, 6=notify-record, 7=notify-wait */
     uint16_t res1 : 10;
@@ -40,14 +40,14 @@ struct AicpuSqeHeader {
     uint16_t task_id;     /* task sequence number */
 };
 
-/* ================================================================
+/*
  * SDMA Memcpy SQE (64 bytes packed, matches stars_sdma_sqe_t)
  *
  * Byte layout:
  *   [0-7]   header
  *   [8-11]  res3
  *   [12-13] res4
- *   [14]    kernel_credit = 240
+ *   [14]    kernel_credit 240
  *   [15]    ptr_mode
  *   [16-19] opcode(8) ie2(1) sssv(1) dssv(1) sns(1) dns(1) qos(4) ...
  *   [20-21] src_streamid
@@ -62,7 +62,7 @@ struct AicpuSqeHeader {
  *   [48]    link_type
  *   [49-51] reserved
  *   [52-63] reslast[3]
- * ================================================================ */
+ */
 struct AicpuStarsSdmaSqe {
     AicpuSqeHeader header; /* offset 0 */
 
@@ -102,13 +102,13 @@ struct AicpuStarsSdmaSqe {
     uint32_t reslast[3]; /* offset 52 */
 };
 
-/* ================================================================
+/*
  * Notify SQE (64 bytes packed, matches stars_notify_sqe_t)
  *
  * Used for inner-chip stream synchronization:
  *   type=6: notify-record (signal that stream reached this point)
  *   type=7: notify-wait   (block until notify_id is recorded)
- * ================================================================ */
+ */
 struct AicpuStarsNotifySqe {
     AicpuSqeHeader header; /* offset 0 */
 

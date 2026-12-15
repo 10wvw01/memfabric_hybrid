@@ -157,14 +157,12 @@ SMEM_SHM_INLINE_AICORE uint32_t smem_shm_roce_poll_cq(uint32_t remoteRankId, uin
         curTail++;
         uint32_t wqn = cqeAddr->byte16 & 0xFFFFFF;
 
-        // Check CQE status
         uint32_t status = (cqeAddr->byte4 >> 8) & 0xFF;
         if (status) {
             return status;
         }
     }
 
-    // Update CQ tail
     ubLocal32.SetValue(0, (uint32_t)curTail);
     AscendC::GlobalTensor<uint32_t> TailGlobalTensor;
     TailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareTailAddr);
@@ -198,7 +196,6 @@ SMEM_SHM_INLINE_AICORE uint32_t smem_shm_roce_poll_cq(uint32_t remoteRankId, uin
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    // Update WQ tail
     __gm__ WQCtx *wqCtxEntry = (__gm__ WQCtx *)(RDMAInfo->sqPtr + (remoteRankId * qpNum + qpIdx) * sizeof(WQCtx));
     auto curWQTailAddr = wqCtxEntry->tailAddr;
     cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
@@ -254,7 +251,6 @@ SMEM_SHM_INLINE_AICORE void smem_shm_rdma_post_send(__gm__ uint8_t *remoteAddr, 
                               ubLocal64, ubLocal32);
     }
 
-    // Write WQE to HBM
     __gm__ uint8_t *wqeAddr = (__gm__ uint8_t *)(sqBaseAddr + wqeSize * (curHead % depth));
     uint64_t ownBit = (curHead >> shift) & 0x1;
     uint32_t byte4 = (uint32_t)opcode & 0x1F;       // [0:4] opcode
@@ -269,7 +265,6 @@ SMEM_SHM_INLINE_AICORE void smem_shm_rdma_post_send(__gm__ uint8_t *remoteAddr, 
     *(__gm__ uint32_t *)(wqeAddr + 20) = remoteMemInfo->rkey;  // rkey
     *(__gm__ uint64_t *)(wqeAddr + 24) = (uint64_t)remoteAddr; // remote VA
 
-    // Write SGE to HBM
     __gm__ uint8_t *sgeAddr = wqeAddr + sizeof(wqeCtx);
     *(__gm__ uint32_t *)(sgeAddr) = messageLen; // message size in bytes
     __gm__ memInfo *localMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * smem_shm_get_global_rank(0));
@@ -404,12 +399,10 @@ SMEM_SHM_INLINE_AICORE void smem_shm_roce_qpinfo_test(__gm__ uint8_t *gva, uint3
     auto shift = 15;
     AscendC::PipeBarrier<PIPE_ALL>();
 
-    // Write WQE to HBM
     __gm__ uint8_t *wqeAddr = (__gm__ uint8_t *)(sqBaseAddr + wqeSize * (curHead % depth));
     __gm__ memInfo *remoteMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * destRankId);
     *(__gm__ uint64_t *)(gva + 88) = (uint64_t)(remoteMemInfo->rkey);
 
-    // Write SGE to HBM
     __gm__ memInfo *localMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * smem_shm_get_global_rank(0));
     *(__gm__ uint64_t *)(gva + 96) = (uint64_t)(localMemInfo->lkey);
     ; // lkey
@@ -479,14 +472,12 @@ SMEM_SHM_INLINE_AICORE void smem_shm_roce_pollcq_test(__gm__ T *srcDmaAddr, __gm
     AscendC::PipeBarrier<PIPE_ALL>();
     cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
 
-    // Check CQE status
     uint32_t status = (cqeAddr->byte4 >> 8) & 0xFF;
     *(__gm__ uint64_t *)(gva + 112) = status;
     if (status) {
         return;
     }
 
-    // Update tail
     ubLocal32.SetValue(0, (uint32_t)curTail);
     AscendC::GlobalTensor<uint32_t> TailGlobalTensor;
     TailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareTailAddr);

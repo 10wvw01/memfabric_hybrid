@@ -27,11 +27,8 @@ EtcdStateStore::~EtcdStateStore() noexcept
     StopFlushThread();
 }
 
-// ── Retry constants for PutWithRetry ──
 static constexpr int PUT_RETRY_MAX = 3;
 static constexpr int PUT_RETRY_BASE_DELAY_MS = 10;
-
-// ── Key helpers ──
 
 std::string EtcdStateStore::RankBaseKey(uint32_t rankId) noexcept
 {
@@ -42,8 +39,6 @@ std::string EtcdStateStore::RankExtKey(uint32_t rankId) noexcept
 {
     return keyRankPrefix + std::to_string(rankId) + "/ext";
 }
-
-// ── Serialization ──
 
 StoreErrorCode EtcdStateStore::SerializeStates(const std::vector<RankState> &states, uint32_t maxRanks,
                                                std::vector<uint8_t> &out) noexcept
@@ -144,7 +139,6 @@ StoreErrorCode EtcdStateStore::DeserializeLinks(const std::vector<uint8_t> &data
     return StoreErrorCode::SUCCESS;
 }
 
-// ── Helper: Put with simple retry ──
 static StoreErrorCode PutWithRetry(StoreBackendPtr &backend, const std::string &key, const std::vector<uint8_t> &data,
                                    int64_t ttl, int maxRetries = PUT_RETRY_MAX) noexcept
 {
@@ -159,8 +153,6 @@ static StoreErrorCode PutWithRetry(StoreBackendPtr &backend, const std::string &
     }
     return StoreErrorCode::ERROR;
 }
-
-// ── C1: 同步写入 ──
 
 StoreErrorCode EtcdStateStore::PersistStates(const std::vector<RankState> &states, uint32_t maxRanks) noexcept
 {
@@ -268,8 +260,6 @@ StoreErrorCode EtcdStateStore::DeleteRank(uint32_t rankId) noexcept
     return StoreErrorCode::SUCCESS;
 }
 
-// ── C2: 异步链接状态 ──
-
 void EtcdStateStore::FlushLinks(const std::vector<LinkState> &links, uint32_t maxRanks) noexcept
 {
     if (!IsEnabled()) {
@@ -315,8 +305,6 @@ void EtcdStateStore::StopFlushThread() noexcept
         flushThread_.join();
     }
 }
-
-// ── 读取（恢复用） ──
 
 StoreErrorCode EtcdStateStore::LoadStates(std::vector<RankState> &states, uint32_t &maxRanks) noexcept
 {
@@ -424,10 +412,6 @@ StoreErrorCode EtcdStateStore::LoadRankExternal(uint32_t rankId, std::vector<Byt
     return StoreErrorCode::SUCCESS;
 }
 
-// ── 完整恢复流程 ──
-
-// 观测：一次性汇总恢复出的 Proxy rank 列表，供定位“为什么这些链路没建”，并与 rank 自身
-// （BM Initialize 的 role 推导日志）互为交叉校验。列表长度设上限，避免大规模集群刷超长日志。
 void LogRestoredRankRoles(const std::vector<uint8_t> &roles, size_t aliveCount) noexcept
 {
     constexpr size_t kMaxLoggedProxies = 32U;
@@ -460,7 +444,6 @@ StoreErrorCode EtcdStateStore::Recover(SmemGroupManagerServer *server) noexcept
         return StoreErrorCode::SUCCESS;
     }
 
-    // 1. 读 states；无持久化状态视为 fresh start
     std::vector<RankState> states;
     uint32_t maxRanks = 0;
     auto ret = LoadStates(states, maxRanks);
@@ -469,7 +452,6 @@ StoreErrorCode EtcdStateStore::Recover(SmemGroupManagerServer *server) noexcept
         return StoreErrorCode::SUCCESS;
     }
 
-    // 2. 读 alive / links / rank info
     std::unordered_set<uint32_t> aliveSet;
     LoadAliveRanks(aliveSet); // non-fatal
 
@@ -483,7 +465,6 @@ StoreErrorCode EtcdStateStore::Recover(SmemGroupManagerServer *server) noexcept
         server->RestoreState(states, aliveSet);
     }
 
-    // 3. 恢复 rankBase_ / rankExternal_
     for (auto rankId : aliveSet) {
         Bytes base;
         if (LoadRankBase(rankId, base) == StoreErrorCode::SUCCESS && !base.empty()) {
@@ -495,8 +476,7 @@ StoreErrorCode EtcdStateStore::Recover(SmemGroupManagerServer *server) noexcept
         }
     }
 
-    // 4. 恢复角色：与 states/links 一样整体只读一次，恢复耗时与 alive rank 数无关；
-    //    必须在 RebuildActiveLinks/QueryLinkStates 之前完成，否则 PROXY<->PROXY 剪枝对会被重新拉起。
+    // 必须在 RebuildActiveLinks/QueryLinkStates 之前恢复角色，否则 PROXY<->PROXY 剪枝对会被重新拉起。
     std::vector<uint8_t> roles;
     uint32_t rolesMaxRanks = 0;
     // Rank indices survive capacity changes; SetRankRoles clips the unused tail.
@@ -507,10 +487,8 @@ StoreErrorCode EtcdStateStore::Recover(SmemGroupManagerServer *server) noexcept
         STORE_LOG_INFO("EtcdStateStore: rank roles missing or stale, all ranks treated as unknown");
     }
 
-    // 5. 重建 activeLinks_
     server->RebuildActiveLinks();
 
-    // 6. 查询所有存活 rank 的实际状态
     server->QueryLinkStates();
 
     STORE_LOG_INFO("EtcdStateStore: recovery complete, ranks=" << aliveSet.size());

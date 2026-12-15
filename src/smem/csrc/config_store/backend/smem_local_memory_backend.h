@@ -25,7 +25,6 @@
 namespace ock {
 namespace smem {
 
-// Local memory implementation of ConfigStoreBackend.
 class SmemLocalMemoryBackend final : public ConfigStoreBackend {
 public:
     SmemLocalMemoryBackend() noexcept;

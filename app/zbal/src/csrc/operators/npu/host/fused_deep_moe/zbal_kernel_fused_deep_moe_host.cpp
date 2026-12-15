@@ -45,7 +45,6 @@ constexpr uint32_t CUBE_WORKSPACE_STAGE = 4;
 constexpr uint32_t RESERVED_WORKSPACE_SIZE = 256 * 1024;
 constexpr float MB_SIZE = 1024.0 * 1024.0;
 
-// Debug logging infrastructure
 #define DEBUG_PRINT(...)                        \
     do {                                        \
         if (EnvHelper::OP_DEBUG_FUSED_MOE) {    \
@@ -219,7 +218,6 @@ int32_t ZBALOpFusedDeepMoe(const zbal_tensor_info_t *x, const zbal_tensor_info_t
     DEBUG_PRINT("info.totalUbSize=%lu\n", info.totalUbSize);
     DEBUG_PRINT("info.totalWinSize=%lu\n", info.totalWinSize);
 
-    // Check if workspace size is sufficient
     size_t requiredWorkspaceSize = CalcFusedDeepMoeWorkspaceSize(tilingData);
     size_t actualWorkspaceSize = static_cast<size_t>(workspace->shape[0]);
 
@@ -296,11 +294,9 @@ int32_t ZBALOpFusedDeepMoe(const zbal_tensor_info_t *x, const zbal_tensor_info_t
 
     uint32_t srcDataType = static_cast<uint32_t>(x->dataType);
 
-    // Get meta addresses for both EP and TP groups
     uint8_t *epMetaAddr = reinterpret_cast<uint8_t *>(epGroupInfo.myMetaGva);
     uint8_t *tpMetaAddr = reinterpret_cast<uint8_t *>(tpGroupInfo.myMetaGva);
 
-    // Diagnostic: check zbal state window size for soft sync
     {
         // DEEP_FUSE no longer uses the data window — dispatch and combine
         // exchange data through separate workspace allocations.  The entire
@@ -333,7 +329,6 @@ int32_t ZBALOpFusedDeepMoe(const zbal_tensor_info_t *x, const zbal_tensor_info_t
                     (void *)(epGroupInfo.myAddressExchangeGva + dataWindowSize + SOFT_SYNC_OFFSET),
                     (void *)(epGroupInfo.myAddressExchangeGva + dataWindowSize + maxSoftSyncOffset));
 
-        // Hard fatal — state window must be large enough for soft sync flags
         if (stateWindowSize < maxSoftSyncOffset) {
             ZBAL_LOG_ERROR("[ZBAL] FATAL: zbal state window (winState) too small for soft sync!\n");
             ZBAL_LOG_ERROR("  stateWindowSize=" << stateWindowSize << " bytes (" << stateWindowSize / MB_SIZE
@@ -347,17 +342,10 @@ int32_t ZBALOpFusedDeepMoe(const zbal_tensor_info_t *x, const zbal_tensor_info_t
             return -1;
         }
 
-        // Validate zbal data window (winIn) is large enough for dispatch double-buffering.
-        // Ported from UMDK CheckHcclBufferSize() in fused_deep_moe_tiling.cpp:594-610.
-        //
         // The dispatch double-buffers writes to winIn (data window) using dataState 0/1.
         // Required space = moeExpertNumPerRank * globalBatchSize * h * sizeof(bf16) * 2.
         // If this exceeds dataWindowSize, dataState=1 writes overflow into the state
         // window area and corrupt soft-sync / group-token-count flags.
-        //
-        // Unlike UMDK which compares against Mc2TilingUtils::GetMaxWindowSize() (the full
-        // HCCL buffer), ZBAL's data window is only 2/3 of the zbal exchange space
-        // (the other 1/3 is winState for sync flags).
         {
             constexpr uint64_t DOUBLE_BUFFER = 2;
             uint64_t bufferDemand =

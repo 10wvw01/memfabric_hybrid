@@ -191,7 +191,7 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR recvX, 
     this->topK = topK;
     epRankId = rank;
     moeExpertNum = numExperts;
-    isEnableBalance_ = enableBalance; // enableBalance
+    isEnableBalance_ = enableBalance;
 
     gva_gm = (GM_ADDR)metaAddr;
     comm = reinterpret_cast<__gm__ CommGroupInfo *>(metaAddr);
@@ -235,10 +235,7 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR recvX, 
     k32AlignLen_ = Ceil(topK * static_cast<uint32_t>(sizeof(int32_t)), UB_ALIGN) * UB_ALIGN;
     addrUint64AlignLen_ = Ceil(shareAddrNum * sizeof(uint64_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(addrBuf, addrUint64AlignLen_);
-    // h32AlignFloatLen_:28672, h256AlignFloatLen_:28672, hRecvXTypeLen_:14336, h32AlignRecvXLen_:14336,
-    // h512AlignRecvXLen_:14336 k32AlignFloatLen_:32, k32AlignLen_:32
 
-    // rank分核
     SplitCoreCal(epRankSize, rankNumPerBlock, curBlockStartRankId, curBlockEndRankId);
 #endif
 }
@@ -250,7 +247,7 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::ResetMetaState()
         return;
     }
     uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize);
 
     GlobalTensor<float> statusFp32TensorGT;
     auto ptr = GetMetaAddrByRankId(epRankId, STATE);
@@ -304,7 +301,6 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::GetShareAddr()
     DataCopyExtParams copyParams = {1U, static_cast<uint32_t>(addrUint64AlignLen_), 0, 0, 0};
     DataCopyPadExtParams<uint64_t> copyExtParams{false, 0U, 0U, 0U};
 
-    // 从远端获取共享地址
     for (uint32_t i = 0; i < epRankSize; i++) {
         GM_ADDR remote_meta = GetMetaAddrByRankId(i, ADDR);
         AscendC::GlobalTensor<uint64_t> shareAddrGt;
@@ -342,7 +338,6 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::SetSyncFlag(int metaType)
     AscendC::GlobalTensor<int32_t> gmRemoteStatusGt;
     for (uint32_t i = curBlockStartRankId; i < curBlockEndRankId; i++) {
         auto ptr = GetMetaAddrByRankId(i, metaType) + epRankId * STATE_OFFSET;
-        // GM_ADDR remote_meta = (__gm__ uint8_t *)(ptr);
         gmRemoteStatusGt.SetGlobalBuffer((__gm__ int32_t *)(ptr));
         DataCopy<int32_t>(gmRemoteStatusGt, statusTensor[(i - curBlockStartRankId) * 8], 8UL);
     }
@@ -357,7 +352,7 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::WaitSyncFlag(int metaType)
         return;
     }
     uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize);
     uint32_t maskAlign = Ceil(epRankSize * sizeof(float), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(gatherMaskOutBuf, maskAlign); // rankSize * 4B
     tpipe_->InitBuffer(statusSumBuf, UB_ALIGN);      // 32B
@@ -382,7 +377,6 @@ ZBAL_KERNEL void CombineNormal<TypeFunc>::WaitSyncFlag(int metaType)
         sumOfFlag = statusSumOutTensor.GetValue(0);
     }
 
-    // 清标记位
     SyncFunc<AscendC::HardEvent::MTE3_S>();
     DataCopyParams intriOutParams{static_cast<uint16_t>(rankNumPerBlock), 1, 0, 0};
     uint64_t duplicateMask[2] = {0x101010101010101, 0};

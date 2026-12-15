@@ -14,9 +14,6 @@
 
 #include <cstdint>
 
-// ================================================================
-// Common numeric constants
-// ================================================================
 constexpr uint16_t ZBAL_UT_NUM_0 = 0;
 constexpr uint16_t ZBAL_UT_NUM_1 = 1;
 constexpr uint16_t ZBAL_UT_NUM_2 = 2;
@@ -93,9 +90,7 @@ constexpr uint64_t ZBAL_UT_NUM_1048577 = 1048577ULL;
 constexpr uint64_t ZBAL_UT_NUM_3000000 = 3000000ULL;
 constexpr uint64_t ZBAL_UT_NUM_100000000 = 100000000ULL;
 
-// ================================================================
 // Memory size constants (bytes)
-// ================================================================
 constexpr uint64_t ZBAL_UT_SIZE_128B = 128ULL;
 constexpr uint64_t ZBAL_UT_SIZE_1KB = 1024ULL;
 constexpr uint64_t ZBAL_UT_SIZE_2KB = 2048ULL;
@@ -124,16 +119,10 @@ constexpr uint64_t ZBAL_UT_SIZE_100MB = 100ULL * 1024 * 1024;
 constexpr uint64_t ZBAL_UT_SIZE_256MB = 256ULL * 1024 * 1024;
 constexpr uint64_t ZBAL_UT_SIZE_2GB = 2048ULL * 1024 * 1024;
 
-// ================================================================
-// U64 literals for format_size tests
-// ================================================================
 constexpr uint64_t ZBAL_UT_U64_1G = 1073741824ULL;
 constexpr uint64_t ZBAL_UT_U64_1G_PLUS1 = 1073741825ULL;
 constexpr uint64_t ZBAL_UT_U64_4G = 4294967296ULL;
 
-// ================================================================
-// Commonly used sizes expressed as multiples of KiB / MiB
-// ================================================================
 inline constexpr uint64_t ZBAL_UT_KIB(unsigned n)
 {
     return static_cast<uint64_t>(n) * 1024ULL;
@@ -143,9 +132,6 @@ inline constexpr uint64_t ZBAL_UT_MIB(unsigned n)
     return static_cast<uint64_t>(n) * 1024ULL * 1024ULL;
 }
 
-// ================================================================
-// Test dimension constants
-// ================================================================
 constexpr uint16_t ZBAL_UT_WORLD_SIZE = 8;
 constexpr uint16_t ZBAL_UT_GROUP_SIZE = 4;
 constexpr uint16_t ZBAL_UT_DEVICE_COUNT = 8;
@@ -153,16 +139,10 @@ constexpr uint16_t ZBAL_UT_WORLD_RANK = 2;
 constexpr uint16_t ZBAL_UT_GROUP_RANK = 1;
 constexpr uint16_t ZBAL_UT_DEVICE_ID = 0;
 
-// ================================================================
-// Heap test constants
-// ================================================================
 constexpr uint64_t ZBAL_UT_HEAP_SIZE = 1024ULL * 1024; // 1 MB
 constexpr uint64_t ZBAL_UT_SMALL_ALLOC = 128ULL;
 constexpr uint64_t ZBAL_UT_MEDIUM_ALLOC = 4096ULL;
 
-// ================================================================
-// Communicator test constants
-// ================================================================
 constexpr uint16_t ZBAL_UT_COMM_META_SPACE_SIZE = 512;
 constexpr uint16_t ZBAL_UT_COMM_GROUP_CAP = 4;
 constexpr uint16_t ZBAL_UT_COMM_GROUP_MAX = 128;
@@ -171,9 +151,6 @@ constexpr uint32_t ZBAL_UT_SIZE_FOR_PARAM = 4096;
 constexpr uint32_t ZBAL_UT_SIZE_FOR_EXCHANGE_ADDRESS = 4096;
 constexpr uint32_t ZBAL_UT_META_SIZE = 1024;
 
-// ================================================================
-// Thread / concurrency constants
-// ================================================================
 constexpr int ZBAL_UT_THREAD_COUNT = 4;
 constexpr int ZBAL_UT_OPS_PER_THREAD = 250;
 constexpr int ZBAL_UT_OPS_PER_THREAD_1K = 1000;

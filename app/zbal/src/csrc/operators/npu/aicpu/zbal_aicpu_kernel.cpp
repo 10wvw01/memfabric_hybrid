@@ -53,7 +53,6 @@ extern "C" uint32_t ZBALAicpuDispatcherEntry(void *args)
         numChPerCore = ZBAL_AICPU_MAX_CH_PER_CORE;
     }
 
-    /* CoreId: atomic counter with modulo */
     uint32_t coreId = 0;
     volatile uint32_t *counter = AicpuWorkspace::CoreIdCounter(workspace);
     coreId = __atomic_fetch_add(const_cast<uint32_t *>(counter), 1, __ATOMIC_RELAXED) % numCores;

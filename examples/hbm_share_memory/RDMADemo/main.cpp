@@ -11,7 +11,7 @@
 */
 #include <iostream>
 #include <sstream>
-#include <limits> // 用于std::numeric_limits
+#include <limits>
 #include <cstring>
 #include "smem.h"
 #include "smem_shm.h"

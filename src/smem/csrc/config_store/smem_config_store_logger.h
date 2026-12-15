@@ -25,7 +25,6 @@
 #define STORE_LOG_ALARM_LIMIT(CODE, ARGS) MF_ALARM_LOG_LIMIT("[SMEM ", CODE, ARGS)
 #define STORE_LOG_RESUME(CODE)            MF_RESUME_LOG(CODE)
 
-// if ARGS is false, print error
 #define STORE_ASSERT_RETURN(ARGS, RET)           \
     do {                                         \
         if (__builtin_expect(!(ARGS), 0) != 0) { \

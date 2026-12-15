@@ -22,20 +22,6 @@
 
 class AllGatherOp {
 public:
-    /* ================================================================
-     * Layer 1: Decision — moved to host side (SelectCommAlg).
-     * Device reads desc->commAlg directly; see zbal_comm_host_device_struct.h.
-     * ================================================================ */
-
-    /* ================================================================
-     * Layer 2: Exchange — which exchange strategy for this algorithm?
-     *
-     * | commAlg                         |    Exchange        |
-     * |---------------------------------|--------------------|
-     * | ZBAL_COMM_ALG_FULL_MESH         | FullMeshExchange   |
-     * | ZBAL_COMM_ALG_MESH_DOUBLE_RING  | FullMeshExchange   |
-     * | ZBAL_COMM_ALG_DOUBLE_RING       | RingExchange       |
-     * ================================================================ */
     static int AddrExchange(uint32_t commAlg, const ExchangeContext &ctx)
     {
         switch (commAlg) {
@@ -48,10 +34,6 @@ public:
         }
     }
 
-    /* ================================================================
-     * Layer 3: Execution — owns loop/ring logic, calls SubmitAndWait.
-     * Different algorithms may have different execution patterns.
-     * ================================================================ */
     static int Execute(AicpuAlgorithmCtx &alg, const CommOpParams &op, SqeLocalRingBuffer *ringBufs,
                        volatile stars_channel_info_t **channels, uint32_t numChPerCore, volatile uint8_t *workspace,
                        uint32_t coreId, uint32_t numCores)

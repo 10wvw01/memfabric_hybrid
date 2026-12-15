@@ -225,9 +225,6 @@ def resolve_device_id(npu_id):
     return device_id
 
 
-# ---------------------------- HBM helpers (acl) ----------------------------
-
-
 def alloc_hbm(total_bytes):
     """Allocate HBM via acl.rt.malloc (PD 分离场景的外部分配方式)."""
     dev_ptr, ret = acl.rt.malloc(total_bytes, 0)
@@ -315,9 +312,6 @@ class HbmArena:
         fill_hbm(self.batch_ptrs[i], self.nbytes, val)
 
 
-# ---------------------------- control channel (plain TCP JSON) ----------------------------
-
-
 def send_json(sock, message):
     sock.sendall(json.dumps(message).encode() + b"\n")
 
@@ -356,9 +350,6 @@ def connect_with_retry(host, port, timeout):
             last_error = error
             time.sleep(0.5)
     raise TimeoutError(f"timed out connecting to {host}:{port}: {last_error}")
-
-
-# ---------------------------- engine ----------------------------
 
 
 def init_engine(role, args, device_id):
@@ -447,9 +438,6 @@ def teardown_engine_with_watchdog(engine, arena, tag, exit_code, grace_seconds, 
         raise error_box[0]
 
 
-# ---------------------------- pair protocol (per (P_i, D_j) connection) ----------------------------
-
-
 def verify_write_phase(arena, args, p_rank):
     """D 侧校验写相位：single 与 batch 必须逐槽等于 (P_src=p_rank, D_self) 的专属值。"""
     d_rank = args.dp_rank
@@ -522,9 +510,6 @@ def serve_pair_as_decode(conn, args, engine, arena, p_rank):
     return bool(final.get("ok"))
 
 
-# ---------------------------- Decode (DP instance, serves all P pairs) ----------------------------
-
-
 def resolve_prefill_endpoints(args):
     """把全局 p_rank 映射到 (Prefill 节点 IP, 控制端口)。
 
@@ -571,9 +556,6 @@ def run_decode_instance(args):
     if failures:
         raise RuntimeError(f"DP instance {args.dp_rank} verification failed: {failures}")
     logger.info(f"[D{args.dp_rank}] PASS")
-
-
-# ---------------------------- Prefill (instance, connects to all D) ----------------------------
 
 
 def push_to_peer(engine, local, peer, args, p_rank, d_rank):
@@ -750,9 +732,6 @@ def run_prefill_instance(args):
     if not ok:
         raise RuntimeError(fail_detail)
     logger.info(f"[P{args.p_rank}] PASS: pairs={sorted(served)}")
-
-
-# ---------------------------- launchers (one command, N instances per side) ----------------------------
 
 
 def offset_nic_port(nic, offset):
@@ -992,9 +971,6 @@ def launch_decode_instances(args):
     if not all_passed:
         failed = ", ".join(f"D{rank}(exit={code})" for rank, code, _ in outcomes if code != 0)
         raise RuntimeError(f"Decode instances failed: {failed}")
-
-
-# ---------------------------- entry ----------------------------
 
 
 def _validate_args(parser, args):

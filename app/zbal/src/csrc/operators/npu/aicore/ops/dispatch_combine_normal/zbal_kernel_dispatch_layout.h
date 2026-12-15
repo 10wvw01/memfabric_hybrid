@@ -78,7 +78,6 @@ public:
         sendTokenIdxGM_.SetGlobalBuffer((__gm__ T *)(sendTokenIdx + topkIdxOffset / 2));
         blockExpertCumsumGM_.SetGlobalBuffer((__gm__ T *)blockExpertCumsum);
 
-        // reset output GM
         pipe_->InitBuffer(tmpBuf_, numTokensPerExpert32AlignIntLen_); // experts是ranks的整数倍，按照大的初始化
         LocalTensor<T> zerosLt = tmpBuf_.Get<T>();
         Duplicate<T>(zerosLt, 0, numTokensPerExpert32AlignIntLen_ / sizeof(T));
@@ -118,18 +117,15 @@ public:
         availableSize -= (numTokensPerExpert32AlignIntLen_ + topkIdx32AlignIntLen_);
         assert(availableSize <= static_cast<uint32_t>(UB_MAX_SIZE), "layout: init allocations exceed UB_MAX_SIZE");
         availableSize = static_cast<uint32_t>(availableSize * ZBAL_UB_ALLOC_RATIO);
-        // set to min if UB memory has already been run out
         if (availableSize < topkIdxLineSize_) {
             availableSize = topkIdxLineSize_;
         }
         // the size down align to topk one line size
         uint32_t eachRoundTokens = availableSize / topkIdxLineSize_;
         uint32_t eachRoundSize = Ceil(eachRoundTokens * topkIdxLineSize_, UB_ALIGN) * UB_ALIGN;
-        // use the minor one to alloc topk_idx LocalTensor
         eachRoundSize = eachRoundSize < topkIdx64AlignIntLen_ ? eachRoundSize : topkIdx64AlignIntLen_;
         eachRoundTokens = eachRoundSize / topkIdxLineSize_;
         pipe_->InitBuffer(topkIdxBuf_, eachRoundSize);
-        // up align to get round tiems
         uint32_t roundTimes = (tempTokens_ + eachRoundTokens - 1) / eachRoundTokens;
 
         LocalTensor<int64_t> topkIdxTensor = topkIdxBuf_.Get<int64_t>();

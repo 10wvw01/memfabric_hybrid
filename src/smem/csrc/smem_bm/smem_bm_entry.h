@@ -131,16 +131,13 @@ private:
     std::vector<ock::smem::LinkStateEntry> OnQueryLinkState() noexcept;
     int OnAddSlices(uint32_t extendingRankId, const MultiBytes &newSlices, uint64_t reqId) noexcept;
 
-    // Group-manager callback plumbing (extracted to keep SetupGroupManagerCallbacks small)
     int RegisterAsyncCallbacks(SmemGroupCommandAsyncDispatcher *asyncMgr) noexcept;
     int RegisterExecutorCallbacks(SmemGroupManagerClient *executor, SmemGroupCommandAsyncDispatcher *asyncMgr) noexcept;
 
-    // Validate peer payload sizes (extracted from OnAddToWhitelist)
     int ImportPeerEntities(const std::vector<RankFullInfo> &others) noexcept;
     int ImportPeerSlices(const std::vector<RankFullInfo> &others) noexcept;
 
 private:
-    /* hot used variables */
     bool inited_ = false;
     bool joined_ = false;
     std::mutex mutex_;
@@ -150,7 +147,6 @@ private:
     void *hostGva_ = nullptr;
     void *deviceGva_ = nullptr;
 
-    /* non-hot used variables */
     SmemBmEntryOptions options_;
     hybm_options coreOptions_;
     StorePtr _configStore;

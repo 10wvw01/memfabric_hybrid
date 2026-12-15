@@ -48,7 +48,6 @@ cd ${PROJECT_PATH}
 git clone https://gitcode.com/Ascend/memfabric_hybrid
 bash $COMPARE_PATH/scripts/build.sh -examples
 
-# obtain original avg.
 cd ${ALLREDUCE_PATH}
 if [ -d ${ALLREDUCE_PATH}/output ]; then
     rm -rf ${ALLREDUCE_PATH}/output
@@ -60,7 +59,6 @@ if [[ $? != 0 ]]; then
 fi
 get_average "origin"
 
-# obtain new avg.
 rm -rf ./output
 if [ -d ${PROJECT_FULL_PATH}/output ]; then
     bash script/build.sh RELEASE OFF OFF OFF
@@ -76,7 +74,6 @@ if [[ $? != 0 ]]; then
 fi
 get_average "new"
 
-# echo
 rm -rf ${PROJECT_PATH}
 diff=$(echo "scale=6;${AVE_NEW} - ${AVE_ORIGIN}" | bc)
 echo "----------------------------------------------------"

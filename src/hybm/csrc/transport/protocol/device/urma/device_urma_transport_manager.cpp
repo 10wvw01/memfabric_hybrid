@@ -130,8 +130,6 @@ UrmaCommMem ToUrmaMem(const TransportMemoryRegion &mr)
     return UrmaCommMem{mr.addr, mr.size, ToUrmaMemoryType(mr.flags)};
 }
 
-// ── Free functions migrated from deleted hcomm_transport_manager.cpp ──
-
 bool IsValidMem(const UrmaCommMem &mem)
 {
     uint64_t end = 0;
@@ -156,7 +154,6 @@ bool Overlaps(const UrmaCommMem &left, const UrmaCommMem &right)
            left.addr < rightEnd && right.addr < leftEnd;
 }
 
-// Convert HcommCommMem → UrmaCommMem (for HcommApiWrapper migration)
 static UrmaCommMem ToUrmaCommMem(const HcommCommMem &mem)
 {
     UrmaCommMem urmaMem{};
@@ -499,7 +496,6 @@ Result DeviceUrmaTransportManager::InitLocalDeviceInfoLocked(const TransportOpti
     BM_LOG_INFO("aclrtGetPhyDevIdByLogicDevId: userId=" << userId << ", phyId=" << phyId);
     phyDeviceId_ = static_cast<uint32_t>(phyId);
 
-    // Get device location info
     int64_t infoValue = 0;
     ret = VendorApi::Api()->GetDeviceInfo(static_cast<uint32_t>(userId), 0, INFO_TYPE_SDID, &infoValue);
     BM_ASSERT_LOG_AND_RETURN(ret == 0, "RtGetDeviceInfo(INFO_TYPE_SDID) return=" << ret, BM_DL_FUNCTION_FAILED);
@@ -1755,7 +1751,6 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
         return BM_ERROR;
     }
 
-    // Guard: deviceMarkerHcommHandle_ must be valid for flag export
     if (deviceMarkerHcommHandle_.empty()) {
         BM_LOG_ERROR("device_urma QueryMemoryKey deviceMarkerHcommHandle_ is null, cannot export flag");
         return BM_ERROR;
@@ -1770,9 +1765,7 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
     uint8_t *payload = reinterpret_cast<uint8_t *>(&key.keys[DEVICE_URMA_EXPORT_KEY_HEADER_SLOTS]);
     uint32_t totalPayloadLen = 0;
 
-    // Traverse localEndpoint_
     for (size_t i = 0; i < localEndpoint_.size(); ++i) {
-        // Export HCOMM memory descriptor
         const uint8_t *memDesc = nullptr;
         uint32_t memDescLen = 0;
         ret = hcommApi_.ExportMemory(localEndpoint_[i], registration.handle[i], memDesc, memDescLen);
@@ -1782,7 +1775,6 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
             return ret;
         }
 
-        // Export flag descriptor
         void *flagDescRaw = nullptr;
         uint32_t flagDescLenRaw = 0;
         if (i < deviceMarkerHcommHandle_.size()) {
@@ -1802,7 +1794,6 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
         const uint8_t *flagDesc = static_cast<const uint8_t *>(flagDescRaw);
         const uint32_t flagDescLen = flagDescLenRaw;
 
-        // Capacity check
         const uint64_t thisEntrySize = uint64_t{exportHeaderSize} + memDescLen + flagDescLen;
         if (thisEntrySize > key.ByteSize() - DEVICE_URMA_EXPORT_KEY_HEADER_SLOTS * sizeof(uint64_t) - totalPayloadLen) {
             BM_LOG_ERROR("device_urma QueryMemoryKey export payload exceeds key capacity after endpoint["
@@ -1811,7 +1802,6 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
             return BM_ERROR;
         }
 
-        // Build the UrmaExportDesc and Serialize
         UrmaExportDesc exportDesc{};
         exportDesc.headerSize = exportHeaderSize;
         exportDesc.remoteId = i < localEndpointDesc_.size() ? localEndpointDesc_[i].remoteId : -1;
@@ -1832,7 +1822,6 @@ Result DeviceUrmaTransportManager::QueryMemoryKey(uint64_t addr, TransportMemory
         totalPayloadLen += thisEntrySize;
     }
 
-    // Add key headers
     key.keys[0] = URMA_EXPORT_DESC_MAGIC;
     uint64_t gva = HybmVaManager::GetInstance().TransformVa(registration.mr.addr, HVM_HVA, HVM_GVA);
     key.keys[1] = (gva != 0 && gva != HVM_INVALID_VA) ? gva : registration.mr.addr;
@@ -1902,14 +1891,12 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
             BM_LOG_DEBUG("device_urma ImportRemoteMemKeysLocked skip empty memory key, peer: " << peerRank);
             continue;
         }
-        // --- 0. Validate payload capacity before touching header/payload words ---
         if (key.ByteSize() < DEVICE_URMA_EXPORT_KEY_HEADER_SLOTS * sizeof(uint64_t) + sizeof(UrmaExportDesc)) {
             BM_LOG_ERROR("device_urma ImportRemoteMemKeysLocked key too small, peer: " << peerRank
                                                                                        << " bytes: " << key.ByteSize());
             rollbackNewImports();
             return BM_INVALID_PARAM;
         }
-        // --- 1. Validate top-level magic ---
         if (key.keys[0] != URMA_EXPORT_DESC_MAGIC) {
             BM_LOG_ERROR("device_urma ImportRemoteMemKeysLocked invalid key magic 0x"
                          << std::hex << key.keys[0] << ", peer: " << peerRank << ", expected: 0x"
@@ -1926,7 +1913,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
             return BM_INVALID_PARAM;
         }
 
-        // --- 2. Parse UrmaExportDesc header from payload after header slots ---
         auto i = std::find(localIds_.begin(), localIds_.end(), state.remoteEndpointDesc.localId);
         auto index = 0;
         if (i != localIds_.end()) {
@@ -1951,7 +1937,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
         const uint64_t remoteSize = exportDesc.size;
         const uint64_t memTag = exportDesc.memTag;
 
-        // --- 3. Idempotency: skip if already imported (by memTag) ---
         auto it = std::find_if(state.imports.begin(), state.imports.end(),
                                [memTag](const auto &r) { return r.memTag == memTag; });
         if (it != state.imports.end()) {
@@ -1960,7 +1945,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
             continue;
         }
 
-        // --- 4. Protocol compatibility check before import ---
         if (state.remoteEndpointDesc.protocol != localEndpointDesc_[index].protocol) {
             BM_LOG_ERROR("device_urma ImportRemoteMemKeysLocked protocol mismatch, peer: "
                          << peerRank << " remote protocol: " << state.remoteEndpointDesc.protocol
@@ -1969,7 +1953,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
             return BM_INVALID_PARAM;
         }
 
-        // --- 5. HcommMemImport using global localEndpoint_ ---
         // raw points to UrmaExportDesc + hcommDesc; pass only the hcomm descriptor
         const uint8_t *hcommImportDesc = raw + exportDescIndex;
         const uint32_t hcommImportDescLen = exportDesc.hcommDescLen;
@@ -1982,7 +1965,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
             return ret;
         }
 
-        // --- 6. Build RemoteRegistration (store only hcomm desc, not UrmaExportDesc header) ---
         RemoteRegistration remote{};
         remote.addr = remoteAddr;
         remote.size = remoteSize;
@@ -1991,7 +1973,6 @@ Result DeviceUrmaTransportManager::ImportRemoteMemKeysLocked(uint32_t peerRank, 
         remote.view = ToUrmaCommMem(hcommView);
         newImports.emplace_back(std::move(remote));
 
-        // --- 7. Import flag desc from UrmaExportDesc (if present and not yet imported for this peer) ---
         if (exportDesc.deviceMarkerDescLen > 0 && !flagImportedInThisCall && state.remoteFlagAddr == 0) {
             const uint8_t *flagRaw = raw + exportDescIndex + exportDesc.hcommDescLen;
             HcommCommMem flagOutMem{};
@@ -2067,7 +2048,6 @@ Result DeviceUrmaTransportManager::Prepare(const HybmTransPrepareOptions &option
         }
         auto &state = remoteRanks_.at(peerRank);
 
-        // 8. Import remote memory keys (always, even if channel/thread were reused)
         auto ret = ImportRemoteMemKeysLocked(peerRank, state, item.second.memKeys);
         if (ret != BM_OK) {
             BM_LOG_ERROR("device_urma Prepare ImportRemoteMemKeysLocked failed, protocol="
@@ -2402,7 +2382,6 @@ const TransportPrivateData DeviceUrmaTransportManager::GetPrivateData() const
     return data;
 }
 
-//单IO
 Result DeviceUrmaTransportManager::StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state, bool isRead,
                                                           const std::vector<uint64_t> &localVec,
                                                           const std::vector<uint64_t> &remoteVec,
@@ -2643,7 +2622,6 @@ Result DeviceUrmaTransportManager::PrepareMultiRankMarkersLocked(const std::vect
                                                                  std::vector<HcommBatchTransferDesc> &markerDescs,
                                                                  std::vector<NotifyResource *> &notifyResources)
 {
-    //给ranks准备notify descs
     notifyResources.assign(rankIds.size(), nullptr);
     markerDescs.clear();
     markerDescs.reserve(rankIds.size());
@@ -2656,7 +2634,6 @@ Result DeviceUrmaTransportManager::PrepareMultiRankMarkersLocked(const std::vect
             return BM_NOT_CONNECTED;
         }
     }
-    //每个rank申请一个notify
     for (size_t i = 0; i < rankIds.size(); ++i) {
         auto ret = AcquireNotifyResource(notifyResources[i]);
         if (ret != BM_OK) {
@@ -2669,7 +2646,6 @@ Result DeviceUrmaTransportManager::PrepareMultiRankMarkersLocked(const std::vect
             return ret;
         }
         const auto &state = remoteRanks_.at(rankIds[i]);
-        //构造notify descs
         markerDescs.push_back(BuildTransferDesc(notifyResources[i]->notifyAddr, state.remoteFlagAddr,
                                                 notifyResources[i]->notifyLen, true));
     }
@@ -2714,7 +2690,6 @@ Result DeviceUrmaTransportManager::ResolveMultiRankIoLocked(const hybm_batch_cop
     const uint64_t localAddr = transformed == 0 ? originalLocal : transformed;
     uint64_t correctedLocal = localAddr;
     bool registered = false;
-    //先处理本地，地址范围+dva
     auto ret = ResolveLocalAddressLocked(localAddr, size, correctedLocal, registered);
     if (ret != BM_OK) {
         return ret;
@@ -2723,13 +2698,11 @@ Result DeviceUrmaTransportManager::ResolveMultiRankIoLocked(const hybm_batch_cop
         unregisteredGroups[p2pInfo].push_back(index);
         return BM_OK;
     }
-    //处理远端，地址范围+范围
     uint64_t correctedRemote = 0;
     ret = ResolveRemoteAddressLocked(remoteRank, remoteAddr, size, correctedRemote);
     if (ret != BM_OK) {
         return ret;
     }
-    //根据read/write构造descs
     descriptors.push_back(BuildTransferDesc(correctedLocal, correctedRemote, size, !isWrite));
     return BM_OK;
 }
@@ -2875,7 +2848,6 @@ Result DeviceUrmaTransportManager::StageAndLaunchMultiTransfer(
                      << ctx.pendingTransfers.size() << " rankNum: " << rankIds.size());
         return BM_MALLOC_FAILED;
     }
-    //准备传输的descs，包括marker
     if (standalone_ && ctx.launchUncertain) {
         BM_LOG_ERROR("device_urma prior kernel completion is unknown, cannot reuse launch buffers");
         return BM_ERROR;
@@ -2896,7 +2868,6 @@ Result DeviceUrmaTransportManager::StageAndLaunchMultiTransfer(
         rankLocks.emplace_back(remoteRanks_.at(rankId).rankMutex);
     }
     TP_TRACE_END(TP_HYBM_URMA_LOCK_RANKS, BM_OK);
-    //一系列的launch
     TP_TRACE_BEGIN(TP_HYBM_URMA_STAGE_LAUNCH_BATCH);
     if (standalone_) {
         std::lock_guard<std::mutex> pendingGuard(pendingMutex_);
@@ -2941,7 +2912,6 @@ Result DeviceUrmaTransportManager::StageAndLaunchMultiTransfer(
         const uint32_t notifyPoolIndex = (*notifyResources)[i]->poolIndex;
         //交给pendingtransfer管理
         (*notifyResources)[i] = nullptr;
-        //给pendingTransfers加上notify id
         ctx.pendingTransfers.push_back(PendingTransfer{rankIds[i], true, notifyPoolIndex});
     }
     return BM_OK;
@@ -3318,13 +3288,11 @@ Result DeviceUrmaTransportManager::SynchronizePreSubmittedNotifiesLocked(Complet
 {
     std::vector<PendingTransfer *> targets;
     for (auto &pending : ctx.pendingTransfers) {
-        // 数据kernel已经下发并且有notify
         if (rankIds.count(pending.rankId) != 0 && pending.inFlight && pending.notifyPoolIndex != UINT32_MAX) {
             targets.push_back(&pending);
         }
     }
     Result waitRet = BM_OK;
-    //记录是否有waitnotify排入stream
     bool waitQueued = false;
     for (auto *pending : targets) {
         const uint32_t index = pending->notifyPoolIndex;
@@ -3337,7 +3305,6 @@ Result DeviceUrmaTransportManager::SynchronizePreSubmittedNotifiesLocked(Complet
             }
             return BM_ERROR;
         }
-        // 取回notify
         auto *resource = notifyPoolSlots_[index];
         TP_TRACE_BEGIN(TP_HYBM_URMA_WAIT_RESET_NOTIFY);
         auto ret = VendorApi::Api()->WaitAndResetNotify(resource->notify, ctx.stream, HYBM_DEVICE_KERNEL_TIMEOUT_S);
@@ -3347,7 +3314,6 @@ Result DeviceUrmaTransportManager::SynchronizePreSubmittedNotifiesLocked(Complet
                          << pending->rankId << " notifyId: " << resource->notifyId << " ret: " << ret);
             waitRet = waitRet == BM_OK ? ret : waitRet;
         } else {
-            //至少一个入队
             waitQueued = true;
         }
     }
@@ -3367,7 +3333,6 @@ Result DeviceUrmaTransportManager::SynchronizePreSubmittedNotifiesLocked(Complet
         waitRet = BM_TIMEOUT;
     }
     if (waitRet != BM_OK || syncRet != BM_OK) {
-        //入队失败or同步失败
         for (auto *pending : targets) {
             // notify做隔离，到closedevice释放
             if (!standalone_) {
@@ -3379,7 +3344,6 @@ Result DeviceUrmaTransportManager::SynchronizePreSubmittedNotifiesLocked(Complet
         return waitRet != BM_OK ? waitRet : syncRet;
     }
     for (auto *pending : targets) {
-        //同步成功则pending解除记录+notify归还
         auto *resource = notifyPoolSlots_[pending->notifyPoolIndex];
         pending->notifyPoolIndex = UINT32_MAX;
         ReleaseNotifyResource(*resource);

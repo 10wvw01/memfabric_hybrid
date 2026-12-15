@@ -97,8 +97,6 @@ void SmemGroupCommandAsyncDispatcher::Stop() noexcept
     SM_LOG_INFO("SmemGroupCommandAsyncDispatcher Stopped.");
 }
 
-// ── Enqueue methods ────────────────────────────────────────────────
-
 void SmemGroupCommandAsyncDispatcher::EnqueueAddToWhitelist(uint32_t rankId, std::vector<RankFullInfo> &&others,
                                                             uint64_t reqId) noexcept
 {
@@ -141,8 +139,6 @@ void SmemGroupCommandAsyncDispatcher::EnqueueAddSlices(uint32_t extendingRankId,
     cond_.notify_one();
 }
 
-// ── Ack sending ────────────────────────────────────────────────────
-
 void SmemGroupCommandAsyncDispatcher::SendAck(ControlOp ackOp, const std::vector<uint32_t> &targetRankIds,
                                               const std::vector<int32_t> &results, uint64_t reqId) noexcept
 {
@@ -153,8 +149,6 @@ void SmemGroupCommandAsyncDispatcher::SendAck(ControlOp ackOp, const std::vector
         SM_LOG_WARN("[GM][Client][Ack] skip rank=" << localRankId_ << " type=" << tag << " no sendAckBatch_");
     }
 }
-
-// ── Background thread ──────────────────────────────────────────────
 
 void SmemGroupCommandAsyncDispatcher::BackgroundThread() noexcept
 {
@@ -218,8 +212,6 @@ void SmemGroupCommandAsyncDispatcher::ProcessDrainedJobs(const DrainedJobs &jobs
         BackgroundAddSlices(req, req.reqId);
     }
 }
-
-// ── Background handlers ────────────────────────────────────────────
 
 static int32_t DefaultResult(int ret)
 {

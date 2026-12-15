@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <functional>
 
-#define private public // NOLINT(google-runtime-int) test hack: expose MayTolerateBackendFail
+#define private public
 #include "smem_ha_config_store.h"
 #undef private
 #include "smem_tcp_config_store_server.h"
@@ -144,9 +144,6 @@ public:
 
 } // anonymous namespace
 
-/* ================================================================== */
-/*  Test fixture                                                      */
-/* ================================================================== */
 class HaConfigStoreDetailTest : public ::testing::Test {
 protected:
     StoreBackendPtr backend_;
@@ -169,10 +166,6 @@ protected:
     }
 };
 
-/* ================================================================== */
-/*  Startup / Uninitialize                                             */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, Startup_NullClientReturnsNotInitialized)
 {
     ha_ = SmMakeRef<HaConfigStore>(backend_, nullptr, "127.0.0.1:29500", K_TEST_WORLD_SIZE);
@@ -187,10 +180,6 @@ TEST_F(HaConfigStoreDetailTest, Uninitialize_WithNoServerNoCrash)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  RegisterServerBrokenHandler                                        */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, RegisterServerBrokenHandler_NoServerDelegate_CachesHandler)
 {
     ha_ = SmMakeRef<HaConfigStore>(backend_, client_, "127.0.0.1:29500", K_TEST_WORLD_SIZE);
@@ -200,10 +189,6 @@ TEST_F(HaConfigStoreDetailTest, RegisterServerBrokenHandler_NoServerDelegate_Cac
     /* Handler is cached, not called yet (no server delegate) */
     EXPECT_FALSE(handlerCalled);
 }
-
-/* ================================================================== */
-/*  ReConnectAfterBroken                                               */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, ReConnectAfterBroken_NullClientReturnsError)
 {
@@ -217,10 +202,6 @@ TEST_F(HaConfigStoreDetailTest, ReConnectAfterBroken_WithClient_TriggersReElecti
     Result ret = ha_->ReConnectAfterBroken(K_TEST_RECONNECT_RETRIES_FEWER);
     EXPECT_EQ(ret, SM_OK);
 }
-
-/* ================================================================== */
-/*  SetConnectStatus / GetConnectStatus                                */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, SetGetConnectStatus_NullClient)
 {
@@ -238,10 +219,6 @@ TEST_F(HaConfigStoreDetailTest, SetGetConnectStatus_WithClient)
     EXPECT_FALSE(ha_->GetConnectStatus());
 }
 
-/* ================================================================== */
-/*  ProbeLeaderAlive                                                   */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, ProbeLeaderAlive_NoLink_ReturnsFalse)
 {
     /* client 未启动：无 accClientLink_，探活必须快速返回 false（不阻塞） */
@@ -255,10 +232,6 @@ TEST_F(HaConfigStoreDetailTest, ProbeLeaderAlive_LinkNullEvenIfStatusTrue_Return
     EXPECT_FALSE(client_->ProbeLeaderAlive());
     client_->SetConnectStatus(false);
 }
-
-/* ================================================================== */
-/*  MayTolerateBackendFail                                             */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, MayTolerateBackendFail_ClientToleratesOnlyWithHealthyLink)
 {
@@ -277,24 +250,12 @@ TEST_F(HaConfigStoreDetailTest, MayTolerateBackendFail_MetaLeaderLinkNeverExempt
     EXPECT_FALSE(HaConfigStore::MayTolerateBackendFail(K_HEALTH_FAIL_LEADER_HIT, false, true, true));
 }
 
-/* ================================================================== */
-/*  GetReal                                                            */
-/* ================================================================== */
-
-/* ================================================================== */
-/*  Watch overload                                                     */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, WatchRankType_NullClientReturnsError)
 {
     ha_ = SmMakeRef<HaConfigStore>(backend_, nullptr, "127.0.0.1:29500", K_TEST_WORLD_SIZE);
     uint32_t wid = 0;
     EXPECT_EQ(ha_->Watch(WATCH_RANK_LINK_DOWN, nullptr, wid), SM_ERROR);
 }
-
-/* ================================================================== */
-/*  RegisterReconnectHandler                                           */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, RegisterReconnectHandler_NullClientNoCrash)
 {
@@ -303,20 +264,12 @@ TEST_F(HaConfigStoreDetailTest, RegisterReconnectHandler_NullClientNoCrash)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  RegisterClientBrokenHandler                                        */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, RegisterClientBrokenHandler_NullClientNoCrash)
 {
     ha_ = SmMakeRef<HaConfigStore>(backend_, nullptr, "127.0.0.1:29500", K_TEST_WORLD_SIZE);
     ha_->RegisterClientBrokenHandler(nullptr);
     SUCCEED();
 }
-
-/* ================================================================== */
-/*  SetRankId                                                          */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, SetRankId_NullClientNoCrash)
 {
@@ -325,19 +278,11 @@ TEST_F(HaConfigStoreDetailTest, SetRankId_NullClientNoCrash)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  Construction with instance ID                                      */
-/* ================================================================== */
-
 TEST_F(HaConfigStoreDetailTest, ConstructorWithInstanceId)
 {
     ha_ = SmMakeRef<HaConfigStore>(backend_, client_, "127.0.0.1:29500", K_TEST_WORLD_SIZE, "my_instance");
     EXPECT_NE(ha_, nullptr);
 }
-
-/* ================================================================== */
-/*  Shutdown ordering: destructor calls Uninitialize                   */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, DestructorCallsUninitialize)
 {
@@ -351,10 +296,6 @@ TEST_F(HaConfigStoreDetailTest, DestructorCallsUninitialize)
     }
     EXPECT_TRUE(uninitCalled);
 }
-
-/* ================================================================== */
-/*  TcpConfigStore server broken handler (null accServer path)         */
-/* ================================================================== */
 
 TEST_F(HaConfigStoreDetailTest, ClientRegisterServerBrokenHandler_NoServer_NoOp)
 {

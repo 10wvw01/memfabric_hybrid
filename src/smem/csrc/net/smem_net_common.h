@@ -19,8 +19,8 @@ namespace ock {
 namespace smem {
 
 struct UrlExtraction {
-    std::string ip;        /* ip */
-    uint16_t port = 9980L; /* listen port */
+    std::string ip;
+    uint16_t port = 9980L;
 
     Result ExtractIpPortFromUrl(const std::string &url);
 };

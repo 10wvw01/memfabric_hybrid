@@ -146,7 +146,6 @@ static std::string BuildTcpUrl(const std::string &ip, uint16_t port)
     return NetworkEndpointUtil::BuildEndpoint("tcp", ip, port);
 }
 
-// --- CreateStoreByUrl (ip, port) overload: TCP only ---
 StorePtr StoreFactory::CreateStore(const std::string &ip, uint16_t port, uint16_t model, uint32_t worldSize,
                                    int32_t rankId, int32_t connMaxRetry) noexcept
 {
@@ -187,7 +186,6 @@ StorePtr StoreFactory::CreateStore(const std::string &ip, uint16_t port, uint16_
     return store.Get();
 }
 
-// --- CreateStoreByUrl (storeUrl) overload: TCP / ETCD / etc. ---
 StorePtr StoreFactory::CreateStoreByUrl(const std::string &storeUrl, uint16_t model, uint32_t worldSize, int32_t rankId,
                                         int32_t connMaxRetry, bool skipRecover) noexcept
 {
@@ -294,7 +292,6 @@ StorePtr StoreFactory::CreateHaStore(const HaStoreOptions &opts) noexcept
     return store.Get();
 }
 
-// --- DestroyStore (ip, port) overload ---
 void StoreFactory::DestroyStore(const std::string &ip, uint16_t port) noexcept
 {
     std::string storeKey = BuildTcpUrl(ip, port);
@@ -302,7 +299,6 @@ void StoreFactory::DestroyStore(const std::string &ip, uint16_t port) noexcept
     storesMap_.erase(storeKey);
 }
 
-// --- DestroyStore (storeUrl) overload ---
 void StoreFactory::DestroyStore(const std::string &storeUrl) noexcept
 {
     std::unique_lock<std::mutex> lockGuard{storesMutex_};

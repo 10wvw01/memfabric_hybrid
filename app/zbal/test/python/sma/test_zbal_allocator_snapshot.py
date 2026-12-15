@@ -14,7 +14,6 @@ world_size = 1
 
 def init():
     global local_rank, world_size
-    # This will allocate memory in the device using the new allocator
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
     world_size = int(os.environ.get("WORLD_SIZE", 1))
     device_id = local_rank
@@ -51,16 +50,10 @@ if __name__ == "__main__":
     init()
 
     npu_tensor = torch.zeros(10, device="npu")
-    # print('mem info:', zbal.mem_get_info())
     print(npu_tensor)
 
     record_memory_history("all", sys.maxsize)
-    # full demo test
     train()
-    # print('mem info:', zbal.mem_get_info())
-
-    # # make oom to check oom exporter
-    # npu_tensor = torch.zeros(10000000000, device="npu")
 
     new_snapshot = dump_snapshot()
     record_memory_history(None, 1)

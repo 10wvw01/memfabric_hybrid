@@ -47,7 +47,6 @@ void GroupMetaArranger::UnInitialize() noexcept
     singleMetaSpaceSize_ = 0;
     commGroupCap_ = 0;
 
-    /* reset index to 0 */
     gGroupIndex = 0;
 
     ZBAL_LOG_DEBUG("Un-initialized group meta arranger successfully");

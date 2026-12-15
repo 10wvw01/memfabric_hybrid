@@ -27,7 +27,6 @@
 
 #include "mf_spinlock.h"
 
-// macro for gcc optimization for prediction of if/else
 #ifndef LIKELY
 #define LIKELY(x) (__builtin_expect(!!(x), 1) != 0)
 #endif
@@ -44,20 +43,9 @@ using ExternalLog = void (*)(int, const char *);
 using AlarmLog = void (*)(uint16_t, const char *);
 using ResumeLog = void (*)(uint16_t);
 
-enum LogLevel : int {
-    DEBUG_LEVEL = 0,
-    INFO_LEVEL,
-    WARN_LEVEL,
-    ERROR_LEVEL,
-    FATAL_LEVEL,
-    TRACE_LEVEL,
-    BUTT_LEVEL // no use
-};
+enum LogLevel : int { DEBUG_LEVEL = 0, INFO_LEVEL, WARN_LEVEL, ERROR_LEVEL, FATAL_LEVEL, TRACE_LEVEL, BUTT_LEVEL };
 
-enum AlarmCode : uint16_t {
-    INNER_ERROR_CODE = 1,
-    BUTT_CODE // no use
-};
+enum AlarmCode : uint16_t { INNER_ERROR_CODE = 1, BUTT_CODE };
 
 class LockFreeLogThrottler {
 public:
@@ -160,7 +148,6 @@ public:
             return;
         }
 
-        // if alarmFunc is nullptr, use error log
         Log(FATAL_LEVEL, logMsg);
     }
 
@@ -243,7 +230,6 @@ private:
 } // namespace mf
 } // namespace ock
 
-// macro for log
 #ifndef UT_ENABLED
 #define MF_LOG_FILENAME_SHORT (strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
 #else

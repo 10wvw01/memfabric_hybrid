@@ -123,7 +123,6 @@ void ResolveChannelTcSl(uint32_t &tc, uint32_t &sl)
 }
 
 // Read NPU IP from EID file (devPhyId:IP format, one per line).
-// This matches the old MF_DEVICE_URMA_EID_FILE format used before develop0717.
 static Result GetDeviceUrmaIpAddrFromFile(uint32_t phyDeviceId, uint32_t rankId, const char *eidPath, char *ipBuf,
                                           size_t ipBufLen)
 {
@@ -175,7 +174,6 @@ static Result GetDeviceUrmaIpAddrFromFile(uint32_t phyDeviceId, uint32_t rankId,
 // This is different from the A5 syntax used in GetDeviceUBoEIpAddr.
 static Result GetDeviceIpViaHccnTool(uint32_t phyDeviceId, struct in_addr &addr)
 {
-    // Find hccn_tool path
     std::string toolPath;
     if (access("/usr/local/Ascend/driver/tools/hccn_tool", X_OK) == 0) {
         toolPath = "/usr/local/Ascend/driver/tools/hccn_tool";
@@ -314,10 +312,6 @@ DeviceRdmaHcommTransportManager::~DeviceRdmaHcommTransportManager()
     (void)CloseDevice();
 }
 
-// ============================================================================
-// AICPU kernel loading
-// ============================================================================
-
 Result DeviceRdmaHcommTransportManager::LoadDeviceKernel()
 {
     std::lock_guard<std::mutex> guard(deviceKernelMutex_);
@@ -328,10 +322,6 @@ Result DeviceRdmaHcommTransportManager::LoadDeviceKernel()
     names.funcTransfer = HYBM_DEVICE_FUNC_TRANSFER;
     return LoadDeviceKernelAndGetHandles(names, deviceKernelHandle_, deviceFuncHandles_);
 }
-
-// ============================================================================
-// Endpoint helpers
-// ============================================================================
 
 Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &desc) const
 {
@@ -353,11 +343,7 @@ Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &des
         desc.loc.device.superPodIdx = superPodId_;
     }
 
-    // Get NPU-side IP address for HCOMM endpoint creation.
     {
-        // 0) A5(950) host RoCE：先读 /etc/hccn.conf 拿 phyId->IP 的权威映射（不依赖网口命名，
-        //    也不 fork hccn_tool）；读不到再按 MF_HOST_ROCE_IFNAME / 本机网口拓扑推算 ens<slot>f<port>；
-        //    都失败则继续走下面的原有链路（hccn_tool 等兜底保留）。
         if (hostRocePath_) {
             CommAddrType confAddrType = COMM_ADDR_TYPE_RESERVED;
             std::array<uint8_t, URMA_ENDPOINT_RAW_LEN> confAddrBytes{};
@@ -375,7 +361,6 @@ Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &des
             }
         }
 
-        // 1) Try GetDeviceUBoEIpAddr (A5 hccn_tool syntax: -g -ip -i <dev> -d bond<dev>)
         CommAddrType addrType = COMM_ADDR_TYPE_RESERVED;
         std::array<uint8_t, URMA_ENDPOINT_RAW_LEN> addrBytes{};
         if (GetDeviceUBoEIpAddr(phyDeviceId_, rankId_, addrType, addrBytes) == BM_OK) {
@@ -384,7 +369,6 @@ Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &des
             return BM_OK;
         }
 
-        // 2) Try hccn_tool with 910B3-compatible syntax: hccn_tool -i <dev> -ip -g
         struct in_addr ipv4 {};
         if (GetDeviceIpViaHccnTool(phyDeviceId_, ipv4) == BM_OK) {
             desc.commAddr.type = COMM_ADDR_TYPE_IP_V4;
@@ -392,7 +376,6 @@ Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &des
             return BM_OK;
         }
 
-        // 3) Last resort: MF_DEVICE_URMA_EID_FILE (devPhyId:IP per line)
         const char *eidPath = std::getenv("MF_DEVICE_URMA_EID_FILE");
         if (eidPath != nullptr && eidPath[0] != '\0') {
             char ipBuf[INET_ADDRSTRLEN]{};
@@ -409,10 +392,6 @@ Result DeviceRdmaHcommTransportManager::BuildLocalEndpointDesc(EndpointDesc &des
     return BM_INVALID_PARAM;
 }
 
-// ============================================================================
-// OpenDevice / CloseDevice
-// ============================================================================
-
 Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &options)
 {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -424,7 +403,6 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
         return BM_INVALID_PARAM;
     }
 
-    // Ensure HCOMM library is loaded
     auto loadRet = HcommApiWrapper::LoadHcomm();
     if (loadRet != BM_OK) {
         BM_LOG_ERROR("DlHcommApi::LoadLibrary failed, ret: " << loadRet);
@@ -444,9 +422,6 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
     instanceId_ ^= static_cast<uint64_t>(getpid()) << 16;
     instanceId_ ^= static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
 
-    // A5(950) 的 ROCE 没有 DEVICE 形态端点（AicpuTsRoceEndpoint 只支持 910B/910_93），走主机侧
-    // RoCE：HOST 端点 + COMM_ENGINE_CPU + 主机侧 Nbi 提交（不下发 AICPU 算子）；其它 SoC 保持
-    // 原有 DEVICE 形态实现，行为不变。
     hostRocePath_ = (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_950);
 
     const auto cfgRet = ResolveRoceChannelConfig();
@@ -454,14 +429,12 @@ Result DeviceRdmaHcommTransportManager::OpenDevice(const TransportOptions &optio
         return cfgRet;
     }
 
-    // Get local device info
     auto ret = InitLocalDeviceInfo(phyDeviceId_, sdid_, serverId_, superPodId_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("InitLocalDeviceInfo failed, rank=" << rankId_);
         return ret;
     }
 
-    // Build local EndpointDesc and create HCOMM endpoint (always RoCE)
     EndpointDesc desc{};
     ret = BuildLocalEndpointDesc(desc);
     if (ret != BM_OK) {
@@ -567,10 +540,6 @@ void DeviceRdmaHcommTransportManager::ReleaseDeviceTransferBuffers(DeviceTransfe
     buffers.lenList = nullptr;
 }
 
-// ============================================================================
-// CloseDevice
-// ============================================================================
-
 Result DeviceRdmaHcommTransportManager::CloseDevice()
 {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -579,7 +548,6 @@ Result DeviceRdmaHcommTransportManager::CloseDevice()
     }
     Result finalRet = BM_OK;
 
-    // Destroy all peer resources
     for (auto &item : remoteRanks_) {
         // Unimport peer descriptors from the HCOMM endpoint before tearing down,
         // so the endpoint table does not carry stale entries across reopen.
@@ -596,7 +564,6 @@ Result DeviceRdmaHcommTransportManager::CloseDevice()
     }
     remoteRanks_.clear();
 
-    // Unregister local memory
     for (auto &item : localRegistrations_) {
         if (item.second.handle != nullptr) {
             auto ret = hcommApi_.RawMemUnreg(localEndpoint_, item.second.handle);
@@ -607,7 +574,6 @@ Result DeviceRdmaHcommTransportManager::CloseDevice()
     }
     localRegistrations_.clear();
 
-    // Clean up all CompletionContexts (notify/stream/pending)
     for (auto &ctx : registry_) {
         if (ctx == nullptr) {
             continue;
@@ -631,7 +597,6 @@ Result DeviceRdmaHcommTransportManager::CloseDevice()
     registry_.clear();
     openGeneration_.reset();
 
-    // Destroy local endpoint
     if (localEndpoint_ != nullptr) {
         auto ret = hcommApi_.DestroyEndpoint(localEndpoint_);
         if (ret != 0 && finalRet == BM_OK) {
@@ -646,10 +611,6 @@ Result DeviceRdmaHcommTransportManager::CloseDevice()
     BM_LOG_INFO("DeviceRdmaHcommTransportManager CloseDevice");
     return finalRet;
 }
-
-// ============================================================================
-// Memory registration
-// ============================================================================
 
 Result DeviceRdmaHcommTransportManager::RegisterMemoryRegion(const TransportMemoryRegion &mr)
 {
@@ -778,7 +739,6 @@ Result DeviceRdmaHcommTransportManager::QueryMemoryKey(uint64_t addr, TransportM
     }
     key.ResizeWords(TRANS_KEY_DEV_SLOT3);
     std::memcpy(key.ByteData(), memDesc, descLen);
-    // Store metadata in slot 2 via HcommKeyMeta struct (device_urma-compatible pattern)
     auto &meta = HcommKeyMetaAt(key);
     meta.addr = it->second.addr;
     meta.size = it->second.size;
@@ -805,10 +765,6 @@ void DeviceRdmaHcommTransportManager::UpdateMemoryKey(TransportMemoryKey &key, v
         meta.gvaBase = reinterpret_cast<uint64_t>(addr);
     }
 }
-
-// ============================================================================
-// Connection prepare
-// ============================================================================
 
 Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &options)
 {
@@ -871,7 +827,6 @@ Result DeviceRdmaHcommTransportManager::Prepare(const HybmTransPrepareOptions &o
             }
         }
     }
-    // 本轮新建的 channel 建完后统一等 ready，再返回
     if (!createdChannels.empty()) {
         auto waitRet = HcommApiWrapper::WaitForChannelsReady(createdChannels, CHANNEL_READY_TIMEOUT_BASE, rankId_);
         if (waitRet != BM_OK) {
@@ -989,7 +944,6 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
     }
     state.remoteEndpointDesc = remoteDesc;
 
-    // Allocate thread
     ThreadHandle threadHandle = 0;
     // HOST 形态的 endpoint 必须搭配 COMM_ENGINE_CPU：channel 层据此选 HostCpuRoceChannel
     const CommEngine threadEngine = hostRocePath_ ? COMM_ENGINE_CPU : COMM_ENGINE_AICPU_TS;
@@ -1009,7 +963,6 @@ Result DeviceRdmaHcommTransportManager::CreatePeerResources(uint32_t peerRank, c
         return ret;
     }
 
-    // 这里只创建 channel，不等 ready；ready 由 ConnectRank(peerRank) 单独等待。
     BM_LOG_INFO("CreatePeerResources created channels for peer: "
                 << peerRank << " thread: " << threadHandle << " count: " << state.channels.size()
                 << " first: " << state.channel << " tag: " << channelNameBase << " role: "
@@ -1053,7 +1006,6 @@ HcommChannelDesc DeviceRdmaHcommTransportManager::BuildPeerChannelDesc(uint32_t 
     chDesc.roceAttr.queueNum = 1;
 
     if (hostRocePath_) {
-        // A5 host RoCE：channel desc 升到 ABI v4（仅该路径）
         UpgradeChannelDescToV4(chDesc);
         // 显式设置重传参数，不设会留下 0xFF 的脏值
         chDesc.roceAttr.retryCnt = DEVICE_RDMA_HCOMM_DEFAULT_RETRY_CNT;
@@ -1159,7 +1111,6 @@ Result DeviceRdmaHcommTransportManager::ConnectRank(uint32_t rankId)
         return BM_INVALID_PARAM;
     }
 
-    // 等当前已创建的全部 peer channel。
     // 每轮轮询所有 pending channel，避免只阻塞一条时两端选到不同首条 channel 形成环。
     std::vector<HcommChannelReadyPeer> channelPeers;
     CollectReadyChannels(channelPeers, rankId_);
@@ -1208,7 +1159,6 @@ void DeviceRdmaHcommTransportManager::DestroyPeerChannels(RemoteRankState &state
 Result DeviceRdmaHcommTransportManager::ImportPeerMems(uint32_t peerRank,
                                                        const std::vector<TransportMemoryKey> &memKeys)
 {
-    // 幂等按「已导入区间」判断：一个 peer 可能导出多块内存（如 DRAM + HBM），
     auto &state = remoteRanks_[peerRank];
 
     for (const auto &key : memKeys) {
@@ -1246,7 +1196,6 @@ Result DeviceRdmaHcommTransportManager::ImportPeerMems(uint32_t peerRank,
 
         const void *memDesc = key.ByteData();
         const auto *descBegin = static_cast<const uint8_t *>(memDesc);
-        // importedDescs 已保存每份已导入 desc 的字节，直接复用它做去重。
         const bool descImported =
             std::any_of(state.importedDescs.begin(), state.importedDescs.end(),
                         [descBegin, descLen](const std::vector<uint8_t> &imported) {
@@ -1305,10 +1254,6 @@ int32_t DeviceRdmaHcommTransportManager::RawMemImportWithRetry(HcommEndpointHand
     }
     return CONST_HCCL_E_AGAIN;
 }
-
-// ============================================================================
-// Remove ranks
-// ============================================================================
 
 Result DeviceRdmaHcommTransportManager::RemoveRanks(const std::vector<uint32_t> &removedRanks)
 {
@@ -1386,15 +1331,6 @@ const TransportPrivateData DeviceRdmaHcommTransportManager::GetPrivateData() con
     return data;
 }
 
-// ============================================================================
-// AICPU kernel launch
-// ============================================================================
-
-// ============================================================================
-// GVA → DVA address conversion for HCOMM RDMA writes/reads
-// HCOMM registers DVA addresses, but the framework passes GVA.
-// ============================================================================
-
 uint64_t DeviceRdmaHcommTransportManager::ConvertGvaToDva(uint64_t gva) const
 {
     // localRegistrations_ is keyed by HVA (mr.addr), while callers pass GVA.
@@ -1405,12 +1341,10 @@ uint64_t DeviceRdmaHcommTransportManager::ConvertGvaToDva(uint64_t gva) const
     const uint64_t lookupKey = (hva != 0 && hva != HVM_INVALID_VA) ? hva : gva;
     BM_LOG_DEBUG("ConvertGvaToDva gva=0x" << std::hex << gva << " -> hva=0x" << hva << std::dec);
 
-    // Look up in localRegistrations_ (keyed by HVA, value stores DVA)
     auto it = localRegistrations_.find(lookupKey);
     if (it != localRegistrations_.end()) {
         return it->second.addr + (lookupKey - it->first);
     }
-    // Fallback: linear scan for offset within a registered range
     for (const auto &[regGva, entry] : localRegistrations_) {
         if (lookupKey >= regGva && lookupKey < regGva + entry.size) {
             return entry.addr + (lookupKey - regGva);
@@ -1430,7 +1364,6 @@ uint64_t DeviceRdmaHcommTransportManager::ConvertRemoteGvaToDva(const RemoteRank
         return dvaViaMgr;
     }
 
-    // Remote peer memory: find the exported region that contains rGva.
     for (const auto &range : state.peerMemRanges) {
         if (rGva < range.gvaBase) {
             continue;
@@ -1447,10 +1380,6 @@ uint64_t DeviceRdmaHcommTransportManager::ConvertRemoteGvaToDva(const RemoteRank
     }
     return rGva;
 }
-
-// ============================================================================
-// TLS binding & per-thread CompletionContext
-// ============================================================================
 
 std::vector<DeviceRdmaHcommTransportManager::ContextBinding> &DeviceRdmaHcommTransportManager::GetTlsBindings()
 {
@@ -1548,10 +1477,6 @@ Result DeviceRdmaHcommTransportManager::EnsureContextInitLocked(CompletionContex
     return BM_OK;
 }
 
-// ============================================================================
-// Pending transfer management
-// ============================================================================
-
 void DeviceRdmaHcommTransportManager::ExtractRankPending(std::vector<PendingTransfer> &src, uint32_t rankId,
                                                          std::vector<PendingTransfer> &dst)
 {
@@ -1602,10 +1527,6 @@ Result DeviceRdmaHcommTransportManager::SynchronizeRankPendingLocked(CompletionC
     }
     return syncRet;
 }
-
-// ============================================================================
-// Transfer staging
-// ============================================================================
 
 Result DeviceRdmaHcommTransportManager::StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state,
                                                                bool isRead, const std::vector<uint64_t> &localVec,
@@ -1729,10 +1650,6 @@ Result DeviceRdmaHcommTransportManager::LaunchBatchKernel(CompletionContext &ctx
     return waitRet;
 }
 
-// ============================================================================
-// Data transfer
-// ============================================================================
-
 Result DeviceRdmaHcommTransportManager::ExpandRemoteIoSegments(const RemoteRankState &state, uint64_t lGva,
                                                                uint64_t rGva, uint64_t size,
                                                                std::vector<uint64_t> &localVec,
@@ -1800,7 +1717,6 @@ Result DeviceRdmaHcommTransportManager::RemoteIo(uint32_t rankId, uint64_t lAddr
     BM_LOG_DEBUG("RemoteIo rank=" << rankId << (isRead ? " READ" : " WRITE") << " lGVA=0x" << std::hex << lAddr
                                   << " rGVA=0x" << rAddr << " size=0x" << size << std::dec);
 
-    // TLS: look up or create per-thread CompletionContext
     CompletionContext *ctx = LookupOrCreateContextLocked();
     if (ctx == nullptr) {
         BM_LOG_ERROR("RemoteIo LookupOrCreateContextLocked failed");
@@ -1917,7 +1833,6 @@ Result DeviceRdmaHcommTransportManager::ExpandBatchSegments(const RemoteRankStat
                                                             std::vector<uint64_t> &remoteVec,
                                                             std::vector<uint64_t> &counts) const
 {
-    // 先把每笔请求按对端区间展开（跨切片的会拆成多段），再按上限分片提交。
     const size_t total = descriptor.counts.size();
     for (size_t i = 0; i < total; ++i) {
         const auto ret = ExpandRemoteIoSegments(state, reinterpret_cast<uint64_t>(descriptor.localAddrs[i]),
@@ -2086,10 +2001,6 @@ Result DeviceRdmaHcommTransportManager::BatchMultiChannel(BatchIoContext &io, si
     return BM_OK;
 }
 
-// ============================================================================
-// Data transfer public API (overrides from TransportManager)
-// ============================================================================
-
 Result DeviceRdmaHcommTransportManager::ReadRemote(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size)
 {
     auto ret = RemoteIo(rankId, lAddr, rAddr, size, true);
@@ -2134,7 +2045,6 @@ Result DeviceRdmaHcommTransportManager::Synchronize(uint32_t rankId)
     std::lock_guard<std::mutex> guard(mutex_);
     CompletionContext *currentCtx = FindCurrentContextLocked();
     if (currentCtx == nullptr) {
-        // No TLS context for current thread; warn if rank has pending in other contexts
         bool otherCtxHasPending = false;
         for (const auto &ctxSp : registry_) {
             if (!ctxSp) {
@@ -2154,7 +2064,6 @@ Result DeviceRdmaHcommTransportManager::Synchronize(uint32_t rankId)
         return BM_OK;
     }
 
-    // Check if current context has pending for target rank
     bool needSync = false;
     for (const auto &pt : currentCtx->pendingTransfers) {
         if (pt.rankId == rankId) {
@@ -2166,7 +2075,6 @@ Result DeviceRdmaHcommTransportManager::Synchronize(uint32_t rankId)
         return SynchronizeRankPendingLocked(*currentCtx, state, rankId, false);
     }
 
-    // No pending in current context. Check other contexts.
     for (const auto &ctxSp : registry_) {
         if (!ctxSp || ctxSp.get() == currentCtx) {
             continue;

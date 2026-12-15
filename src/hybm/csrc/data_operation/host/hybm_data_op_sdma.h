@@ -23,7 +23,6 @@
 namespace ock {
 namespace mf {
 
-// 一次 staging 分块的段范围和所需字节数
 struct SdmaStagingChunk {
     uint32_t begin{0};
     uint32_t end{0};

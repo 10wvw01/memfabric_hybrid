@@ -30,7 +30,6 @@ int32_t pytransfer_create_config_store(const char *storeUrl)
             smem_set_log_level(level);
         }
     }
-    // default: disable tls
     smem_set_conf_store_tls(false, nullptr, 0);
     int ret = smem_create_config_store(storeUrl, SMEM_STORE_SKIP_RECOVER);
     if (ret != 0) {

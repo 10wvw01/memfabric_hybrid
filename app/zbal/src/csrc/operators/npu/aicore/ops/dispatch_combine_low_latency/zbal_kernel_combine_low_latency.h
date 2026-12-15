@@ -70,7 +70,6 @@ private:
                                               GM_ADDR epSendCount, GM_ADDR expertScales, GM_ADDR XOut);
     __aicore__ inline void InitInt8Quant();
 
-    // get metaInfo address
     __aicore__ inline GM_ADDR GetMetaAddrByRankId(const int32_t rankId, const int metaType)
     {
         auto ptr = ZbalPtr(gva_gm, rankId);
@@ -106,7 +105,6 @@ private:
     GlobalTensor<uint64_t> localAllAddrGt;
 
     GM_ADDR shareAddrSpaceGm_;
-    // shared addrs
     GM_ADDR gva_gm;
     GM_ADDR metaInfo_gva_gm;
     uint64_t addrOffset_{0};
@@ -129,7 +127,7 @@ private:
     uint32_t coreNum_{0};
     uint32_t epWorldSize_{0};
     uint32_t epRankId_{0};
-    uint32_t aivId_{0}; // aiv id
+    uint32_t aivId_{0};
     uint32_t sharedExpertNum_{0};
     uint32_t sharedExpertRankNum_{0}; // 共享专家卡数
     uint32_t moeExpertRankNum_{0};    // moe专家卡数，等于epWorldSize_ - sharedExpertRankNum_
@@ -215,7 +213,7 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::WaitSyncFlag(int met
         return;
     }
     uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize);
     uint32_t maskAlign = Ceil(epWorldSize_ * sizeof(float), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(gatherMaskOutBuf, maskAlign); // rankSize * 4B
     tpipe_->InitBuffer(statusSumBuf, UB_ALIGN);      // 32B
@@ -244,7 +242,6 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::WaitSyncFlag(int met
         sumOfFlag = statusSumOutTensor.GetValue(0);
     }
 
-    // 清标记位
     SyncFunc<AscendC::HardEvent::MTE3_S>();
     DataCopyParams intriOutParams{static_cast<uint16_t>(rankNumPerBlock), 1, 0, 0};
     uint64_t duplicateMask[2] = {0x101010101010101, 0};
@@ -347,14 +344,12 @@ CombineLowLatency<TemplateTypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR expandX, GM_
     dataOpType = comm->dataOpType;
     ZBALBaseKernel::Init();
 
-    // init attributes
     axisBS_ = bs;
     axisH_ = hidden;
     axisK_ = topK;
     aivNum_ = coreNum_;
     epWorldSize_ = comm->groupSize;
     epRankId_ = rank;
-    // Change addrOffset Calculation
     GM_ADDR meta_addr_gm = reinterpret_cast<__gm__ uint8_t *>(comm->myAddressExchangeGva);
     addrOffset_ = (meta_addr_gm - gva_gm);
 
@@ -411,10 +406,10 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::SplitToCore(uint32_t
                                                                         uint32_t &startTokenId, uint32_t &endTokenId,
                                                                         uint32_t &sendTokenNum)
 {
-    sendTokenNum = curSendCnt / curUseAivNum;               // 每个aiv需要发送的token数(也可以是其他数)
-    uint32_t remainderTokenNum = curSendCnt % curUseAivNum; // 余数
-    startTokenId = sendTokenNum * aivId_;                   // 每个aiv发送时的起始rankid
-    if (aivId_ < remainderTokenNum) {                       // 前remainderRankNum个aiv需要多发1个卡的数据
+    sendTokenNum = curSendCnt / curUseAivNum; // 每个aiv需要发送的token数(也可以是其他数)
+    uint32_t remainderTokenNum = curSendCnt % curUseAivNum;
+    startTokenId = sendTokenNum * aivId_; // 每个aiv发送时的起始rankid
+    if (aivId_ < remainderTokenNum) {     // 前remainderRankNum个aiv需要多发1个卡的数据
         sendTokenNum += 1;
         startTokenId += aivId_;
     } else {
@@ -445,7 +440,6 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::InputToDstOutput()
     tpipe_->InitBuffer(expertScalesBuf_, scaleAlignLen_);
     tpipe_->InitBuffer(indexCountsBuf_, scaleAlignLen_);
 
-    // get scale per token
     DataCopyExtParams bskParams{1U, static_cast<uint32_t>(sendTokenNum * axisK_ * sizeof(uint32_t)), 0U, 0U, 0U};
     const DataCopyPadExtParams<float> copyPadFloatParams{false, 0U, 0U, 0U};
     expertScalesLocal_ = expertScalesBuf_.Get<float>();
@@ -511,7 +505,6 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::InputToDstOutput()
                 (__gm__ ExpandXType *)(srcPtr + hExpandXTypeSize_ * (remoteBase + remoteOffset)));
 
             LocalTensor<ExpandXType> tmpToken = moeSumQueue_.AllocTensor<ExpandXType>();
-            // Read From Remote
             DataCopyPad(tmpToken, srcWinGMTensor, xOutCopyParams, copyPadExtParams);
             moeSumQueue_.EnQue(tmpToken);
             tmpToken = moeSumQueue_.DeQue<ExpandXType>();
@@ -534,7 +527,7 @@ __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::InputToDstOutput()
 template<TemplateTypeClass>
 __aicore__ inline void CombineLowLatency<TemplateTypeFunc>::Process()
 {
-    if ASCEND_IS_AIV { // 全aiv处理
+    if ASCEND_IS_AIV {
 #ifdef ZBAL_ASCEND_NPU_A5
         AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
 #endif

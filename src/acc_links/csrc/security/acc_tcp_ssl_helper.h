@@ -28,7 +28,7 @@
 namespace ock {
 namespace acc {
 
-constexpr int MIN_PRIVATE_KEY_CONTENT_BIT_LEN = 3072; // RSA密钥长度要求大于3072
+constexpr int MIN_PRIVATE_KEY_CONTENT_BIT_LEN = 3072;
 constexpr int MIN_PRIVATE_KEY_CONTENT_BYTE_LEN = MIN_PRIVATE_KEY_CONTENT_BIT_LEN / 8;
 
 class AccTcpSslHelper : public AccReferable {
@@ -66,7 +66,7 @@ private:
     AccResult GetPkPass();
 
 private:
-    AccDecryptHandler mDecryptHandler_ = nullptr; // 解密回调
+    AccDecryptHandler mDecryptHandler_ = nullptr;
     std::pair<char *, int> mKeyPass = {nullptr, 0};
     std::thread checkExpiredThread;
     std::mutex mMutex;
@@ -76,7 +76,6 @@ private:
     int32_t checkPeriodHours = 0;
 
     std::string crlFullPath;
-    // 证书相关路径
     std::string tlsTopPath;
     std::string tlsCert;
     std::string tlsPk;

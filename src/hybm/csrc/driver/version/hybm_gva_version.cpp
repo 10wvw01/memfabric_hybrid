@@ -38,21 +38,18 @@ HybmGvaVersion HybmGetGvaVersion()
 static std::string LoadValueFromFile(const std::string &realName, const std::string &keyStr)
 {
     std::string driverVersion;
-    // 打开该文件前，判断该文件路径是否有效、规范
     char realFile[PATH_MAX] = {0};
     if (realpath(realName.c_str(), realFile) == nullptr) {
         BM_LOG_WARN("driver version path is not a valid real path:" << realName);
         return "";
     }
 
-    // realFile转str,然后open这个str
     std::ifstream infile(realFile, std::ifstream::in);
     if (!infile.is_open()) {
         BM_LOG_WARN("driver version file " << realFile << " does not exist");
         return "";
     }
 
-    // 逐行读取，结果放在line中，寻找带有keyStr的字符串
     std::string line;
     int32_t maxRows = 100; // 在文件中读取的最长行数为100，避免超大文件长时间读取
     while (getline(infile, line)) {
@@ -62,10 +59,9 @@ static std::string LoadValueFromFile(const std::string &realName, const std::str
             return "";
         }
         auto found = line.find(keyStr);
-        // 刚好匹配前缀
         if (found == 0) {
-            uint32_t len = line.length() - keyStr.length();    // 版本字符串长度
-            driverVersion = line.substr(keyStr.length(), len); // 从keyStr截断
+            uint32_t len = line.length() - keyStr.length();
+            driverVersion = line.substr(keyStr.length(), len);
             break;
         }
     }

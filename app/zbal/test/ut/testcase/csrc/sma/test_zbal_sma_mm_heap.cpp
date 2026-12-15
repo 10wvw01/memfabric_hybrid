@@ -53,8 +53,6 @@ public:
     std::shared_ptr<CustomMemoryHeap> apiHeap_;
 };
 
-/* ==================== Constructor ==================== */
-
 TEST_F(TestSplitMemoryHeap, ConstructValid)
 {
     EXPECT_TRUE(heap_->isInitialized());
@@ -76,8 +74,6 @@ TEST_F(TestSplitMemoryHeap, ConstructZeroSizeNotInitialized)
     EXPECT_FALSE(heap.isInitialized());
     EXPECT_EQ(heap.alignedAllocate(ZBAL_UT_NUM_32, ZBAL_UT_NUM_128), nullptr);
 }
-
-/* ==================== Alloc / free / size ==================== */
 
 TEST_F(TestSplitMemoryHeap, AllocFreeRoundTrip)
 {
@@ -129,8 +125,6 @@ TEST_F(TestSplitMemoryHeap, MultipleAllocsUntilOOM)
     }
 }
 
-/* ==================== Alignment ==================== */
-
 TEST_F(TestSplitMemoryHeap, Alignment32)
 {
     for (int i = 0; i < ZBAL_UT_NUM_50; i++) {
@@ -152,8 +146,6 @@ TEST_F(TestSplitMemoryHeap, Alignment128)
         heap.release(p);
     }
 }
-
-/* ==================== High-to-low allocation strategy ==================== */
 
 TEST_F(TestSplitMemoryHeap, HiLoAllocatesFromHighAddress)
 {
@@ -219,8 +211,6 @@ TEST_F(TestSplitMemoryHeap, ThresholdAtUsesHighToLow)
     heap.release(p);
 }
 
-/* ==================== Coalescing ==================== */
-
 TEST_F(TestSplitMemoryHeap, CoalesceRightNeighbor)
 {
     void *a = heap_->alignedAllocate(ZBAL_UT_NUM_32, ZBAL_UT_SIZE_1KB);
@@ -268,8 +258,6 @@ TEST_F(TestSplitMemoryHeap, CoalesceBothNeighbors)
     ASSERT_NE(d, nullptr);
     EXPECT_EQ(heap_->release(d), 0);
 }
-
-/* ==================== Fragment / double-free / size tracking ==================== */
 
 TEST_F(TestSplitMemoryHeap, AlignmentCreatesLowerFragment)
 {
@@ -328,8 +316,6 @@ TEST_F(TestSplitMemoryHeap, TotalSizeConstant)
     EXPECT_EQ(heap_->getTotalSize(), ZBAL_UT_HEAP_SIZE);
 }
 
-/* ==================== Bucket index ==================== */
-
 TEST_F(TestSplitMemoryHeap, BucketIndexZero)
 {
     EXPECT_EQ(get_bucket_index(0), 0);
@@ -359,8 +345,6 @@ TEST_F(TestSplitMemoryHeap, BucketIndexNonPowerOfTwo)
     EXPECT_EQ(get_bucket_index(ZBAL_UT_NUM_1000), ZBAL_UT_NUM_9);
 }
 
-/* ==================== Concurrency ==================== */
-
 TEST_F(TestSplitMemoryHeap, ConcurrentAllocFree)
 {
     std::vector<std::thread> threads;
@@ -381,8 +365,6 @@ TEST_F(TestSplitMemoryHeap, ConcurrentAllocFree)
     }
     EXPECT_EQ(heap_->getInUsedSize(), 0u);
 }
-
-/* ==================== C API wrappers ==================== */
 
 TEST_F(TestSplitMemoryHeap, CustomHeapAlignedAllocateSuccess)
 {
@@ -439,8 +421,6 @@ TEST_F(TestSplitMemoryHeap, CustomGetInUsedSizeNullPool)
     size_t size = 0;
     EXPECT_EQ(CustomInUsedSize(size, nullptr), Z_ERROR);
 }
-
-/* ==================== Edge cases ==================== */
 
 TEST_F(TestSplitMemoryHeap, AllocEntireHeap)
 {

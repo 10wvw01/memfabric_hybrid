@@ -98,7 +98,6 @@ public:
 #if defined(ZBAL_ASCEND_NPU_A3) || defined(ZBAL_ASCEND_NPU_A5)
         ZBAL_PROF_START(comm, ZBAL_PROF_REDUCESCATTER_KERNEL_ALL);
 
-        // step1. 所有核先参与本地搬运
         uint32_t numPerCoreLocal = elements / aivNum;
         uint32_t xOffsetLocal = rank * elements + aivIndex * numPerCoreLocal;
         uint32_t yOffsetLocal = aivIndex * numPerCoreLocal;
@@ -113,10 +112,8 @@ public:
         ZBAL_PROF_STOP(comm, ZBAL_PROF_REDUCESCATTER_LOCAL_COPY);
         AscendC::SyncAll<true>();
 
-        // step2. 分核与交换地址
         InitDataAddrAndFlag();
 
-        // step3. 分核与并行拷贝
         uint32_t xOffset = 0;
         uint32_t yOffset = 0;
         uint32_t numPerCore = 0;
@@ -240,7 +237,6 @@ extern "C" __global__ __aicore__ void ZBALReduceScatterInner(GM_ADDR input, GM_A
 int32_t ZBALOpReduceScatter(const void *inp, void *out, size_t recvNumel, zbal_datatype_t dataType, aclrtStream stream,
                             zbal_reduce_op_t reduceOp, CommGroupInfo &groupInfo)
 {
-    /* define the block dim */
     uint32_t blockDim = 32;
     uint32_t dataTypeNum = static_cast<uint32_t>(dataType);
     uint32_t reduceOpNum = static_cast<uint32_t>(reduceOp);

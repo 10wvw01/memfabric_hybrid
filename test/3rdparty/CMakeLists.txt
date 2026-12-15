@@ -26,9 +26,6 @@ set(THIRD_PARTY_CMAKE_ARGS
         -DCMAKE_INSTALL_BINDIR=${INSTALL_DIR}/bin
         -DCMAKE_INSTALL_PREFIX=${INSTALL_DIR}/)
 
-######################################################################
-# Google Test and Google Mock
-######################################################################
 set(GTEST_CMAKE_ARGS
         ${THIRD_PARTY_CMAKE_ARGS}
         -DINSTALL_GTEST=ON
@@ -55,9 +52,6 @@ macro(TARGET_GTEST_HEADER target)
     target_link_libraries(${target} ${PROJECT_3RDPARTY_BIN_DIR}/googletest/lib/libgtest.a)
 endmacro()
 
-######################################################################
-# Mockcpp
-######################################################################
 set(MOCKCPP_CMAKE_ARGS
         ${THIRD_PARTY_CMAKE_ARGS}
         -DCMAKE_INSTALL_LIBDIR=${MOCKCPP_INSTALL_DIR}/lib

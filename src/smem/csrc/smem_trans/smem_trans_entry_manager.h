@@ -34,8 +34,8 @@ public:
 
 private:
     std::mutex entryMutex_;
-    std::map<uintptr_t, SmemTransEntryPtr> ptr2EntryMap_; /* lookup entry by ptr */
-    uint32_t entryIdx_{0};                                /* process-level entity id allocator */
+    std::map<uintptr_t, SmemTransEntryPtr> ptr2EntryMap_;
+    uint32_t entryIdx_{0}; /* process-level entity id allocator */
 };
 } // namespace smem
 } // namespace ock

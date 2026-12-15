@@ -37,7 +37,6 @@ private:
     static uint64_t InitTickUs();
 };
 
-/* @brief Functions */
 class Func {
 public:
     static int32_t MakeDir(const std::string &name);
@@ -50,7 +49,6 @@ private:
     static void StrSplit(const std::string &src, const std::string &sep, std::vector<std::string> &out);
 };
 
-/* @brief Tool to store and get last error with thread local variable */
 class LastError {
 public:
     static void Set(const std::string &msg);
@@ -60,7 +58,6 @@ private:
     static thread_local std::string msg_;
 };
 
-/*** for Monotonic ***/
 inline uint64_t Monotonic::InitTickUs()
 {
 #if defined(ENABLE_CPU_MONOTONIC) && defined(__aarch64__)
@@ -91,7 +88,6 @@ inline uint64_t Monotonic::TimeNs()
 #endif
 }
 
-/*** functions for Func ***/
 constexpr int32_t TIME_WIDTH = 23;
 constexpr int32_t NAME_WIDTH = 40;
 constexpr int32_t DIGIT_WIDTH = 15;
@@ -203,7 +199,6 @@ inline void Func::StrSplit(const std::string &src, const std::string &sep, std::
     }
 }
 
-/*** for ptracer last error ***/
 inline void LastError::Set(const std::string &msg)
 {
     msg_ = msg;

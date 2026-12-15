@@ -438,7 +438,6 @@ TEST(HcomTransportManagerTest, IndirectlyCoversCopyHcomOneSideKeyToOneSideViaQue
     auto mgr = HcomTransportManager::GetInstance();
     SetupManager(mgr, 1, 0);
 
-    // Prepare a local MR with a known TransportMemoryKey layout.
     HcomMemoryRegion info{};
     info.addr = 0x1000;
     info.lva = 0x1000;
@@ -538,11 +537,9 @@ TEST(HcomTransportManagerTest, InnerReadWriteRemoteNotConnectedOrMissingKeysRetu
     auto mgr = HcomTransportManager::GetInstance();
     SetupManager(mgr, 1, 0);
 
-    // Not connected.
     EXPECT_NE(BM_OK, mgr->InnerReadRemote(0, 0x1000, 0x2000, 16));
     EXPECT_NE(BM_OK, mgr->InnerWriteRemote(0, 0x1000, 0x2000, 16));
 
-    // Connected but missing local key.
     mgr->channels_[0] = static_cast<Hcom_Channel>(0x10UL);
     EXPECT_NE(BM_OK, mgr->InnerReadRemote(0, 0x1000, 0x2000, 16));
     EXPECT_NE(BM_OK, mgr->InnerWriteRemote(0, 0x1000, 0x2000, 16));
@@ -554,21 +551,18 @@ TEST(HcomTransportManagerTest, ChannelAsyncCallbackFinishesOrFailsBasedOnContext
     HostHcomCounterStream stream(0);
     Service_Context ctx = static_cast<Service_Context>(0x1UL);
 
-    // Finish path.
     DlHcomApi::gContextGetResult = &FakeContextGetResultOk;
     stream.Reset();
     stream.SubmitTasks(1);
     HcomTransportManager::ChannelAsyncCallback(&stream, ctx);
     EXPECT_EQ(stream.Synchronize(0), 0);
 
-    // Failed path (res != 0).
     DlHcomApi::gContextGetResult = &FakeContextGetResultFail;
     stream.Reset();
     stream.SubmitTasks(1);
     HcomTransportManager::ChannelAsyncCallback(&stream, ctx);
     EXPECT_EQ(stream.Synchronize(0), BM_ERROR);
 
-    // API error path (ContextGetResult returns non-zero => res treated as error).
     DlHcomApi::gContextGetResult = &FakeContextGetResultApiError;
     stream.Reset();
     stream.SubmitTasks(1);
@@ -602,7 +596,6 @@ TEST(HcomTransportManagerTest, UpdateRankMrInfosSkipsSelfAndZeroSizeAndStoresMr)
     TransportRankPrepareInfo selfInfo{};
     selfInfo.nic = "tcp://127.0.0.1:2048";
 
-    // rank 1: add one zero-size key (skipped) and one valid key (stored).
     TransportRankPrepareInfo r1{};
     r1.nic = "tcp://127.0.0.1:2048";
 
@@ -770,7 +763,6 @@ TEST(HcomTransportManagerTest, ConnectHcomChannelAlreadyConnectedReturnsOkWithou
     auto mgr = HcomTransportManager::GetInstance();
     SetupManager(mgr, 2, 0);
 
-    // Mark rank 1 already connected.
     mgr->channels_[1] = static_cast<Hcom_Channel>(0x123UL);
 
     DlHcomApiFnGuard guard;
@@ -1036,7 +1028,6 @@ TEST(HcomTransportManagerTest, EndPointBrokenCallbackInvalidPayload)
     EXPECT_EQ(mgr->OnEndPointBroken(dummyCh, badPayload), BM_ERROR);
 }
 
-// Simple lifecycle callbacks just log and return BM_OK.
 TEST(HcomTransportManagerTest, SimpleCallbacksReturnOk)
 {
     Service_Context ctx = static_cast<Service_Context>(0x3UL);
@@ -1243,7 +1234,6 @@ TEST(HcomTransportManagerTest, OpenDevice_UnbindableAddressFailsFast)
     EXPECT_EQ(mgr->slot_, HcomTransportManager::INVALID_SLOT);
 }
 
-// PrepareThreadLocalStream should create stream once and reuse.
 TEST(HcomTransportManagerTest, PrepareThreadLocalStreamCreatesOnce)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1260,7 +1250,6 @@ TEST(HcomTransportManagerTest, PrepareThreadLocalStreamCreatesOnce)
     EXPECT_EQ(HcomTransportManager::stream_.get(), oldPtr);
 }
 
-// InnerReadRemote: size > uint32_t max should be rejected early.
 TEST(HcomTransportManagerTest, InnerReadRemoteRejectsTooLargeSize)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1272,7 +1261,6 @@ TEST(HcomTransportManagerTest, InnerReadRemoteRejectsTooLargeSize)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// InnerWriteRemote: size > uint32_t max should be rejected early.
 TEST(HcomTransportManagerTest, InnerWriteRemoteRejectsTooLargeSize)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1301,7 +1289,6 @@ TEST(HcomTransportManagerTest, OpenDeviceInvalidOptions)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// UpdateRankOptions: rankId 超过 rankCount_ 时返回 BM_INVALID_PARAM。
 TEST(HcomTransportManagerTest, UpdateRankOptionsInvalidRank)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1315,7 +1302,6 @@ TEST(HcomTransportManagerTest, UpdateRankOptionsInvalidRank)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// RegisterMemoryRegion: addr 或 size 为 0 返回 BM_INVALID_PARAM。
 TEST(HcomTransportManagerTest, RegisterMemoryRegionInvalidAddrOrSize)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1332,7 +1318,6 @@ TEST(HcomTransportManagerTest, RegisterMemoryRegionInvalidAddrOrSize)
     EXPECT_EQ(mgr->RegisterMemoryRegion(mr), BM_INVALID_PARAM);
 }
 
-// ReadRemote / WriteRemote: 在 rpcService_ 为 0 时应直接返回 BM_ERROR（早退分支）。
 TEST(HcomTransportManagerTest, ReadWriteRemoteWithoutRpcService)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1345,7 +1330,6 @@ TEST(HcomTransportManagerTest, ReadWriteRemoteWithoutRpcService)
     EXPECT_EQ(r2, BM_ERROR);
 }
 
-// ReadRemoteBatchAsync: counts 为空时走 BM_INVALID_PARAM 分支。
 TEST(HcomTransportManagerTest, ReadRemoteBatchAsyncEmptyDescriptor)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1397,7 +1381,6 @@ TEST(HcomTransportManagerTest, ReadRemoteBatchAsyncChannelGetVFailAfterKeyLookup
     EXPECT_EQ(mgr->ReadRemoteBatchAsync(0, desc), BM_ERROR);
 }
 
-// ReadRemoteAsync / WriteRemoteAsync: rpcService_ 未初始化时返回 BM_ERROR。
 TEST(HcomTransportManagerTest, ReadWriteRemoteAsyncWithoutRpcService)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1457,7 +1440,6 @@ TEST(HcomTransportManagerTest, ReadWriteRemoteAsyncChannelGetPutFailAfterKeyLook
     EXPECT_EQ(mgr->WriteRemoteAsync(0, lAddr, rAddr, size), BM_ERROR);
 }
 
-// WriteRemoteBatchAsync: 未初始化 rpcService_ 时直接返回 BM_ERROR。
 TEST(HcomTransportManagerTest, WriteRemoteBatchAsyncCheckTransportOptions)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1475,7 +1457,6 @@ TEST(HcomTransportManagerTest, WriteRemoteBatchAsyncCheckTransportOptions)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// WriteRemoteBatchAsync: counts 为空时，直接走循环外返回 BM_OK（覆盖空 batch 分支）。
 TEST(HcomTransportManagerTest, WriteRemoteBatchAsyncEmptyCountsReturnsOk)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1534,7 +1515,6 @@ TEST(HcomTransportManagerTest, WriteRemoteBatchAsyncChannelPutVFailAfterKeyLooku
 // （注意）ReadRemoteAsync / WriteRemoteAsync / WriteRemoteBatchAsync 的“正常路径”依赖 DlHcomApi::ChannelGet/Put/PutV
 // 的真实 stub，此处不再强行构造 happy path，仅保持 rpcService_ 为 0 的早退覆盖，避免触发 gChannelXXX 断言。
 
-// GetCACallBack: 传入空指针参数返回非 0（错误分支）。
 TEST(HcomTransportManagerTest, GetCACallBackInvalidArgs)
 {
     char *caPath = nullptr;
@@ -1548,7 +1528,6 @@ TEST(HcomTransportManagerTest, GetCACallBackInvalidArgs)
     EXPECT_NE(ret2, 0);
 }
 
-// GetCACallBack: 基本成功路径，校验 caPath / crlPath 被正确回填。
 TEST(HcomTransportManagerTest, GetCACallBackSuccessBasic)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1568,14 +1547,12 @@ TEST(HcomTransportManagerTest, GetCACallBackSuccessBasic)
     EXPECT_STREQ(crlPath, mgr->tlsConfig_.crlPath);
 }
 
-// GetPrivateKeyCallBack: 空指针参数直接返回非 0（错误分支）。
 TEST(HcomTransportManagerTest, GetPrivateKeyCallBackInvalidArgs)
 {
     int ret = HcomTransportManager::GetPrivateKeyCallBack(nullptr, nullptr, nullptr, nullptr);
     EXPECT_NE(ret, 0);
 }
 
-// KeyPassEraseCallBack: 将缓冲区内容置零。
 TEST(HcomTransportManagerTest, KeyPassEraseCallBackZeroizesBuffer)
 {
     char buf[8] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
@@ -1585,7 +1562,6 @@ TEST(HcomTransportManagerTest, KeyPassEraseCallBackZeroizesBuffer)
     }
 }
 
-// ChannelAsyncCallback: 基本调用路径，不崩溃即可。
 TEST(HcomTransportManagerTest, ChannelAsyncCallbackBasic)
 {
     HostHcomCounterStream stream(0);
@@ -1593,7 +1569,6 @@ TEST(HcomTransportManagerTest, ChannelAsyncCallbackBasic)
     HcomTransportManager::ChannelAsyncCallback(&stream, ctx);
 }
 
-// Synchronize: 当 stream_ 为空时应直接返回 BM_OK，不阻塞。
 TEST(HcomTransportManagerTest, SynchronizeWithoutStreamReturnsOk)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1603,16 +1578,13 @@ TEST(HcomTransportManagerTest, SynchronizeWithoutStreamReturnsOk)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// Synchronize: 通过 stream_ 的 SubmitTasks / FinishOne 路径，确保不会死锁且返回 BM_OK。
 TEST(HcomTransportManagerTest, SubmitTasksAndFinishThenSynchronizeOkViaManager)
 {
     auto mgr = HcomTransportManager::GetInstance();
 
-    // 准备一个计数为 0 的流，并挂到 manager 的 thread_local stream_ 上。
     auto stream = std::make_shared<HostHcomCounterStream>(0);
     HcomTransportManager::stream_ = stream;
 
-    // 模拟一次提交 + 完成，随后通过 Synchronize 等待。
     stream->SubmitTasks(1);
     stream->FinishOne();
 
@@ -1620,14 +1592,12 @@ TEST(HcomTransportManagerTest, SubmitTasksAndFinishThenSynchronizeOkViaManager)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// GetCertCallBack: certPath 为空指针时返回非 0。
 TEST(HcomTransportManagerTest, GetCertCallBackInvalidArgs)
 {
     int ret = HcomTransportManager::GetCertCallBack(nullptr, nullptr);
     EXPECT_NE(ret, 0);
 }
 
-// GetCertCallBack: 正常路径，将 certPath 指向 tlsConfig_.certPath。
 TEST(HcomTransportManagerTest, GetCertCallBackSuccessBasic)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1640,7 +1610,6 @@ TEST(HcomTransportManagerTest, GetCertCallBackSuccessBasic)
     EXPECT_STREQ(certPath, mgr->tlsConfig_.certPath);
 }
 
-// GetMemoryRegionByAddr: 没有注册 MR 时应返回 BM_ERROR。
 TEST(HcomTransportManagerTest, GetMemoryRegionByAddrNotFound)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1651,7 +1620,6 @@ TEST(HcomTransportManagerTest, GetMemoryRegionByAddrNotFound)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// GetMemoryRegionByAddr: 命中的 MR 区间应返回 BM_OK。
 TEST(HcomTransportManagerTest, GetMemoryRegionByAddrHit)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1669,7 +1637,6 @@ TEST(HcomTransportManagerTest, GetMemoryRegionByAddrHit)
     EXPECT_EQ(out.size, info.size);
 }
 
-// QueryHasRegistered: 根据 MR 区间返回 true/false。
 TEST(HcomTransportManagerTest, QueryHasRegisteredBasic)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1684,7 +1651,6 @@ TEST(HcomTransportManagerTest, QueryHasRegisteredBasic)
     EXPECT_FALSE(mgr->QueryHasRegistered(0x3000, 0x10));
 }
 
-// UnregisterMemoryRegion: addr 为 0 直接返回 BM_INVALID_PARAM。
 TEST(HcomTransportManagerTest, UnregisterMemoryRegionZeroAddr)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1693,7 +1659,6 @@ TEST(HcomTransportManagerTest, UnregisterMemoryRegionZeroAddr)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// UnregisterMemoryRegion: 未找到 addr 时返回 BM_OK，不崩溃。
 TEST(HcomTransportManagerTest, UnregisterMemoryRegionAddrNotFound)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1712,7 +1677,6 @@ TEST(HcomTransportManagerTest, UnregisterMemoryRegionWithoutServiceReturnsError)
     EXPECT_EQ(ret, BM_ERROR);
 }
 
-// QueryMemoryKey: 未找到 MR 时应返回 BM_ERROR。
 TEST(HcomTransportManagerTest, QueryMemoryKeyNoRegion)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1767,7 +1731,6 @@ TEST(HcomTransportManagerTest, UpdateMemoryKeyRewritesGvaForHostKey)
     EXPECT_EQ(updated.hcomInfo.lAddress, 0x2800UL);
 }
 
-// UpdateMemoryKey: a non-host key must not be rewritten, to avoid polluting the keys of other transports.
 TEST(HcomTransportManagerTest, UpdateMemoryKeySkipsNonHostKey)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1780,7 +1743,6 @@ TEST(HcomTransportManagerTest, UpdateMemoryKeySkipsNonHostKey)
     EXPECT_EQ(key.keys[0], 0x1234UL);
 }
 
-// UpdateMemoryKey: keeps the original value when addr is empty.
 TEST(HcomTransportManagerTest, UpdateMemoryKeyNullAddrKeepsGva)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1843,7 +1805,6 @@ TEST(HcomTransportManagerTest, CheckTransportOptionsInvalidNic)
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 }
 
-// Prepare: options 中存在 rankId >= rankCount_ 时返回 BM_INVALID_PARAM。
 TEST(HcomTransportManagerTest, PrepareInvalidRankInOptions)
 {
     auto mgr = HcomTransportManager::GetInstance();
@@ -1868,7 +1829,6 @@ TEST(HcomTransportManagerTest, HcomChannelDisconnectedNoMatchChannel)
     mgr->channels_.push_back(static_cast<Hcom_Channel>(0x1UL));
     mgr->channels_.push_back(static_cast<Hcom_Channel>(0x2UL));
 
-    // 不存在 0x9UL 这个 channel，只验证不会崩溃。
     mgr->HcomChannelDisconnected(0, static_cast<Hcom_Channel>(0x9UL));
 }
 

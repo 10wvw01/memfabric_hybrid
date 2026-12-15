@@ -11,7 +11,7 @@
 */
 #include <iostream>
 #include <sstream>
-#include <limits> // 用于std::numeric_limits
+#include <limits>
 #include "smem.h"
 #include "smem_shm.h"
 #include "shm_all_reduce.h"
@@ -36,14 +36,13 @@ uint32_t fnv1a_32(const void *data, size_t length)
     uint32_t hash = 0x811c9dc5; // FNV offset basis for 32-bit
 
     for (size_t i = 0; i < length; ++i) {
-        hash ^= p[i];       // XOR with byte
-        hash *= 0x01000193; // Multiply by prime number
+        hash ^= p[i];
+        hash *= 0x01000193;
     }
 
     return hash;
 }
 
-// 将哈希值转换为十六进制字符串表示
 std::string hashToHexString(uint32_t hash)
 {
     const int HASH_STRING_WIDTH = 8;
@@ -56,42 +55,35 @@ static int32_t TestAllReduce(aclrtStream stream, uint8_t *gva, uint32_t rankId, 
 {
     uint32_t blockDim = 8;
 
-    // 申请本地主机内存 和 device内存
     uint8_t *inputHost;
     uint8_t *outputHost;
     CHECK_ACL(aclrtMallocHost((void **)(&inputHost), gDataByteSize));
     CHECK_ACL(aclrtMallocHost((void **)(&outputHost), gDataByteSize));
 
-    // 分配共享内存
     uint8_t *localShm = gva + (rankId * g_npuMallocSpace) + gFlagOffset;
     uint8_t *inputShm = localShm;
     uint8_t *outputShm = inputShm;
 
-    // 载入 input 数据到 device内存
     std::string fileNmae = "./input/input_" + std::to_string(rankId) + ".bin";
     ReadFile(fileNmae, gDataByteSize, inputHost, gDataByteSize);
 
-    // 将本地 host copy到 shm local
     int32_t ret = aclrtMemcpy(inputShm, gDataByteSize, inputHost, gDataByteSize, ACL_MEMCPY_HOST_TO_DEVICE);
     if (ret != 0) {
         ERROR_LOG("aclrtMemcpy to local shm failed, ret: %d, rankId: %u", ret, rankId);
         return -1;
     }
 
-    // 用 shm 内存 执行算子
     INFO_LOG("rankId: %u, start run allreduce...", rankId);
     shm_all_reduce_do(blockDim, stream, gva, g_npuMallocSpace, gFlagOffset, rankId, rankSize);
     CHECK_ACL_RET(aclrtSynchronizeStream(stream), "after allreduce sync stream");
     INFO_LOG("rankId: %u, end run allreduce...", rankId);
 
-    // 将ouput copy到 host
     ret = aclrtMemcpy(outputHost, gDataByteSize, outputShm, gDataByteSize, ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != 0) {
         ERROR_LOG("aclrtMemcpy from local shm failed, ret: %d, rankId: %u", ret, rankId);
         return -1;
     }
 
-    // 比较MD5
     uint32_t hashValue1 = fnv1a_32(outputHost, gDataByteSize);
     std::string hexHash1 = hashToHexString(hashValue1);
     if (rankId == 0) {

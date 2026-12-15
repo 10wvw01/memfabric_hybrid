@@ -40,8 +40,8 @@
 
 namespace ock {
 namespace mf {
-constexpr uint32_t HYBM_SINGLE_PARAM_NUM = 16 * 1024;                      // 16K
-constexpr uint64_t HYBM_SINGLE_PARAM_SIZE = HYBM_SINGLE_PARAM_NUM * 3 * 8; // 384K
+constexpr uint32_t HYBM_SINGLE_PARAM_NUM = 16 * 1024;
+constexpr uint64_t HYBM_SINGLE_PARAM_SIZE = HYBM_SINGLE_PARAM_NUM * 3 * 8;
 constexpr uint64_t HYBM_PARAM_SPACE_CAP = 170;
 constexpr uint64_t HYBM_PARAM_SPACE_SIZE = 64 * 1024 * 1024; // HYBM_SINGLE_PARAM_SIZE * HYBM_PARAM_SPACE_CAP = 63.75M
 constexpr uint64_t HYBM_PARAM_SPACE_META_OFFSET = HYBM_SINGLE_PARAM_SIZE * HYBM_PARAM_SPACE_CAP; // last 256K
@@ -91,7 +91,6 @@ uint64_t AlignStagingOffset(uint64_t offset) noexcept
     return (offset + HYBM_SDMA_STAGING_ALIGN - 1U) & ~(HYBM_SDMA_STAGING_ALIGN - 1U);
 }
 
-// 按 32MiB 上限切出从 begin 开始的一个 staging 分块，同时算出该块所需字节数
 SdmaStagingChunk LocateStagingChunk(const uint64_t counts[], uint32_t batchSize, uint32_t begin) noexcept
 {
     SdmaStagingChunk chunk;
@@ -110,7 +109,6 @@ SdmaStagingChunk LocateStagingChunk(const uint64_t counts[], uint32_t batchSize,
     return chunk;
 }
 
-// 一个 staging 分块内各段的源、目的、staging 地址和长度
 struct StagingLayout {
     std::vector<void *> gvaAddrs;
     std::vector<void *> hostAddrs;
@@ -591,7 +589,6 @@ void HostDataOpSDMA::CleanUp() noexcept
 
 Result HostDataOpSDMA::CopyLH2GH(void *destVA, const void *srcVA, uint64_t length, void *stream) noexcept
 {
-    // local host到dram池的拷贝
     void *copyDevice;
     auto ret = VendorApi::Api()->Malloc(&copyDevice, length, 0);
     if (ret != 0) {
@@ -618,7 +615,6 @@ Result HostDataOpSDMA::CopyLH2GH(void *destVA, const void *srcVA, uint64_t lengt
 
 Result HostDataOpSDMA::CopyGH2LH(void *destVA, const void *srcVA, uint64_t length, void *stream) noexcept
 {
-    // dram池的拷贝到local host
     void *copyDevice;
     auto ret = VendorApi::Api()->Malloc(&copyDevice, length, 0);
     if (ret != 0) {
@@ -808,7 +804,7 @@ Result HostDataOpSDMA::CopyG2GAsync(void *destVA, const void *srcVA, size_t coun
     BM_LOG_DEBUG("Host SDMA async G2G selected, src: " << srcVA << ", dst: " << destVA << ", dataBytes: " << count
                                                        << ", stream: " << stream << ", flags: 0x" << std::hex << flags
                                                        << std::dec);
-    if (stream != nullptr) { // submit task into acl stream
+    if (stream != nullptr) {
         if (UseExtendAiv(flags)) {
             return DlHybmExtendApi::HybmCopyExtend(srcVA, destVA, count, HybmExtendConcurrent(), stream);
         }

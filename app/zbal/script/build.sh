@@ -152,7 +152,6 @@ function build_ut()
     esac
     local chip_macro="ZBAL_ASCEND_NPU_${chip_type}"
 
-    # Build GoogleTest if not already built
     local gtest_lib="${zbal_dir}/test/output/3rdparty/googletest/lib/libgtest.a"
     if [ ! -f "${gtest_lib}" ]; then
         echo "[build.sh] Building GoogleTest..."
@@ -215,7 +214,6 @@ function main()
     fi
     if [[ "${ENABLE_ZBAL_UT}" == "ON" ]]; then
         update_ut_submodules
-        # --ut: skip wheel build, only build UT targets
         build_ut
     else
         build_zbal

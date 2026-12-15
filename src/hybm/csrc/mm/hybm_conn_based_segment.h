@@ -236,7 +236,7 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<HostExportInfo> imports_;
-    std::set<uint64_t> mappedGvaMem_; // gva sets
+    std::set<uint64_t> mappedGvaMem_;
 
     hybm_cluster_role_type clusterRole_{HYBM_CLUSTER_ROLE_DEFAULT};
     NodeIdentity selfIdentity_{};

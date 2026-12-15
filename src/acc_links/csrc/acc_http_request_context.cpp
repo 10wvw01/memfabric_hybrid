@@ -20,14 +20,10 @@ namespace acc {
 
 namespace {
 
-/* hex digit offset for letters a-f/A-F */
 constexpr int HEX_BASE = 10;
-/* bit shift count per hex digit */
 constexpr int HEX_BIT_SHIFT = 4;
-/* number of hex digits after % in percent-encoding */
 constexpr size_t URL_PCT_HEX_DIGITS = 2;
 
-/* lookup table mapping HTTP status codes to their standard text phrases */
 const std::unordered_map<AccHttpStatusCode, std::string> &StatusTextMap()
 {
     static const std::unordered_map<AccHttpStatusCode, std::string> m = {
@@ -174,7 +170,6 @@ Result AccHttpRequestContext::Reply(int16_t statusCode, const std::string &statu
     return httpLink->SendHttpResponse(statusCode, statusText, contentType, body, extraHeaders);
 }
 
-/* wrap the string body in AccDataBuffer and delegate to the AccDataBufferPtr overload */
 Result AccHttpRequestContext::Reply(int16_t statusCode, const std::string &statusText, const std::string &contentType,
                                     const std::string &body, const std::map<std::string, std::string> &extraHeaders)
 {
@@ -187,7 +182,6 @@ Result AccHttpRequestContext::Reply(int16_t statusCode, const std::string &statu
     return Reply(statusCode, statusText, contentType, bodyBuf, extraHeaders);
 }
 
-/* look up the status text from StatusTextMap() and delegate to the int16_t overload */
 Result AccHttpRequestContext::Reply(AccHttpStatusCode statusCode, const std::string &contentType,
                                     const AccDataBufferPtr &body,
                                     const std::map<std::string, std::string> &extraHeaders)
@@ -196,7 +190,6 @@ Result AccHttpRequestContext::Reply(AccHttpStatusCode statusCode, const std::str
     return Reply(static_cast<int16_t>(code), AccHttpStatusText(code), contentType, body, extraHeaders);
 }
 
-/* wrap the string body and delegate to the AccHttpStatusCode + AccDataBufferPtr overload */
 Result AccHttpRequestContext::Reply(AccHttpStatusCode statusCode, const std::string &contentType,
                                     const std::string &body, const std::map<std::string, std::string> &extraHeaders)
 {

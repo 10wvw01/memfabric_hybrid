@@ -37,8 +37,6 @@ using namespace ock::mf;
 using namespace ock::mf::transport;
 namespace dev = ock::mf::transport::device;
 
-// ============================ EID hex conversion ============================
-
 TEST(UrmaTopoCommonTest, HexStrToEid_NormalLowercase)
 {
     std::string hex = "e0e1e2e3e4e5e6e7e8e9eaebecedeeef";
@@ -104,8 +102,6 @@ TEST(UrmaTopoCommonTest, EidToHexStr_RoundTrip)
     }
 }
 
-// ============================ Card EID extraction ============================
-
 TEST(UrmaTopoCommonTest, GetCardPortId_AllZeros)
 {
     dcmi_urma_eid eid{};
@@ -132,8 +128,6 @@ TEST(UrmaTopoCommonTest, GetCardDieId_Bit2Clear)
     eid.raw[DCMI_URMA_EID_SIZE - 1] = 0x00;
     EXPECT_EQ(GetCardDieId(eid), 0);
 }
-
-// ============================ Server/Pod EID extraction ============================
 
 TEST(UrmaTopoCommonTest, UrmaEidGetFeId_Basic)
 {
@@ -222,8 +216,6 @@ TEST(UrmaTopoCommonTest, UrmaEidIsUbRtp_False)
     EXPECT_FALSE(UrmaEidIsUbRtp(eid));
 }
 
-// ============================ UrmaEid2CNA ============================
-
 TEST(UrmaTopoCommonTest, UrmaEid2CNA_Basic)
 {
     dcmi_urma_eid eid{};
@@ -235,8 +227,6 @@ TEST(UrmaTopoCommonTest, UrmaEid2CNA_Basic)
     UrmaEid2CNA(eid, cna);
     EXPECT_EQ(cna, "192.168.1.100");
 }
-
-// ============================ UrmaEntity helpers ============================
 
 TEST(UrmaTopoCommonTest, UrmaEntityGetId_EmptyReturnsNegOne)
 {
@@ -276,8 +266,6 @@ TEST(UrmaTopoCommonTest, UrmaEntityGetPortGroupIdx_Found)
     ue.eidList[2].eid.raw[5] = 0x02;
     EXPECT_EQ(UrmaEntityGetPortGroupIdx(ue), 1);
 }
-
-// ============================ ToString ============================
 
 TEST(UrmaTopoCommonTest, RootInfoToString_Empty)
 {
@@ -336,8 +324,6 @@ TEST(UrmaTopoCommonTest, TopoInfoToString_WithData)
     EXPECT_NE(s.find("HCCS"), std::string::npos);
 }
 
-// ============================ JSON parser: SkipWs ============================
-
 TEST(UrmaTopoJsonParserTest, SkipWs_Spaces)
 {
     std::string json = "   abc";
@@ -351,8 +337,6 @@ TEST(UrmaTopoJsonParserTest, SkipWs_NoWhitespace)
     size_t pos = dev::SkipWs(json.data(), json.data() + json.size(), 0);
     EXPECT_EQ(pos, 0U);
 }
-
-// ============================ JSON parser: ExtractStrField ============================
 
 TEST(UrmaTopoJsonParserTest, ExtractStrField_Found)
 {
@@ -377,8 +361,6 @@ TEST(UrmaTopoJsonParserTest, ExtractStrField_WithEscapedQuote)
     EXPECT_EQ(out, "a\\\"b");
 }
 
-// ============================ JSON parser: ExtractIntField ============================
-
 TEST(UrmaTopoJsonParserTest, ExtractIntField_Found)
 {
     std::string json = R"({"count":42,"other":"x"})";
@@ -401,8 +383,6 @@ TEST(UrmaTopoJsonParserTest, ExtractIntField_NegativeRejected)
     EXPECT_NE(dev::ExtractIntField(json, "\"val\"", out), BM_OK);
 }
 
-// ============================ JSON parser: ParseJsonArrayHeader ============================
-
 TEST(UrmaTopoJsonParserTest, ParseJsonArrayHeader_Valid)
 {
     std::string json = R"({"items":[1, 2, 3]})";
@@ -424,8 +404,6 @@ TEST(UrmaTopoJsonParserTest, ParseJsonArrayHeader_KeyNotFound)
     size_t pos = 0;
     EXPECT_NE(dev::ParseJsonArrayHeader(json, "\"items\"", pos), BM_OK);
 }
-
-// ============================ JSON parser: ParseStrArray ============================
 
 TEST(UrmaTopoJsonParserTest, ParseStrArray_WithItems)
 {
@@ -453,8 +431,6 @@ TEST(UrmaTopoJsonParserTest, ParseStrArray_KeyNotFound)
     EXPECT_EQ(dev::ParseStrArray(json, "\"ports\"", out), BM_OK);
     EXPECT_EQ(out.size(), 0U);
 }
-
-// ============================ JSON parser: SkipValue ============================
 
 TEST(UrmaTopoJsonParserTest, SkipValue_String)
 {
@@ -519,8 +495,6 @@ TEST(UrmaTopoJsonParserTest, SkipValue_Invalid)
     EXPECT_NE(r.result, BM_OK);
 }
 
-// ============================ JSON parser: FindQuotedKeyInRange / ExtractIntInRange ============================
-
 TEST(UrmaTopoJsonParserTest, ExtractIntInRange_Found)
 {
     std::string json = R"({"local_id":42,"other":"x"})";
@@ -535,8 +509,6 @@ TEST(UrmaTopoJsonParserTest, ExtractIntInRange_NotFound)
     int32_t out = 0;
     EXPECT_NE(dev::ExtractIntInRange(json.data(), 0, json.size(), "\"local_id\"", out), BM_OK);
 }
-
-// ============================ Manager: ParseRankListFull ============================
 
 class UrmaTopoManagerTest : public testing::Test {
 protected:
@@ -685,8 +657,6 @@ TEST_F(UrmaTopoManagerTest, ParseRankListFull_KeyMissing)
     EXPECT_NE(mgr.ParseRankListFull(json, ranks), BM_OK);
 }
 
-// ============================ Manager: ParseEdgeList ============================
-
 TEST_F(UrmaTopoManagerTest, ParseEdgeList_FiltersByLocalId)
 {
     auto &mgr = UrmaTopoManager::GetInstance();
@@ -753,8 +723,6 @@ TEST_F(UrmaTopoManagerTest, ParseEdgeList_KeyMissing)
     EXPECT_EQ(mgr.ParseEdgeList(json, edges), BM_OK);
     EXPECT_EQ(edges.size(), 0U);
 }
-
-// ============================ Manager: GetPeer2NetEid ============================
 
 TEST_F(UrmaTopoManagerTest, GetPeer2NetEid_SelectsLargestAddressWithOverlappingPorts)
 {
@@ -823,8 +791,6 @@ TEST_F(UrmaTopoManagerTest, GetPeer2NetEid_SeparatesCtpAndRtpLayers)
     EXPECT_EQ(rtp, expectedRtp);
 }
 
-// ============================ Manager: ParsePeerList ============================
-
 TEST_F(UrmaTopoManagerTest, ParsePeerList_Basic)
 {
     auto &mgr = UrmaTopoManager::GetInstance();
@@ -855,8 +821,6 @@ TEST_F(UrmaTopoManagerTest, ParsePeerList_KeyMissing)
     EXPECT_EQ(peers.size(), 0U);
 }
 
-// ============================ Manager: ParseRankAddrObj / ParseRankObj ============================
-
 TEST_F(UrmaTopoManagerTest, ParseRankAddrObj_Basic)
 {
     auto &mgr = UrmaTopoManager::GetInstance();
@@ -881,8 +845,6 @@ TEST_F(UrmaTopoManagerTest, ParseRankObj_Basic)
     EXPECT_EQ(rank.levelList.size(), 0U);
 }
 
-// ============================ Manager: ParseTopoInfo ============================
-
 TEST_F(UrmaTopoManagerTest, ParseTopoInfo_Basic)
 {
     auto &mgr = UrmaTopoManager::GetInstance();
@@ -897,8 +859,6 @@ TEST_F(UrmaTopoManagerTest, ParseTopoInfo_Basic)
     EXPECT_EQ(info.edgeCount, 0);
     EXPECT_EQ(info.edgeList.size(), 0U);
 }
-
-// ============================ Additional JSON parser edge cases ============================
 
 TEST(UrmaTopoJsonParserTest, SkipString_WithEscapes)
 {
@@ -1082,8 +1042,6 @@ TEST(UrmaTopoJsonParserTest, ExtractIntInRange_Zero)
     EXPECT_EQ(out, 0);
 }
 
-// ============================ Additional manager tests ============================
-
 TEST_F(UrmaTopoManagerTest, ParseRankListFull_WithLevels)
 {
     auto &mgr = UrmaTopoManager::GetInstance();
@@ -1254,8 +1212,6 @@ TEST_F(UrmaTopoManagerTest, ParseLevelList_Basic)
     EXPECT_EQ(levels[0].netLayer, 0);
     EXPECT_EQ(levels[1].netLayer, 3);
 }
-
-// ============================ HAL mock tests ============================
 
 int32_t MockRtGetDeviceInfo(ock::mf::AscendApiImpl *, uint32_t devId, int32_t moduleType, int32_t infoType,
                             int64_t *value)

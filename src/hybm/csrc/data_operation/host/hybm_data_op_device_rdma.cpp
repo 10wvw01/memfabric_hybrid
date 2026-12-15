@@ -705,7 +705,6 @@ Result DataOpDeviceRDMA::BatchMergedWrite(hybm_batch_copy_params &swapParams, hy
                                           void **remote, const ExtOptions &options) noexcept
 {
     int32_t ret;
-    // Batch copy local data to swap memory
     ret = CopySwapStaging(swapParams, direction, true, options);
     if (ret != BM_OK) {
         BM_LOG_ERROR("Failed to copy local data to swap memory: " << ret);
@@ -817,7 +816,6 @@ Result DataOpDeviceRDMA::BatchDataCopyDefault(hybm_batch_copy_params &params, hy
 
         // 按当前 batch 实际大小申请 swap，而不是一次性申请整个 swap 池：
         // 整池申请在并发传输时会被第一个请求占满，其余请求 Allocate 失败（error -3）。
-        // AllocatedElement 是 RAII，出本次循环作用域自动 Release。
         auto tmpRdmaMemory = rdmaSwapMemoryAllocator_->Allocate(currentBatchDataSize);
         void *tmpHost = tmpRdmaMemory.Address();
         if (tmpHost == nullptr) {
@@ -955,7 +953,6 @@ Result DataOpDeviceRDMA::BatchDataCopyLocalBatch(hybm_batch_copy_params &params,
 }
 
 namespace {
-// 把一条 (local, global, size) 追加到按 rank 聚合的描述符表。
 void AppendCopyDescriptor(std::unordered_map<uint32_t, CopyDescriptor> &target, uint32_t rank, void *local,
                           void *global, uint64_t count)
 {
@@ -1068,7 +1065,6 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
                      notRegistered, options.destRankId, false);
     TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
-    // 先写异步
     std::set<uint32_t> asyncSubmittedRanks{};
     TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_REG_COPY);
     for (auto &it : registered) {
@@ -1085,7 +1081,6 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
         }
         asyncSubmittedRanks.insert(it.first);
     }
-    // 再写本地
     for (auto &it : localed) {
         hybm_batch_copy_params localParams = {it.second.localAddrs.data(), it.second.globalAddrs.data(),
                                               it.second.counts.data(), static_cast<uint32_t>(it.second.counts.size())};
@@ -1095,7 +1090,6 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
         TP_TRACE_END(TP_HYBM_RDMA_BATCH_LOCAL, ret);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "write local failed:", ret);
     }
-    // 再写未注册
     for (auto &it : notRegistered) {
         hybm_batch_copy_params notParams = {it.second.localAddrs.data(), it.second.globalAddrs.data(),
                                             it.second.counts.data(), static_cast<uint32_t>(it.second.counts.size())};
@@ -1103,7 +1097,6 @@ Result DataOpDeviceRDMA::BatchCopyWrite(hybm_batch_copy_params &params, const Ex
         ret = BatchDataCopyDefault(notParams, direction, tmpOptions);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "write default failed:", ret);
     }
-    // 再等异步
     for (auto &it : registered) {
         TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_WAIT_W);
         ret = transportManager_->Synchronize(it.first);
@@ -1133,10 +1126,8 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
                      notRegistered, options.srcRankId, true);
     TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
-    // 先写异步
     std::set<uint32_t> asyncSubmittedRanks{};
     for (auto &it : registered) {
-        // 同 BatchCopyWrite：整批一次提交（只 fence 一次），不再逐笔 ReadRemoteAsync。
         ret = transportManager_->ReadRemoteBatchAsync(it.first, it.second);
         if (ret != BM_OK) {
             for (uint32_t r : asyncSubmittedRanks) {
@@ -1148,7 +1139,6 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
         }
         asyncSubmittedRanks.insert(it.first);
     }
-    // 再写本地
     for (auto &it : localed) {
         hybm_batch_copy_params localParams = {it.second.globalAddrs.data(), it.second.localAddrs.data(),
                                               it.second.counts.data(), static_cast<uint32_t>(it.second.counts.size())};
@@ -1158,7 +1148,6 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
         TP_TRACE_END(TP_HYBM_RDMA_BATCH_LOCAL, ret);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "read local failed:", ret);
     }
-    // 再写未注册
     for (auto &it : notRegistered) {
         hybm_batch_copy_params notParams = {it.second.globalAddrs.data(), it.second.localAddrs.data(),
                                             it.second.counts.data(), static_cast<uint32_t>(it.second.counts.size())};
@@ -1166,7 +1155,6 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
         ret = BatchDataCopyDefault(notParams, direction, tmpOptions);
         BM_ASSERT_LOG_AND_RETURN(ret == BM_OK, "write default failed:", ret);
     }
-    // 再等异步
     for (auto &it : registered) {
         TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_WAIT_R);
         ret = transportManager_->Synchronize(it.first);
@@ -1535,7 +1523,6 @@ Result DataOpDeviceRDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtO
     const auto srcRankId = options.srcRankId;
     const auto dstRankId = options.destRankId;
 
-    // 全本地：逐个走本地拷贝
     if (srcRankId == rankId_ && dstRankId == rankId_) {
         for (uint32_t i = 0; i < batchSize; i++) {
             hybm_copy_params pm = {params.sources[i], params.destinations[i], params.dataSizes[i]};
@@ -1555,8 +1542,6 @@ Result DataOpDeviceRDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtO
     }
     const uint32_t remoteRank = isRead ? srcRankId : dstRankId;
 
-    // 写：local=sources,      global=destinations
-    // 读：local=destinations, global=sources
     CopyDescriptor descriptor{};
     descriptor.localAddrs.reserve(batchSize);
     descriptor.globalAddrs.reserve(batchSize);
@@ -1698,73 +1683,73 @@ Result DataOpDeviceRDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data
         }
     }
     switch (direction) {
-        case HYBM_LOCAL_HOST_TO_GLOBAL_HOST: { // 0
+        case HYBM_LOCAL_HOST_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_LH_TO_GH);
             ret = BatchCopyLH2GH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_LH_TO_GH, ret);
             break;
         }
-        case HYBM_GLOBAL_HOST_TO_GLOBAL_HOST: { // 4
+        case HYBM_GLOBAL_HOST_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GH_TO_GH);
             ret = BatchCopyGH2GH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GH_TO_GH, ret);
             break;
         }
-        case HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE: { // 5
+        case HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GH_TO_GD);
             ret = BatchCopyGH2GD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GH_TO_GD, ret);
             break;
         }
-        case HYBM_GLOBAL_HOST_TO_LOCAL_HOST: { // 6
+        case HYBM_GLOBAL_HOST_TO_LOCAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GH_TO_LH);
             ret = BatchCopyGH2LH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GH_TO_LH, ret);
             break;
         }
-        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST: { // 8
+        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GD_TO_GH);
             ret = BatchCopyGD2GH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GD_TO_GH, ret);
             break;
         }
-        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: { // 9
+        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GD_TO_GD);
             ret = BatchCopyGD2GD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GD_TO_GD, ret);
             break;
         }
-        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: { // 1
+        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_LH_TO_GD);
             ret = BatchCopyLH2GD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_LH_TO_GD, ret);
             break;
         }
-        case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: { // 10
+        case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GD_TO_LH);
             ret = BatchCopyGD2LH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GD_TO_LH, ret);
             break;
         }
-        case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST: { // 2
+        case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_LD_TO_GH);
             ret = BatchCopyLD2GH(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_LD_TO_GH, ret);
             break;
         }
-        case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE: { // 7
+        case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GH_TO_LD);
             ret = BatchCopyGH2LD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GH_TO_LD, ret);
             break;
         }
-        case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: { // 3
+        case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_LD_TO_GD);
             ret = BatchCopyLD2GD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_LD_TO_GD, ret);
             break;
         }
-        case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: { // 11
+        case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_RDMA_BATCH_GD_TO_LD);
             ret = BatchCopyGD2LD(params, options);
             TP_TRACE_END(TP_HYBM_RDMA_BATCH_GD_TO_LD, ret);

@@ -340,10 +340,8 @@ private:
         uint32_t lastRank = groupSize - 1;
         uint32_t lastSlice = totalElems - lastRank * slice;
 
-        // step1. 分核与交换地址
         InitDataAddrAndFlag(BUFFER_ONLY);
 
-        // step2. 分核与并行拷贝
         if (meta.aivNumLtGroupSize) {
             for (auto srcRank = meta.startRank; srcRank < meta.endRank; srcRank++) {
                 uint32_t yOffset = srcRank * slice;

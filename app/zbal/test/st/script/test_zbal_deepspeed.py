@@ -17,17 +17,14 @@ import os
 import signal
 import time
 
-# ===================== Configuration =====================
 TRAIN_SCRIPT = "/home/CI_HOME_for_25.2.0/zbal/LLaMA-Factory/test_llama_factory_qwen3_8b.sh"
 WORK_DIR = "/home/CI_HOME_for_25.2.0/zbal/LLaMA-Factory"
 STOP_EPOCH = 6.0
-LOSS_TOLERANCE = 0.005  # Allowable loss error
-GRAD_TOLERANCE = 0.1  # Allowable grad_norm error
+LOSS_TOLERANCE = 0.005
+GRAD_TOLERANCE = 0.1
 
 TRAIN_START_TIMEOUT = 120
-# ==================================================
 
-# Standard sample data
 SAMPLE_DATA = [
     {'loss': 2.106, 'grad_norm': 0.5870679616928101, 'epoch': 0.89},
     {'loss': 2.2599, 'grad_norm': 0.6546427011489868, 'epoch': 1.0},
@@ -47,7 +44,6 @@ SAMPLE_DATA = [
     {'loss': 2.244, 'grad_norm': 0.7063803672790527, 'epoch': 8.0},
 ]
 
-# Regex pattern to match loss output lines
 pattern = re.compile(r"{'loss':\s*([\d\.-]+),\s*'grad_norm':\s*([\d\.-]+),.*'epoch':\s*([\d\.-]+)")
 
 
@@ -62,7 +58,6 @@ def main():
     os.chdir(WORK_DIR)
     print(f"[INFO] Working directory: {os.getcwd()}")
 
-    # Launch training script
     print(f"[INFO] Starting training script: {TRAIN_SCRIPT}")
     proc = subprocess.Popen(
         ["bash", "-x", TRAIN_SCRIPT],
@@ -80,18 +75,15 @@ def main():
         line = line.strip()
         print(line)
 
-        # Detect loss output line
         match = pattern.search(line)
         if match:
             has_seen_loss = True  # Launch success once loss is output
 
-            # Parse metrics
             loss = float(match.group(1))
             grad_norm = float(match.group(2))
             epoch = float(match.group(3))
             print(f"\n[INFO] Parsed → epoch={epoch:.2f}, loss={loss:.4f}, grad_norm={grad_norm:.4f}")
 
-            # 1. Auto stop when exceeding target epoch
             if epoch > STOP_EPOCH:
                 print(f"[INFO] epoch={epoch:.2f} > {STOP_EPOCH}, terminating training")
                 proc.terminate()
@@ -99,7 +91,6 @@ def main():
                 print("[INFO] Training stopped normally")
                 break
 
-            # 2. Validate against standard sample data
             sample = find_sample(epoch)
             if sample:
                 loss_diff = abs(loss - sample["loss"])
@@ -116,7 +107,6 @@ def main():
                         f"Grad_norm error margin = {grad_diff:.4f} (allowed ≤ {GRAD_TOLERANCE})"
                     )
 
-        # ===================== Core logic: No loss output within timeout → launch failure =====================
         if not has_seen_loss and (time.time() - start_time) > TRAIN_START_TIMEOUT:
             proc.terminate()
             proc.wait()

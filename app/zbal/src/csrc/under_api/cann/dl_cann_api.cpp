@@ -68,7 +68,6 @@ ZResult DlCannApi::LoadLibrary(const std::string &libDirPath)
         return Z_FILE_NOT_FOUND;
     }
 
-    /* dlopen library */
     gAclHandle = dlopen(realPath.c_str(), RTLD_NOW | RTLD_NODELETE);
     if (gAclHandle == nullptr) {
         ZBAL_LOG_ERROR("Failed to open library [" << realPath << "], error: " << dlerror());
@@ -87,7 +86,6 @@ ZResult DlCannApi::LoadLibrary(const std::string &libDirPath)
 
 ZResult DlCannApi::LoadRtSymbols()
 {
-    /* load sym */
     DL_LOAD_SYM(pAclrtGetSocName, aclrtGetSocNameFunc, gAclHandle, "aclrtGetSocName");
     DL_LOAD_SYM(pAclrtGetDevice, aclrtGetDeviceFunc, gAclHandle, "aclrtGetDevice");
     DL_LOAD_SYM(pAclrtSetDevice, aclrtSetDeviceFunc, gAclHandle, "aclrtSetDevice");
@@ -117,7 +115,6 @@ ZResult DlCannApi::LoadRtSymbols()
     DL_LOAD_SYM(pAclrtSetCurrentContext, aclrtSetCurrentContextFunc, gAclHandle, "aclrtSetCurrentContext");
     DL_LOAD_SYM(pAclrtGetMemInfo, aclrtGetMemInfoFunc, gAclHandle, "aclrtGetMemInfo");
 
-    /* Kernel launch */
     DL_LOAD_SYM(pAclrtCreateStreamWithConfig, aclrtCreateStreamWithConfigFunc, gAclHandle,
                 "aclrtCreateStreamWithConfig");
     DL_LOAD_SYM(pAclrtDestroyStream, aclrtDestroyStreamFunc, gAclHandle, "aclrtDestroyStream");

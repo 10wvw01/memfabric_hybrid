@@ -118,22 +118,21 @@ private:
     void DestroyMemoryBootstrap() noexcept;
 
 private:
-    MemBootstrapPtr memBootstrap_{nullptr}; /* inner memory bootstrap */
-    zbal_bootstrap_options_t options_;      /* options from API */
-    zbal_bootstrap_output_t output_;        /* output for API */
+    MemBootstrapPtr memBootstrap_{nullptr};
+    zbal_bootstrap_options_t options_;
+    zbal_bootstrap_output_t output_;
 
     std::mutex mutex_;
     bool inited_{false};
 
 private:
-    static std::mutex gMutex;       /* lock for singleton boostrap */
-    static BootstrapPtr gBootstrap; /* singleton bootstrap */
+    static std::mutex gMutex; /* lock for singleton boostrap */
+    static BootstrapPtr gBootstrap;
 };
 
 inline const zbal_bootstrap_output_t &Bootstrap::GetOutput()
 {
     std::lock_guard<std::mutex> guard(std::mutex);
-    /* reset to if not initialized */
     if (!inited_) {
         bzero(&output_, sizeof(zbal_bootstrap_output_t));
     }

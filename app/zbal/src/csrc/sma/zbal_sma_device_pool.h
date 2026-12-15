@@ -28,19 +28,19 @@ struct DeviceBlockPool;
  * @brief DeviceBlock
  */
 struct DeviceBlock {
-    int32_t deviceId_{-1};                 // device Id
-    aclrtStream stream_{nullptr};          // allocation stream
-    StreamSet stream_uses_;                // streams on which the block was used
-    size_t size_{0};                       // block size in bytes
-    size_t requested_size_{0};             // memory originally requested
-    DeviceBlockPool *pool_{nullptr};       // owning block pool
-    DeviceBlockType block_type_{BT_SMALL}; // block type in pool
-    void *ptr_{nullptr};                   // memory address
-    DeviceBlock *prev_{nullptr};           // prev block if split from a larger allocation
-    DeviceBlock *next_{nullptr};           // next block if split from a larger allocation
-    int32_t event_count_{0};               // number of outstanding events
-    bool allocated_{false};                // in-use flag
-    int64_t gc_count_{0};                  // get_free_blocks_call_count when DeviceBlock is inserted
+    int32_t deviceId_{-1};
+    aclrtStream stream_{nullptr}; // allocation stream
+    StreamSet stream_uses_;       // streams on which the block was used
+    size_t size_{0};              // block size in bytes
+    size_t requested_size_{0};    // memory originally requested
+    DeviceBlockPool *pool_{nullptr};
+    DeviceBlockType block_type_{BT_SMALL};
+    void *ptr_{nullptr};
+    DeviceBlock *prev_{nullptr}; // prev block if split from a larger allocation
+    DeviceBlock *next_{nullptr}; // next block if split from a larger allocation
+    int32_t event_count_{0};     // number of outstanding events
+    bool allocated_{false};
+    int64_t gc_count_{0}; // get_free_blocks_call_count when DeviceBlock is inserted
 
     bool is_safe_{true}; // whether this block have corresponded dataPtr
     std::shared_ptr<c10::GatheredContext> context_when_allocated_;
@@ -140,17 +140,14 @@ class DeviceSMACachingAllocator;
  */
 class EventController {
 public:
-    // Explicit device count
     EventController() : pools_(c10_npu::device_count()) {}
 
-    // get a zevent on target device(cached or new)
     ZEvent get(int device);
 
     // sync events and free block if its events cnt down to 0
     void synchronizeAndFreeEvents(DeviceSMACachingAllocator *allocator, bool check_error,
                                   const std::shared_ptr<c10::GatheredContext> &context);
 
-    // insert events according to blocks stream_uses_
     void insertEvents(DeviceSMACachingAllocator *allocator, DeviceBlock *block);
 
     // query events and free block if its events cnt down to 0, break after query one success block(if have)
@@ -168,7 +165,6 @@ private:
     // {stream: [(event -- block*), (event -- block*)]}
     ska::flat_hash_map<c10_npu::NPUStream, std::deque<std::pair<ZEvent, DeviceBlock *>>> npu_events_;
 
-    // this struct is too simple to drop in device_pool file
     struct PerDevicePool {
         alignas(ALIGN_64) std::mutex mutex_;
         std::vector<std::unique_ptr<c10_npu::NPUEvent>> event_pool_;
@@ -194,15 +190,12 @@ struct MempoolIdHash {
  */
 class GraphDeferPools {
 public:
-    // following needed by top level graph API in allocator, we used public for convenience
-
     // captures_underway tracks if we are diverting some
     // allocations to a specific pool.
     // Most of the time it's empty, in which case malloc can avoid calling
     // aclrtStreamGetCaptureInfo in the hot path.
     std::vector<std::pair<c10_npu::MempoolId_t, std::function<bool(aclrtStream)>>> captures_underway_;
 
-    // Private pools for NPU graphs
     ska::flat_hash_map<c10_npu::MempoolId_t, std::unique_ptr<DeviceBlockPool>, MempoolIdHash> graph_pools_;
 
     // Pools no longer referenced by any graph. Their BlockPools are eligible for
@@ -211,7 +204,6 @@ public:
     // insert/erase are rare.
     ska::flat_hash_map<c10_npu::MempoolId_t, DeviceBlockPool *, MempoolIdHash> graph_pools_freeable_;
 
-    // public functions
     GraphDeferPools() {}
 
     // remove stream uses added during npu-graph capture(considered down with capture end)

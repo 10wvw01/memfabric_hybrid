@@ -30,10 +30,7 @@ namespace mf {
 namespace transport {
 namespace device {
 
-// ─────────────────────────────────────────────────────────────────
-// DeviceTransferBuffers — AICPU kernel batch buffer tracking
 // Allocated via AclrtMalloc, freed after Synchronize.
-// ─────────────────────────────────────────────────────────────────
 struct DeviceTransferBuffers {
     void *dstList{nullptr};
     void *srcList{nullptr};
@@ -50,9 +47,6 @@ inline void ReleaseDeviceTransferBuffers(DeviceTransferBuffers &buffers)
     buffers.lenList = nullptr;
 }
 
-// ─────────────────────────────────────────────────────────────────
-// KernelLaunchConfig — parameters for LaunchDeviceKernel
-// ─────────────────────────────────────────────────────────────────
 struct KernelLaunchConfig {
     aclrtFuncHandle funcHandle{nullptr};
     ThreadHandle thread{0};
@@ -75,9 +69,6 @@ struct DeviceBatchHeader {
     uint32_t count;
 };
 
-/**
- * @brief Allocate device buffer and copy host data for kernel launch.
- */
 inline Result PrepareLaunchBuffer(const KernelLaunchConfig &config, void *&dstListDev)
 {
     const auto totalBytes = sizeof(DeviceBatchHeader) + config.batchSize * sizeof(HcommBatchTransferDesc);
@@ -109,9 +100,6 @@ inline Result PrepareLaunchBuffer(const KernelLaunchConfig &config, void *&dstLi
     return ret;
 }
 
-/**
- * @brief Set up kernel args and launch AICPU kernel.
- */
 inline Result LaunchDeviceKernel(const KernelLaunchConfig &config, DeviceTransferBuffers &outBuffers)
 {
     if (config.batchSize == 0) {
@@ -161,9 +149,6 @@ inline Result LaunchDeviceKernel(const KernelLaunchConfig &config, DeviceTransfe
     return BM_OK;
 }
 
-/**
- * @brief Query device info via RtGetDeviceInfo into output, with error log.
- */
 inline Result QueryDeviceInfo(int32_t userId, int32_t infoType, uint32_t &output, const char *typeName)
 {
     int64_t infoValue = 0;
@@ -176,9 +161,6 @@ inline Result QueryDeviceInfo(int32_t userId, int32_t infoType, uint32_t &output
     return BM_OK;
 }
 
-/**
- * @brief 获取本地设备信息，包括 phyDeviceId, sdid, serverId, superPodId。
- */
 inline Result InitLocalDeviceInfo(uint32_t &phyDeviceId, uint32_t &sdid, uint32_t &serverId, uint32_t &superPodId)
 {
     int32_t userId = -1;

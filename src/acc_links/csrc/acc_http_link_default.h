@@ -28,7 +28,6 @@ namespace acc {
 /* valid HTTP status code range (RFC 7230 §3.1.2) */
 constexpr int16_t HTTP_STATUS_CODE_MIN = 100;
 constexpr int16_t HTTP_STATUS_CODE_MAX = 599;
-/* informational (1xx) status codes end before 200 */
 constexpr int16_t HTTP_STATUS_CODE_1XX_END = 200;
 /* status codes that never carry a body */
 constexpr int16_t HTTP_STATUS_NO_CONTENT = static_cast<int16_t>(AccHttpStatusCode::NO_CONTENT);
@@ -38,23 +37,16 @@ constexpr int16_t HTTP_STATUS_NOT_MODIFIED = static_cast<int16_t>(AccHttpStatusC
 constexpr uint32_t HTTP_MAX_HEADER_SIZE = 8192;
 /* keep-alive idle timeout in seconds */
 constexpr uint32_t HTTP_KEEPALIVE_TIMEOUT_S = 60;
-/* recv buffer size used per PollInRecv call */
 constexpr uint32_t HTTP_RECV_BUF_SIZE = 4096;
-/* accept-thread poll timeout (ms) */
 constexpr int32_t HTTP_LISTENER_POLL_TIMEOUT_MS = 500;
-/* length of CRLF (\r\n) */
 constexpr size_t CRLF_LEN = 2;
-/* length of "HTTP/" prefix in version string */
 constexpr size_t HTTP_PREFIX_LEN = 5;
 
-/**
- * @brief HTTP request parsing state machine states
- */
 enum class AccHttpParseState : uint8_t {
-    READ_REQUEST_LINE, /**< parsing "METHOD /path HTTP/1.1\r\n" */
-    READ_HEADERS,      /**< parsing header lines until \r\n */
-    READ_BODY,         /**< reading body according to Content-Length */
-    COMPLETE,          /**< full request received, ready for dispatch */
+    READ_REQUEST_LINE,
+    READ_HEADERS,
+    READ_BODY,
+    COMPLETE,
 };
 
 /**
@@ -136,37 +128,27 @@ protected:
 
 private:
     Result ParseRequestLine();
-    /* validate httpVersion_ format and reject unsupported versions */
     Result ValidateHttpVersion();
     Result ParseHeaders();
     Result ParseBody();
     Result AppendRecvData();
     int FindLineEnd() const;
 
-    /* finalize headers after the empty-line terminator: parse Content-Length,
-     * check Connection/Transfer-Encoding/Expect, transition to READ_BODY or COMPLETE */
     Result FinalizeHeaders();
-    /* parse Content-Length header, reject duplicates/overflow; return ACC_OK or error */
     Result ParseContentLength();
-    /* parse a single header line (folding, colon split, OWS trim, store) */
     Result ParseHeaderLine(const std::string &line);
 
-    /* reset parse state for the next keep-alive request */
     void ResetForNextRequest();
-    /* parse HTTP message through request-line/headers/body states; return ACC_LINK_MSG_READY
-     * when a full message is buffered in data_ */
     Result ParseHttpMessage();
 
     /* write the remaining payload (data) of a dequeued send node; on full send
      * delete the node and close if needed, returning the send result code */
     Result WritePayload(AccLinkedMessageNode *oneMsg);
 
-    /* build the HTTP response header section string (status line + headers + CRLF) */
     std::string BuildResponseHeader(int16_t statusCode, const std::string &statusText, const std::string &contentType,
                                     const AccDataBufferPtr &body,
                                     const std::map<std::string, std::string> &extraHeaders, bool noBodyForStatus,
                                     bool noBody);
-    /* enqueue header and body nodes into sendingQueue_, returns ACC_OK or error */
     Result EnqueueResponseNodes(const AccDataBufferPtr &headerBuf, const AccDataBufferPtr &body, bool noBodyForStatus,
                                 bool noBody, int16_t statusCode);
 
@@ -185,9 +167,9 @@ private:
     AccHttpParseState httpState_ = AccHttpParseState::READ_REQUEST_LINE;
     std::string recvBuf_;
     std::string method_;
-    std::string uri_;         /* full raw URI (with query string) */
-    std::string path_;        /* URI path only, e.g. /api/data */
-    std::string queryString_; /* URI query string only, e.g. key=val&a=b */
+    std::string uri_; /* full raw URI (with query string) */
+    std::string path_;
+    std::string queryString_;
     std::string httpVersion_;
     std::string prevHeaderKey_; /* for obsolete line folding */
     std::string prevHeaderVal_;
@@ -195,8 +177,8 @@ private:
     size_t contentLength_ = 0;
     bool needClose_ = false; /* send Connection: close after response */
     std::atomic<bool> pendingCleanup_{false};
-    time_t lastActivity_{0};                          /* last IO activity timestamp */
-    size_t maxBodySize_ = HTTP_DEFAULT_MAX_BODY_SIZE; /* per-link body size limit */
+    time_t lastActivity_{0};
+    size_t maxBodySize_ = HTTP_DEFAULT_MAX_BODY_SIZE;
 
     AccLinkedMessageQueuePtr sendingQueue_{nullptr};
 

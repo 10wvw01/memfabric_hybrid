@@ -29,19 +29,17 @@ static bool IsValidNicUrlFormat(const std::string &ip, const std::string &protoc
     constexpr std::size_t protocolMinLen = 4;  // "x://"
     constexpr std::size_t protocolMaxLen = 19; // 16 prefix + "://"
     constexpr std::size_t protocolSepLen = 3;  // "://"
-    // Check protocol prefix: 1-16 chars of [a-zA-Z0-9_]
     if (protocol.size() < protocolMinLen || protocol.size() > protocolMaxLen) {
         return false;
     }
     // protocol includes "://", check only the prefix part
-    std::size_t prefixLen = protocol.size() - protocolSepLen; // subtract "://"
+    std::size_t prefixLen = protocol.size() - protocolSepLen;
     for (std::size_t i = 0; i < prefixLen; ++i) {
         char c = protocol[i];
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
             return false;
         }
     }
-    // Check IP part: only digits and dots allowed
     for (char c : ip) {
         if (!std::isdigit(static_cast<unsigned char>(c)) && c != '.') {
             return false;

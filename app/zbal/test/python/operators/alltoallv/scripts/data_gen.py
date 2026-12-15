@@ -68,11 +68,9 @@ def gen_golden_data():
     rank_size = args.rank_size
 
     if args.case_list:
-        # Perf mode: uniform splits
         for case in args.case_list:
             golden_generate_uniform(case, rank_size, data_type, current_dir)
     else:
-        # Smoke/precision mode: from inout_splits
         for i in range(len(input_shapes)):
             if len(input_shapes[i]) == rank_size:
                 golden_generate_from_splits(i, input_shapes[i], data_type, current_dir)

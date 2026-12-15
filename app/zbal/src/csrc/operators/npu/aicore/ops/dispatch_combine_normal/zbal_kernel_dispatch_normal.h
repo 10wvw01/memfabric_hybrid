@@ -190,7 +190,7 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR x, GM_
     h = hidden;
     epRankId = rank;
     moeExpertNum = numExperts;
-    isEnableBalance_ = enableBalance; // enableBalance
+    isEnableBalance_ = enableBalance;
 
     gva_gm = (GM_ADDR)metaAddr;
     comm = reinterpret_cast<__gm__ CommGroupInfo *>(metaAddr);
@@ -250,7 +250,6 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR x, GM_
 
     availableSize_ -= (putOffsetAlignSize + addrUint64AlignLen_ + BUFFER_NUM * hOutUBAlignSize);
 
-    // rank分核
     SplitCoreCal(epRankSize, rankNumPerBlock, curBlockStartRankId, curBlockEndRankId);
 #endif
 }
@@ -291,7 +290,7 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::ResetMetaState()
         return;
     }
     uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize);
 
     GlobalTensor<float> statusFp32TensorGT;
     auto ptr = GetMetaAddrByRankId(epRankId, STATE);
@@ -345,7 +344,6 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::GetShareAddr()
     DataCopyExtParams copyParams = {1U, static_cast<uint32_t>(addrUint64AlignLen_), 0, 0, 0};
     DataCopyPadExtParams<uint64_t> copyExtParams{false, 0U, 0U, 0U};
 
-    // 从远端获取共享地址
     for (uint32_t i = 0; i < epRankSize; i++) {
         GM_ADDR remote_meta = GetMetaAddrByRankId(i, ADDR);
         AscendC::GlobalTensor<uint64_t> shareAddrGt;
@@ -399,7 +397,7 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::WaitSyncFlag(int metaType)
     }
 
     uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+    tpipe_->InitBuffer(waitStatusBuf, waitStatusBufSize);
     uint32_t maskAlign = Ceil(epRankSize * sizeof(float), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(gatherMaskOutBuf, maskAlign); // rankSize * 4B
     tpipe_->InitBuffer(statusSumBuf, UB_ALIGN);      // 32B
@@ -424,7 +422,6 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::WaitSyncFlag(int metaType)
         sumOfFlag = statusSumOutTensor.GetValue(0);
     }
 
-    // 清标记位
     SyncFunc<AscendC::HardEvent::MTE3_S>();
     DataCopyParams intriOutParams{static_cast<uint16_t>(rankNumPerBlock), 1, 0, 0};
     uint64_t duplicateMask[2] = {0x101010101010101, 0};
@@ -473,7 +470,6 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::QuantProcess()
     LocalTensor<float> floatLocalTemp;
     floatLocalTemp = tokenCastFloatBuf.Get<float>();
 
-    // step1: tokenF16 -> tokenF32
     Cast(floatLocalTemp, xInTensor, RoundMode::CAST_NONE, h);
 #ifdef ZBAL_ASCEND_NPU_A5
     SyncFunc<AscendC::HardEvent::V_S>();
@@ -481,7 +477,6 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::QuantProcess()
     PipeBarrier<PIPE_V>();
     xInQueue.FreeTensor<XType>(xInTensor);
 
-    // step2-4: abs -> reduceMax -> dynamicScale = maxVal / max
     LocalTensor<float> floatLocalAbsTemp = tokenAbsFloatBuf.Get<float>();
     Abs(floatLocalAbsTemp, floatLocalTemp, h);
     PipeBarrier<PIPE_V>();
@@ -491,12 +486,10 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::QuantProcess()
     dynamicScale = maxVal / (floatLocalAbsTemp.GetValue(0) + 1e-12f);
     SyncFunc<AscendC::HardEvent::S_V>();
 
-    // step5: scaled tensor = TokenF32 * scale
     Muls(floatLocalTemp, floatLocalTemp, dynamicScale, h);
     PipeBarrier<PIPE_V>();
 
     if constexpr (std::is_same_v<ExpandXOutType, int8_t>) {
-        // INT8 path: step6-8: tokenF32 -> tokenInt32 -> tokenHalf -> tokenInt8
         LocalTensor<half> halfLocalTemp = floatLocalTemp.ReinterpretCast<half>();
         LocalTensor<int32_t> int32LocalTemp = floatLocalTemp.ReinterpretCast<int32_t>();
         Cast(int32LocalTemp, floatLocalTemp, RoundMode::CAST_RINT, h);
@@ -534,11 +527,8 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::QuantDynamicMx()
     uint32_t scaleUBOffset = Ceil(outElemCount, 256U) * 256U;
     __ubuf__ uint16_t *mxScaleLocalAddr = (__ubuf__ uint16_t *)xOutTensor[scaleUBOffset].GetPhyAddr();
 
-    // step1: compute max exponent per 32-element block
     quant::ComputeMaxExp(srcAddr, maxExpAddr, h);
-    // step2: compute e8m0 scale from max exponent
     quant::ComputeScale<ExpandXOutType>(maxExpAddr, mxScaleLocalAddr, halfScaleLocalAddr, mxScaleNum);
-    // step3: quantize data using the computed scale
     if constexpr (std::is_same_v<ExpandXOutType, fp8_e4m3fn_t> || std::is_same_v<ExpandXOutType, fp8_e5m2_t>) {
         quant::ComputeFp8Data<XType, ExpandXOutType, AscendC::RoundMode::CAST_TRUNC, AscendC::RoundMode::CAST_RINT>(
             srcAddr, halfScaleLocalAddr, outLocalAddr, h);
@@ -662,7 +652,7 @@ ZBAL_KERNEL void DispatchNormal<TypeFunc>::DispatchTokenRange(uint32_t roundStar
             }
             xOutQueue.EnQue(xOutTensor);
             xOutTensor = xOutQueue.DeQue<ExpandXOutType>();
-            DataCopyPad(dstGT, xOutTensor, xOutCopyParams); // copy token
+            DataCopyPad(dstGT, xOutTensor, xOutCopyParams);
 
             // Scale write-back: MX scales at Align256(outElemCount) offset, per-token at hUBAlignSize offset
             if constexpr (IsMxQuant) {

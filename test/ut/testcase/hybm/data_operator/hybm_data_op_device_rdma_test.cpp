@@ -51,7 +51,6 @@ static void CleanupMockAddresses()
     }
 }
 
-// 模拟 HalMemAlloc 函数的实现
 static int HalMemAllocStub(void **ptr, uint64_t size, uint64_t flag)
 {
     (void)flag;
@@ -65,7 +64,6 @@ static int HalMemAllocStub(void **ptr, uint64_t size, uint64_t flag)
     return 0;
 }
 
-// 模拟 HalHostRegister 函数的实现
 static int HalHostRegisterStub(void *addr, uint64_t size, uint32_t flags, uint32_t devId, void **output)
 {
     *output = g_mockOutput;
@@ -225,7 +223,6 @@ public:
         return queryHasRegisteredResult;
     }
 
-    // 计数器
     uint64_t openDeviceCount{0};
     uint64_t closeDeviceCount{0};
     uint64_t registerMemoryRegionCount{0};
@@ -246,7 +243,6 @@ public:
     uint64_t lastReadBatchSize{0};
     uint64_t queryHasRegisteredCount{0};
 
-    // 结果
     ock::mf::Result openDeviceResult{BM_OK};
     ock::mf::Result closeDeviceResult{BM_OK};
     ock::mf::Result registerMemoryRegionResult{BM_OK};
@@ -268,7 +264,6 @@ public:
     ock::mf::transport::TransportMemoryRegion lastRegisteredMemory{};
     std::string nicName{"eth0"};
 
-    // 重置方法
     void Reset() noexcept
     {
         openDeviceCount = 0;
@@ -317,7 +312,6 @@ public:
     void SetUp() override
     {
         ock::mf::test::StubIdentityVaMappings();
-        // 分配模拟内存
         mockMemory = malloc(1024ULL * 1024ULL * 128ULL); // 128MB
         transportManagerMock_ = std::make_shared<TransportManagerMock>();
         dataOp_ = std::make_shared<ock::mf::DataOpDeviceRDMA>(rankId_, transportManagerMock_);
@@ -335,7 +329,6 @@ public:
         g_mockSocType = ock::mf::AscendSocType::ASCEND_910B;
         transportManagerMock_->Reset();
 
-        // 释放模拟内存
         if (mockMemory) {
             free(mockMemory);
             mockMemory = nullptr;
@@ -344,36 +337,28 @@ public:
 
     void InitMockEnv()
     {
-        // 模拟 DlHalApi::HalMemAlloc 方法
         MOCKER(&ock::mf::DlHalApi::HalMemAlloc).stubs().will(invoke(HalMemAllocStub));
 
-        // 模拟 DlHalApi::HalMemFree 方法
         MOCKER(&ock::mf::DlHalApi::HalMemFree).stubs().will(invoke(HalMemFreeCountingStub));
 
-        // 模拟 AscendApiImpl::Memcpy 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::Memcpy,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::MemcpyAsync 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
             .defaults()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::SynchronizeStream 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
             .defaults()
             .will(returnValue(0));
 
-        // 模拟 DlHalApi::HalHostRegister 方法
         MOCKER(&ock::mf::DlHalApi::HalHostRegister).stubs().will(invoke(HalHostRegisterStub));
 
-        // 模拟 DlHalApi::HalHostUnregisterEx 方法
         MOCKER(&ock::mf::DlHalApi::HalHostUnregisterEx).stubs().will(returnValue(0));
 
-        // 模拟全局函数
         MOCKER(HybmGetInitDeviceId).stubs().will(returnValue(0));
     }
 
@@ -790,7 +775,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, DirectSwapChunksReleaseMemoryAfterRemoteSyncFai
 TEST_F(HybmDataOpDeviceRdmaTest, initialize_success)
 {
     InitMockEnv();
-    // 测试 Initialize 成功场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
@@ -800,15 +784,12 @@ TEST_F(HybmDataOpDeviceRdmaTest, initialize_success)
 TEST_F(HybmDataOpDeviceRdmaTest, initialize_already_inited)
 {
     InitMockEnv();
-    // 测试重复初始化场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
 
-    // 再次调用 Initialize 应该返回 BM_OK
     ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
-    // 不应再次调用 RegisterMemoryRegion
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
     dataOp_->UnInitialize();
 }
@@ -816,7 +797,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, initialize_already_inited)
 TEST_F(HybmDataOpDeviceRdmaTest, initialize_register_memory_failed)
 {
     InitMockEnv();
-    // 测试 RegisterMemoryRegion 失败场景
     transportManagerMock_->registerMemoryRegionResult = BM_MALLOC_FAILED;
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_MALLOC_FAILED, ret);
@@ -839,11 +819,8 @@ TEST_F(HybmDataOpDeviceRdmaTest, initialize_hal_host_register_fail_frees_malloc_
 TEST_F(HybmDataOpDeviceRdmaTest, uninitialize)
 {
     InitMockEnv();
-    // 测试 UnInitialize 场景
     // 即使 Initialize 失败，UnInitialize 也应该能正常调用
     dataOp_->UnInitialize();
-    // 验证资源是否被释放
-    // 由于 UnInitialize 主要是释放内存，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
@@ -942,7 +919,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, data_copy_failed)
 TEST_F(HybmDataOpDeviceRdmaTest, data_copy_async)
 {
     InitMockEnv();
-    // 测试异步数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -960,7 +936,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, data_copy_async)
 TEST_F(HybmDataOpDeviceRdmaTest, wait)
 {
     InitMockEnv();
-    // 测试等待操作
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -973,19 +948,16 @@ TEST_F(HybmDataOpDeviceRdmaTest, wait)
 TEST_F(HybmDataOpDeviceRdmaTest, transform_va)
 {
     InitMockEnv();
-    // 测试 VA 转换
     // TransformVa 方法不依赖于初始化状态，直接调用即可
     void *src = nullptr;
     void *dst = nullptr;
     dataOp_->TransformVa(src, dst, HYBM_LOCAL_HOST_TO_GLOBAL_HOST);
-    // TransformVa 是一个空实现，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
 TEST_F(HybmDataOpDeviceRdmaTest, safe_put_host_src)
 {
     InitMockEnv();
-    // 测试 SafePut 函数（源是主机内存）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -1000,7 +972,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_put_host_src)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
 
-    // 这里我们不关心具体的内存地址，只测试函数调用是否成功
     ret = dataOp_->DataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE, options);
     ASSERT_EQ(BM_OK, ret);
 
@@ -1010,9 +981,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_put_host_src)
 TEST_F(HybmDataOpDeviceRdmaTest, safe_put_device_src)
 {
     InitMockEnv();
-    // 测试 SafePut 函数（源是设备内存）
     auto ret = dataOp_->Initialize();
-    // 即使初始化失败，我们也继续测试，因为主要目标是测试函数覆盖
 
     // 模拟 QueryHasRegistered 返回 false，强制使用 SafePut 的完整逻辑
     transportManagerMock_->queryHasRegisteredResult = false;
@@ -1025,7 +994,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_put_device_src)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
 
-    // 测试从设备到全局的拷贝
     ret = dataOp_->DataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
 
@@ -1035,9 +1003,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_put_device_src)
 TEST_F(HybmDataOpDeviceRdmaTest, safe_get_host_dest)
 {
     InitMockEnv();
-    // 测试 SafeGet 函数（目标是主机内存）
     auto ret = dataOp_->Initialize();
-    // 即使初始化失败，我们也继续测试，因为主要目标是测试函数覆盖
 
     // 模拟 QueryHasRegistered 返回 false，强制使用 SafeGet 的完整逻辑
     transportManagerMock_->queryHasRegisteredResult = false;
@@ -1050,7 +1016,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_get_host_dest)
     options.srcRankId = rankId_ + 1;
     options.destRankId = rankId_;
 
-    // 测试从全局到本地主机的拷贝
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
     ASSERT_EQ(BM_OK, ret);
 
@@ -1060,9 +1025,7 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_get_host_dest)
 TEST_F(HybmDataOpDeviceRdmaTest, safe_get_device_dest)
 {
     InitMockEnv();
-    // 测试 SafeGet 函数（目标是设备内存）
     auto ret = dataOp_->Initialize();
-    // 即使初始化失败，我们也继续测试，因为主要目标是测试函数覆盖
 
     // 模拟 QueryHasRegistered 返回 false，强制使用 SafeGet 的完整逻辑
     transportManagerMock_->queryHasRegisteredResult = false;
@@ -1075,7 +1038,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, safe_get_device_dest)
     options.srcRankId = rankId_ + 1;
     options.destRankId = rankId_;
 
-    // 测试从全局到本地设备的拷贝
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
     ASSERT_EQ(BM_OK, ret);
 
@@ -1156,14 +1118,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, copy_gh2gh_without_local_endpoint_returns_inval
 TEST_F(HybmDataOpDeviceRdmaTest, batch_data_copy_all_directions)
 {
     InitMockEnv();
-    // 测试 BatchDataCopy 函数的所有方向
     auto ret = dataOp_->Initialize();
-    // 即使初始化失败，我们也继续测试，因为主要目标是测试函数覆盖
 
     ock::mf::ExtOptions options{};
     options.stream = mockMemory;
 
-    // 准备批量拷贝参数
     uint64_t hostGvaStart = 10000000ULL;
     uint64_t deviceGvaStart = 20000000ULL;
     uint64_t spaceSize = 40960ULL;
@@ -1353,15 +1312,11 @@ TEST_F(HybmDataOpDeviceRdmaTest, RemoteBatchAndSingleCopyUseSwapWhenRequired)
     dataOp_->UnInitialize();
 }
 
-// ── BatchMergedWrite/Read via BatchDataCopy (GLOBAL_HOST direction) ──
-// These exercise the private BatchMergedWrite/BatchMergedRead internally.
-
 TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_write_contiguous_remote)
 {
     InitMockEnv();
     ASSERT_EQ(BM_OK, dataOp_->Initialize());
 
-    // Use LOCAL_HOST -> GLOBAL_HOST path which calls BatchMergedWrite
     // Two entries with contiguous remote GVA → should merge into one WriteRemoteAsync
     uint64_t hostAddr = 0x1000;
     uint64_t remoteAddrs[2] = {0xA000, 0xA000 + 1024};
@@ -1485,7 +1440,6 @@ TEST_F(HybmDataOpDeviceRdmaTest, batch_merged_read_contiguous_remote)
     InitMockEnv();
     ASSERT_EQ(BM_OK, dataOp_->Initialize());
 
-    // GLOBAL_HOST -> LOCAL_HOST path calls BatchMergedRead
     uint64_t hostAddr = 0x1000;
     uint64_t remoteAddrs[2] = {0xA000, 0xA000 + 1024};
     uint64_t dataSizes[2] = {1024, 2048};

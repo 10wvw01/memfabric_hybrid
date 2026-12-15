@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
 */
 #pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers" // ignore pybind11 warning
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 #include "pytransfer.h"
 #include <algorithm>
@@ -56,7 +56,6 @@ int TransferAdapterPy::Initialize(const char *storeUrl, const char *uniqueId, co
         return -1;
     }
 
-    // set log level from env (SMEM OutLogger)
     const std::string &mfLevel = ock::mf::env::MF_LOG_LEVEL;
     if (mfLevel.size() == 1) {
         unsigned char c = static_cast<unsigned char>(mfLevel[0]);
@@ -75,7 +74,6 @@ int TransferAdapterPy::Initialize(const char *storeUrl, const char *uniqueId, co
                                                         << ", storeUrl=" << (storeUrl == nullptr ? "" : storeUrl)
                                                         << ", config store protocol is fixed to tcp");
 
-    // init config
     int32_t ret = smem_trans_config_init(&config_);
     ADAPTER_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "Failed to init smem_trans_config, ret=" << ret);
 

@@ -66,8 +66,6 @@ void AccHttpServerDefault::RegisterHttpHandler(AccHttpMethod method, const std::
     httpHandlers_[key] = handler;
 }
 
-/* create an AccHttpListener with a link factory that produces
- * AccHttpLinkDefault instances instead of AccTcpLinkComplexDefault */
 Result AccHttpServerDefault::StartListener()
 {
     if (!options_.enableListener) {
@@ -95,8 +93,6 @@ Result AccHttpServerDefault::StartListener()
     return ACC_OK;
 }
 
-/* start worker threads and register HandleHttpRequest (not HandleNewRequest)
- * as the worker callback so HTTP requests are dispatched through the route table */
 Result AccHttpServerDefault::StartWorkers()
 {
     AccTcpWorkerOptions workerOptions;
@@ -137,8 +133,6 @@ Result AccHttpServerDefault::StartWorkers()
     return ACC_OK;
 }
 
-/* accept a new connection: reset HTTP state, select a worker, initialize the link,
- * invoke the user's new-link callback, then register the link with the worker's epoll */
 Result AccHttpServerDefault::HandleNewConnection(const AccConnReq &req, const AccTcpLinkDefaultPtr &newLink)
 {
     ASSERT_RETURN(newLink.Get() != nullptr, ACC_INVALID_PARAM);
@@ -198,9 +192,6 @@ Result AccHttpServerDefault::HandleNewConnection(const AccConnReq &req, const Ac
     return ACC_OK;
 }
 
-/* lookup the route in httpHandlers_, fall back to "METHOD:*", create an
- * AccHttpRequestContext and invoke the matched handler.
- * If no handler matches, send a plain 404 response. */
 void AccHttpServerDefault::Stop()
 {
     StopIdleCheck();
@@ -244,7 +235,6 @@ Result AccHttpServerDefault::HandleHttpRequest(const AccTcpRequestContext &conte
         it = httpHandlers_.find(httpLink->method_ + ":*");
     }
     if (it == httpHandlers_.end()) {
-        /* distinguish 405 (path exists for another method) from 404 (path unknown) */
         httpLink->needClose_ = true;
         if (IsPathRegistered(httpLink->path_)) {
             LOG_ERROR("Method " << httpLink->method_ << " not allowed for path " << httpLink->path_);

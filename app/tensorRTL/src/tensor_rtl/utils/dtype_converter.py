@@ -23,13 +23,12 @@ def pack_tensors(
     if not tensor_list:
         raise ValueError("张量列表不能为空")
 
-    # 计算总字节数和收集元数据
     total_bytes = 0
     metadata = {
         'original_shapes': [],
         'original_dtypes': [],
-        'element_counts': [],  # 每个张量在目标类型中的元素数量
-        'original_element_counts': [],  # 原始张量的元素数量
+        'element_counts': [],
+        'original_element_counts': [],
         'target_dtype': target_dtype,
     }
 
@@ -53,22 +52,17 @@ def pack_tensors(
         metadata['original_element_counts'].append(original_num_elements)
         total_bytes += tensor_bytes
 
-    # 计算总元素数量
     total_elements = sum(metadata['element_counts'])
 
-    # 创建打包张量
     packed_tensor = torch.empty(total_elements, dtype=target_dtype, device=device)
 
-    # 直接使用目标数据类型复制数据
     global pack
     current_offset = 0
     for i, tensor in enumerate(tensor_list):
         element_count = metadata['element_counts'][i]
 
-        # 将源张量转换为目标数据类型视图
         source_view = tensor.view(target_dtype)
 
-        # 直接复制到打包张量
         packed_tensor[current_offset : current_offset + element_count].copy_(
             source_view.flatten()[:element_count]  # source_view可能比element_count长（由于向上取整）
         )
@@ -98,18 +92,14 @@ def unpack_tensors(packed_tensor: torch.Tensor, metadata: Dict[str, Any]) -> Lis
         metadata['element_counts'],
         metadata['original_element_counts'],
     ):
-        # 提取数据段
         data_slice = packed_tensor[current_offset : current_offset + element_count]
 
-        # 恢复为原始数据类型
         restored_tensor = data_slice.view(original_dtype)
 
-        # 只在需要时进行截断
         if restored_tensor.numel() > original_num_elements:
             # 由于向上取整有多余元素，需要截断
             restored_tensor = restored_tensor[:original_num_elements]
 
-        # 调整形状
         restored_tensor = restored_tensor.reshape(shape)
 
         restored_tensors.append(restored_tensor)

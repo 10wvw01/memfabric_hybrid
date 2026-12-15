@@ -50,10 +50,8 @@ def zbal_init(
     if device_id == 0:
         print(f"ZBAL version = {__version__}")
 
-    # get env of MemFabric home
     mem_fabric_lib_path = os.environ.get("MEMFABRIC_HYBRID_LIBRARY_PATH")
     if mem_fabric_lib_path is None:
-        # try to import memfabric from python package
         import memfabric_hybrid as mf
 
         mem_fabric_lib_path = mf.get_lib_path()
@@ -67,7 +65,6 @@ def zbal_init(
     if torch.npu.memory.get_allocator_backend() == 'native':
         switch_to_allocator()
     torch.npu.set_device(device_id)
-    # set ip_port by torch_run parameters master_addr and master_port
     if ip_port == "":
         bootstrap_svr_ip = "127.0.0.1"
         bootstrap_svr_port = "6789"
@@ -84,7 +81,6 @@ def zbal_init(
         ip_port = "tcp://" + bootstrap_svr_ip + ":" + bootstrap_svr_port
         print(f"Set bootstrap ip:port to {ip_port} based on the setting of MASTER_ADDR and MASTER_PORT")
 
-    # bootstrap
     opt = ZBALBootstrapOption()
     opt.flags = flags
     opt.btType = bootstrap_type
@@ -111,12 +107,8 @@ def zbal_uninit(flags: int = 0):
     :return:
     '''
 
-    # un-init comm
     zbal_comm_destroy_all(flags)
 
-    # un-init allocator
-
-    # un-init bootstrap
     zbal_unbootstrap(flags)
 
     return True
@@ -124,7 +116,6 @@ def zbal_uninit(flags: int = 0):
 
 def switch_to_allocator():
     new_alloc = torch_npu.npu.memory.NPUPluggableAllocator(ZBAL_LIB, "zbal_pluggable_malloc", "zbal_pluggable_free")
-    # Swap the current allocator
     torch_npu.npu.memory.change_current_allocator(new_alloc)
     zbal_allocator = ctypes.CDLL(ZBAL_LIB)
 

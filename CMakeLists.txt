@@ -71,10 +71,8 @@ endif ()
 if (${CMAKE_BUILD_TYPE} MATCHES "ASAN")
     # 开启多种 sanitizer   "address,undefined,pointer-compare,pointer-subtract,alignment"
     set(SANITIZERS "address,undefined,pointer-compare,pointer-subtract,alignment")
-    # 编译选项
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=${SANITIZERS}")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=${SANITIZERS}")
-    # 链接选项
     add_link_options(-fsanitize=${SANITIZERS})
 endif ()
 
@@ -114,30 +112,23 @@ set(PROJECT_3RDPARTY_SRC_DIR ${PROJECT_SOURCE_DIR}/3rdparty)
 set(PROJECT_3RDPARTY_BIN_DIR ${PROJECT_SOURCE_DIR}/output/3rdparty)
 set(PROJECT_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/output)
 
-# set src base dir of util
 set(PROJECT_UTIL_SRC_BASE ${PROJECT_SOURCE_DIR}/src/util/csrc)
 
-# set src base dir and output dir of smem
 set(PROJECT_SMEM_SRC_BASE ${PROJECT_SOURCE_DIR}/src/smem)
 set(PROJECT_SMEM_OUTPUT ${PROJECT_SOURCE_DIR}/output/smem)
 
-# set src base dir and output dir of hybm
 set(PROJECT_HYBM_SRC_BASE ${PROJECT_SOURCE_DIR}/src/hybm)
 set(PROJECT_HYBM_OUTPUT ${PROJECT_SOURCE_DIR}/output/hybm)
 
-# set src base dir and output dir of acc_offload
 set(PROJECT_ACC_OFFLOAD_SRC_BASE ${PROJECT_SOURCE_DIR}/src/acc_offload)
 set(PROJECT_ACC_OFFLOAD_OUTPUT ${PROJECT_SOURCE_DIR}/output/acc_offload)
 
-# set src base dir and output dir of adapter
 set(PROJECT_ADAPTER_SRC_BASE ${PROJECT_SOURCE_DIR}/src/smem/csrc/python_wrapper/mk_transfer_adapter)
 set(PROJECT_ADAPTER_OUTPUT ${PROJECT_SOURCE_DIR}/output/mf_transfer)
 
-# set src base dir and output dir of acc_links
 set(PROJECT_ACCLINKS_SRC_BASE ${PROJECT_SOURCE_DIR}/src/acc_links)
 set(PROJECT_ACCLINKS_OUTPUT ${PROJECT_SOURCE_DIR}/output/acc_links)
 
-# set install target top dir
 message(STATUS "CMAKE_INSTALL_PREFIX = ${CMAKE_INSTALL_PREFIX}")
 if (${CMAKE_INSTALL_PREFIX} MATCHES "/usr/local")
     set(TARGET_INSTALL_DIR ${PROJECT_OUTPUT_PATH}/)
@@ -148,15 +139,12 @@ else ()
 endif ()
 message(STATUS "TARGET_INSTALL_DIR = ${TARGET_INSTALL_DIR}")
 
-# 判断环境变量 CMAKE_PREFIX_PATH 是否存在
 if (DEFINED ENV{CMAKE_PREFIX_PATH})
-    # 如果环境变量存在，将其值赋给 CMake 变量
     set(CMAKE_PREFIX_PATH "$ENV{CMAKE_PREFIX_PATH}")
     list(APPEND CMAKE_PREFIX_PATH "${pybind11_cmake_dir}")
     message(STATUS "CMAKE_PREFIX_PATH is exist, and append: ${pybind11_cmake_dir}")
     message(STATUS "Now CMAKE_PREFIX_PATH: ${CMAKE_PREFIX_PATH}")
 else ()
-    # 如果环境变量不存在，设置 CMake 变量的默认值
     set(CMAKE_PREFIX_PATH "${pybind11_cmake_dir}")
     message(STATUS "Not set CMAKE_PREFIX_PATH, and initialize to: ${CMAKE_PREFIX_PATH}")
 endif ()

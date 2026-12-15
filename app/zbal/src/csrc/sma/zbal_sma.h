@@ -169,7 +169,6 @@ public:
 private:
     std::mutex mutex_;
 
-    // allocated blocks by device pointer
     ska::flat_hash_map<void *, device::DeviceBlock *> allocated_blocks_;
 
     void add_allocated_block(device::DeviceBlock *block);

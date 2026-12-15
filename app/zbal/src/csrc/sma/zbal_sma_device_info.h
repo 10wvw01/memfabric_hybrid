@@ -16,9 +16,6 @@
 #include "zbal_sma_config.h"
 #include "zbal_sma_device_pool.h"
 
-// using TraceObserver = std::function<void(zbal::sma::device::TraceAction, int64_t, size_t, aclrtStream, int)>;
-// using SegmentObserver = std::function<void(const std::vector<const zbal::sma::device::DeviceBlock *>&, int)>;
-
 namespace zbal {
 namespace sma {
 namespace device {
@@ -41,7 +38,6 @@ enum TraceAction : uint32_t {
     EMPTY_CACHE
 };
 
-// Struct containing info on allocator action
 struct TraceInfo {
     TraceInfo(TraceAction action, int device, int64_t addr, size_t size, aclrtStream stream)
         : action_(action), device_(device), addr_(addr), stream_(stream), size_(size)
@@ -53,7 +49,6 @@ struct TraceInfo {
     int64_t size_;
 };
 
-// Struct containing info of an allocation block (i.e. a fractional part of a cudaMalloc)..
 struct BlockInfo {
     int64_t size_ = 0;
     int64_t requested_size_ = 0;
@@ -62,7 +57,6 @@ struct BlockInfo {
     bool active_ = false;
 };
 
-// Struct containing info of a memory segment (i.e. one contiguous cudaMalloc).
 struct SegmentInfo {
     int64_t device_ = 0;
     int64_t address_ = 0;
@@ -76,10 +70,9 @@ struct SegmentInfo {
     std::vector<BlockInfo> blocks_;
 };
 
-// we will support multi shots later(each shot take list of segments)
 struct SnapshotDeviceInfo {
-    std::vector<SegmentInfo> seg_infos_; // manually saved segments
-    std::vector<TraceInfo> trace_infos_; // automatic saved history traces
+    std::vector<SegmentInfo> seg_infos_;
+    std::vector<TraceInfo> trace_infos_;
 };
 
 class DeviceInfoObserver {
@@ -99,7 +92,6 @@ public:
     // manually take in python/c++
     void takeSnapshot(const std::vector<const DeviceBlock *> &all_blocks, int device);
 
-    // export snapshot
     const SnapshotDeviceInfo &dumpSnapshot(int device);
 
     // export snapshot automatically (from OOM etc.)

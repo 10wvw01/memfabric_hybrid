@@ -246,7 +246,6 @@ private:
         return 0;
     }
 
-    /* Derived ring parameters for one outer chunk. */
     struct RingCtx {
         uint32_t groupSize;
         uint32_t myRank;
@@ -339,7 +338,6 @@ private:
         return c;
     }
 
-    /* Compute peer stat address. */
     static uint64_t PeerStatAddr(const AicpuAlgorithmCtx &alg, const CommOpParams &op, const RingCtx &c,
                                  uint32_t rankIdx, uint32_t sliceIdx)
     {
@@ -351,12 +349,12 @@ private:
                static_cast<uint64_t>(sliceIdx) * c.strideBytes;
     }
 
-    /* ================================================================
+    /*
     * Phase 1: copy sendBuf → cclBuf for all ranks + self-copy → recvBuf.
     * Must initialize ALL N chunks (ring reduce needs every rank's raw data).
     * Copies run on the dedicated prefetch channel, independently of ring reduce.
     * cclBuf[myRank] skipped — never read by downstream nor reduced by self.
-    * ================================================================ */
+    */
     static int EmitPhase1Sqes(AicpuAlgorithmCtx &alg, const CommOpParams &op, const RingCtx &c)
     {
         SqeLocalRingBuffer *ring = alg.ringBufs;
@@ -444,11 +442,11 @@ private:
         return BUILD_MORE;
     }
 
-    /* ================================================================
+    /*
     * Phase 2: process ONE slice per call (enables ring pipelining).
     * Waits for upstream stat, reduces neighbor's cclBuf → local dst,
     * forwards stat to downstream (skip on final round).
-    * ================================================================ */
+    */
     static int EmitPhase2SliceSqes(AicpuAlgorithmCtx &alg, const CommOpParams &op, const RingCtx &c)
     {
         SqeLocalRingBuffer *ring = alg.ringBufs;
@@ -535,7 +533,6 @@ private:
         return 0;
     }
 
-    /* Poll local stat slot for upstream neighbor's signal. */
     static int WaitNeighborStat(const CommOpParams &op, const RingCtx &c, uint32_t reduceChunk, uint32_t slice,
                                 uint64_t curStatVal)
     {
@@ -567,7 +564,6 @@ private:
             alg.chunkRemaining = alg.chunkRemaining > 1 ? alg.chunkRemaining - 1 : 0;
             return BUILD_MORE;
         }
-        /* Outer chunk done — advance to next */
         alg.chunkActive = false;
         alg.chunkCurBase = (static_cast<uint64_t>(outerIdx + 1) << ZBAL_AICPU_OUTERIDX_SHIFT);
         return (outerIdx + 1 >= numOuterChunks) ? BUILD_DONE : BUILD_MORE;

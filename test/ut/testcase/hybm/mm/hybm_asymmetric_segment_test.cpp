@@ -127,7 +127,6 @@ int DrvMemGetAttributeStub(DVdeviceptr vptr, DVattribute *attr)
     return g_drvMemAttrRet;
 }
 
-// ===== A5 VMM 共享路径打桩：各 g_*Ret 控制对应 HAL 调用成败（0 = 成功） =====
 constexpr uint64_t TEST_FAKE_VMM_HANDLE = 0x900000000001ULL;
 int g_retainCount = 0, g_exportCount = 0, g_transCount = 0, g_attrCount = 0, g_vmmReleaseCount = 0;
 int g_importCount = 0, g_reserveCount = 0, g_mapCount = 0, g_unmapCount = 0, g_ipcOpenCount = 0, g_ipcCloseCount = 0;
@@ -352,7 +351,6 @@ void MockVmmImportPath()
     MOCKER(&ock::mf::DlHalApi::HalMemUnmap).stubs().will(invoke(HalMemUnmapCountStub));
 }
 
-// MemSegment 静态成员进入本 suite 时的原始值（TearDown 恢复，避免污染同一可执行文件中的其他 suite）
 bool g_staticMembersSaved = false;
 AscendSocType g_savedSocType = AscendSocType::ASCEND_910B;
 uint32_t g_savedLogicDeviceId = 0U;
@@ -440,12 +438,6 @@ private:
     halHostUnregisterExFunc savedHalHostUnregisterEx_{nullptr};
 };
 
-/**
- * Register_HostAddr_CreatesHostSlice
- *  - host 地址注册成功：slice memType=HOST、gva=lvaBase_+allocatedSize_；
- *  - VaManager GVA/HVA 表有 HOST 条目；
- *  - 设备 IPC 接口 RtIpcSetMemoryName 未被调用。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_HostAddr_CreatesHostSlice)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -489,11 +481,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_HostAddr_RejectedWithoutCapability)
     EXPECT_TRUE(segment.registerSlices_.empty());
 }
 
-/**
- * Register_HostAddr_NoOpType_Allowed
- *  - dataOpType=0（未指定传输方式，如 RECEIVER 注册流程）：放行；
- *  - 不触发 HalHostRegister（NeedHostDeviceMapping 为 false），仅登记 GVA。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_HostAddr_NoOpType_Allowed)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_DEFAULT, ASCEND_910B);
@@ -586,12 +573,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_Sdma_LockedHost_ReusesCachedVmmHandle
     EXPECT_EQ(name.substr(1, shareInfo.size()), shareInfo);
 }
 
-/**
- * Register_HalAttr_DeviceType_WinsOverAddress
- *  - HAL 属性查询成功且 memType 为设备类型：即使地址不在 HBM 地址段内，也走设备注册路径
- *    （slice memType=DEVICE，不触发 HalHostRegister）。
- *  - 导出名类型与 HAL 判型无关，按地址窗口路由：窗口外地址走 VMM share_handle。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_HalAttr_DeviceType_WinsOverAddress)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -612,12 +593,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_HalAttr_DeviceType_WinsOverAddress)
     EXPECT_EQ(static_cast<uint8_t>(reg.name[0]), USER_HBM_NAME_TYPE_VMM);
 }
 
-/**
- * Register_HalAttr_HostType_WinsOverAddress
- *  - HAL 属性查询成功且 memType 非设备类型：即使地址落在 HBM 地址段内，也走 host 注册路径
- *    （slice memType=HOST，不触发 RtIpcSetMemoryName）。
- *  - dataOpType 组合 DEVICE_RDMA 使 NeedHostDeviceMapping() 为 true，可断言 HalHostRegister 建立设备映射。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_HalAttr_HostType_WinsOverAddress)
 {
     auto options =
@@ -658,10 +633,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_HalAttr_LockedHost_IsHost)
     EXPECT_EQ(slice->memType_, HYBM_MEM_TYPE_HOST);
 }
 
-/**
- * Register_GvaExhausted_Rejected
- *  - allocatedSize_ 达到 totalVirtualSize_ 后继续注册被拒绝。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_GvaExhausted_Rejected)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -675,10 +646,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_GvaExhausted_Rejected)
     EXPECT_EQ(slice, nullptr);
 }
 
-/**
- * Release_HostSlice_UnmapsDevice
- *  - hostMapped=true 的 slice 释放时 HalHostUnregisterEx 被调用且仅一次，VaManager 条目同步移除。
- */
 TEST_F(HybmAsymmetricSegmentTest, Release_HostSlice_UnmapsDevice)
 {
     auto options =
@@ -734,10 +701,6 @@ TEST_F(HybmAsymmetricSegmentTest, Release_HostAliases_OwnerFirst_UnmapsOnLastRel
     EXPECT_EQ(g_halHostUnregisterCount, 2);
 }
 
-/**
- * Release_HostAliases_ReuseFirst_UnmapsOnce
- *  - 反向释放顺序同样只允许最后一个别名触发一次 HalHostUnregisterEx。
- */
 TEST_F(HybmAsymmetricSegmentTest, Release_HostAliases_ReuseFirst_UnmapsOnce)
 {
     const auto opType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA);
@@ -759,10 +722,6 @@ TEST_F(HybmAsymmetricSegmentTest, Release_HostAliases_ReuseFirst_UnmapsOnce)
     EXPECT_EQ(g_halHostUnregisterCount, 1);
 }
 
-/**
- * CloseMemory_HostAliases_OwnerFirst_UnmapsOnLastClose
- *  - destroy/uninitialize 使用的段级 CloseMemory 与逐 slice 释放保持相同的末引用语义。
- */
 TEST_F(HybmAsymmetricSegmentTest, CloseMemory_HostAliases_OwnerFirst_UnmapsOnLastClose)
 {
     const auto opType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA);
@@ -787,11 +746,6 @@ TEST_F(HybmAsymmetricSegmentTest, CloseMemory_HostAliases_OwnerFirst_UnmapsOnLas
     alias.unReserveDone_.store(true);
 }
 
-/**
- * CloseMemory_HbmSlice_DoesNotUnmapHost
- *  - DEVICE_RDMA 的 HBM 注册记录只维护 GVA，段级关闭不得调用 HalHostUnregisterEx。
- *  - 防止 CloseMemory 的 HOST 映射末引用修复误作用于同一 registerSlices_ 容器中的 HBM slice。
- */
 TEST_F(HybmAsymmetricSegmentTest, CloseMemory_HbmSlice_DoesNotUnmapHost)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_DEVICE_RDMA, ASCEND_910B);
@@ -812,10 +766,6 @@ TEST_F(HybmAsymmetricSegmentTest, CloseMemory_HbmSlice_DoesNotUnmapHost)
     segment.unReserveDone_.store(true);
 }
 
-/**
- * Release_HostWithoutDeviceMapping_DoesNotUnmap
- *  - 没有设备侧映射需求的 HOST_RDMA 注册即使是最后引用，也不能调用 HalHostUnregisterEx。
- */
 TEST_F(HybmAsymmetricSegmentTest, Release_HostWithoutDeviceMapping_DoesNotUnmap)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910B);
@@ -829,10 +779,6 @@ TEST_F(HybmAsymmetricSegmentTest, Release_HostWithoutDeviceMapping_DoesNotUnmap)
     EXPECT_EQ(g_halHostUnregisterCount, 0);
 }
 
-/**
- * Register_HostAliases_MixedMappingRejected
- *  - 同一 HVA 不能混用无映射和 DEVICE_RDMA 映射记录；VaManager 必须拒绝描述符不一致的本地别名。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_HostAliases_MixedMappingRejected)
 {
     const auto mappedOp = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA);
@@ -852,11 +798,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_HostAliases_MixedMappingRejected)
     EXPECT_EQ(mapped.ReleaseSliceMemory(mappedSlice), BM_OK);
     EXPECT_EQ(g_halHostUnregisterCount, 1);
 }
-/**
- * Export_HostSlice_UsesUserMemMagic
- *  - 导出 DRAM slice：反序列化 magic == USER_MEM_SLICE_EXPORT_INFO_MAGIC、
- *    segmentType == SEGMENT_TYPE_USER_DRAM，gvaOffset/address/size 正确。
- */
 TEST_F(HybmAsymmetricSegmentTest, Export_HostSlice_UsesUserMemMagic)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -880,12 +821,6 @@ TEST_F(HybmAsymmetricSegmentTest, Export_HostSlice_UsesUserMemMagic)
     EXPECT_EQ(dramInfo.rankId, 0U);
 }
 
-/**
- * Import_UserDramInfo_CreatesRemoteHostSlice
- *  - 构造 192B DRAM 导出信息导入：远端 slice HOST / gva=gvaOffset+base / vAddress_=0；
- *  - the gva recorded in addresses is marked imported by VaManager, and the rank relation is kept by the
- *    segment GVA layout
- */
 TEST_F(HybmAsymmetricSegmentTest, Import_UserDramInfo_CreatesRemoteHostSlice)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -918,11 +853,6 @@ TEST_F(HybmAsymmetricSegmentTest, Import_UserDramInfo_CreatesRemoteHostSlice)
     EXPECT_TRUE(hit.first.IsImported());
 }
 
-/**
- * Import_Rollback_SkipsDramGvaAddresses
- *  - 混合导入：DRAM slice 成功（addresses 记录 GVA）+ invalid magic 失败触发回滚；
- *  - 回滚只针对真实打开过 IPC 映射的 DEVICE 条目，DRAM 的 GVA 绝不传给 RtIpcCloseMemory。
- */
 TEST_F(HybmAsymmetricSegmentTest, Import_Rollback_SkipsDramGvaAddresses)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -952,11 +882,6 @@ TEST_F(HybmAsymmetricSegmentTest, Import_Rollback_SkipsDramGvaAddresses)
     EXPECT_EQ(HybmVaManager::GetInstance().FindAllocByVa(TEST_GVA_BASE + 0x1000000ULL, HVM_GVA).second, false);
 }
 
-/**
- * ImportHbmSlice_ReuseDoesNotAllocate
- *  - 幂等复用命中不分配新 slice（index_ 不递增），也不重复登记映射，避免重复 ReserveLva/map
- *    与 va_manager 重复计数。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportHbmSlice_ReuseDoesNotAllocate)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1059,11 +984,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportHbmSlice_NonShared_NoDedupByAllZeroName)
     EXPECT_NE(otherPeer.get(), slice1.get());
 }
 
-/**
- * ImportDeviceInfo_SkipsEmptyNameWhitelist
- *  - 已注册 HBM + DRAM slice 时导入远端设备信息：
- *    RtSetIpcMemorySuperPodPid 仅对 HBM slice 调用一次，DRAM（空 name）条目被跳过。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportDeviceInfo_SkipsEmptyNameWhitelist)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -1096,11 +1016,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportDeviceInfo_SkipsEmptyNameWhitelist)
     EXPECT_EQ(g_ipcWhitelistCount, 1);
 }
 
-/**
- * Register_DupAddr_FakeRegister_ReuseSlice
- *  - 同一区间重复注册（HBM/DRAM 各一次）→ 复用既有 slice 返回 BM_OK，
- *    不新增登记、allocatedSize_ 不重复累加（d2rh 整池注册语义）。
- */
 TEST_F(HybmAsymmetricSegmentTest, Register_DupAddr_FakeRegister_ReuseSlice)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);
@@ -1127,13 +1042,6 @@ TEST_F(HybmAsymmetricSegmentTest, Register_DupAddr_FakeRegister_ReuseSlice)
     EXPECT_EQ(segment.allocatedSize_, 2 * TEST_SIZE);
 }
 
-// ====================== A5 VMM 共享路径：导入侧 ======================
-
-/**
- * ImportSlice_A5_VmmMap
- *  - VMM name 导入：import/reserve/map 全链路成功；vmmLvaToHandle_ 登记且 key 为本端映射 LVA；
- *  - slice vAddress_ 为预留 LVA，addresses 返回 gva。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_VmmMap)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1158,10 +1066,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_VmmMap)
     EXPECT_EQ(g_setAccessCount, 1); // import 映射后本地设备 RW 授权
 }
 
-/**
- * ResolveRemoteGva_MappedImport_HitsOwnLva
- *  - VMM 导入成功后：导入 gva（起点与范围内偏移）经实体域解析命中本实体的映射地址，范围外 miss。
- */
 TEST_F(HybmAsymmetricSegmentTest, ResolveRemoteGva_MappedImport_HitsOwnLva)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1186,11 +1090,6 @@ TEST_F(HybmAsymmetricSegmentTest, ResolveRemoteGva_MappedImport_HitsOwnLva)
     EXPECT_FALSE(segment.ResolveRemoteGva(gva + TEST_SIZE, resolved));
 }
 
-/**
- * ResolveRemoteGva_CoexistingImports_ResolveOwnLva
- *  - 多 store 组拓扑：两个实体以相同 gvaOffset 导入不同对端的 slice（同址共存），
- *    各实体的实体域解析必须命中各自的映射 LVA（数据面连接域正确性的回归用例）。
- */
 TEST_F(HybmAsymmetricSegmentTest, ResolveRemoteGva_CoexistingImports_ResolveOwnLva)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1219,10 +1118,6 @@ TEST_F(HybmAsymmetricSegmentTest, ResolveRemoteGva_CoexistingImports_ResolveOwnL
     EXPECT_EQ(resolved, sliceB->vAddress_);
 }
 
-/**
- * ImportSlice_A5_ReserveFail
- *  - 预留失败：imported handle 被释放，无映射残留。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_ReserveFail)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1243,10 +1138,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_ReserveFail)
     EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
 }
 
-/**
- * ImportSlice_A5_MapFail_Rollback
- *  - map 失败：release + freeLva 均被调用，vmmLvaToHandle_ 无残留。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_MapFail_Rollback)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1264,10 +1155,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_MapFail_Rollback)
     EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
 }
 
-/**
- * ImportSlice_A5_InvalidNameType
- *  - name[0] 为未知类型值（0x3/0x0）：显式报错，不进入任何静默分支。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_InvalidNameType)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1286,10 +1173,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_InvalidNameType)
     EXPECT_TRUE(segment.rankToRemoteSlices_.empty());
 }
 
-/**
- * ImportSlice_A5_MultiSliceSameRank
- *  - 同 rank 多 slice 依次导入：各自独立 reserve/map，handle 登记数量正确。
- */
 TEST_F(HybmAsymmetricSegmentTest, ImportSlice_A5_MultiSliceSameRank)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1358,12 +1241,6 @@ TEST_F(HybmAsymmetricSegmentTest, ImportVmmSlice_SameNameAcrossRankWindows)
     EXPECT_TRUE(segment.vmmLvaToHandle_.empty());
 }
 
-// ====================== A5 VMM 共享路径：释放与生命周期 ======================
-
-/**
- * RemoveImported_A5_VmmUnimport
- *  - 移除远端 rank：unmap/release 被调用，vmmLvaToHandle_ 清空，LVA 预留归还。
- */
 TEST_F(HybmAsymmetricSegmentTest, RemoveImported_A5_VmmUnimport)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1384,10 +1261,6 @@ TEST_F(HybmAsymmetricSegmentTest, RemoveImported_A5_VmmUnimport)
     EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
 }
 
-/**
- * RemoveImported_A5_Rejoin
- *  - 移除后同 rank 重新导入：二次成功，import/reserve 各两次、unmap/release 各一次，无泄漏。
- */
 TEST_F(HybmAsymmetricSegmentTest, RemoveImported_A5_Rejoin)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1409,10 +1282,6 @@ TEST_F(HybmAsymmetricSegmentTest, RemoveImported_A5_Rejoin)
     EXPECT_EQ(segment.vmmLvaToHandle_.size(), 1U);
 }
 
-/**
- * CloseMemory_A5_MixedTypes
- *  - 混合导入（VMM + IPC + DRAM）后段级 CloseMemory：三条释放路径互不误伤。
- */
 TEST_F(HybmAsymmetricSegmentTest, CloseMemory_A5_MixedTypes)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1450,11 +1319,6 @@ TEST_F(HybmAsymmetricSegmentTest, CloseMemory_A5_MixedTypes)
     EXPECT_TRUE(segment.remoteSlices_.empty());
 }
 
-/**
- * UnImport_UnregisteredOrRepeat_NoCrash
- *  - 未登记 sliceId 为 no-op；同一 slice 重复 unimport：二次进入 handle 缺失分支仅告警，
- *    不 erase 无效迭代器（防 UB 回归），VMM 登记保持一致。
- */
 TEST_F(HybmAsymmetricSegmentTest, UnImport_UnregisteredOrRepeat_NoCrash)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_950);
@@ -1479,12 +1343,6 @@ TEST_F(HybmAsymmetricSegmentTest, UnImport_UnregisteredOrRepeat_NoCrash)
     EXPECT_EQ(g_vmmReleaseCount, 1);
 }
 
-// ====================== A5 VMM 共享路径：跨 SoC ======================
-
-/**
- * Import_CrossSoc_A3ReceivesVmmName
- *  - 旧 SoC 收到 VMM 类型 name：HalMemImport 返回符号未加载错误，错误上抛不 crash。
- */
 TEST_F(HybmAsymmetricSegmentTest, Import_CrossSoc_A3ReceivesVmmName)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_SDMA, ASCEND_910C);

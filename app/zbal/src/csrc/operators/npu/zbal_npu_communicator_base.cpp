@@ -126,7 +126,6 @@ ZResult NpuCommunicatorBase::AssignGatherGroupId(AutoReleaseGroupId &id) noexcep
 
     uniqueGroupId_.MoveIdAndGatheredInfo(id);
 
-    /* assign peer info from group id class */
     auto &gatheredGroupInfo = uniqueGroupId_.GatheredGroupInfo();
     ZBAL_ASSERT_RETURN(gatheredGroupInfo.size() == groupInfo_.groupSize, Z_ERROR);
     ZBAL_ASSERT_RETURN(gatheredGroupInfo.size() <= ZBAL_MAX_RANKS, Z_ERROR);
@@ -135,7 +134,6 @@ ZResult NpuCommunicatorBase::AssignGatherGroupId(AutoReleaseGroupId &id) noexcep
         groupInfo_.peerGroupRank2WorldRank[i] = gatheredGroupInfo[i].myWorldRankId;
     }
 
-    /* copy group info to meta area of communicator from host to device */
     ZBAL_ASSERT_RETURN(sizeof(CommGroupInfo) == groupInfo_.sizeForCommGroupInfo, Z_ERROR);
     auto result = DlCannApi::AclrtMemcpy(reinterpret_cast<void *>(groupInfo_.myMetaGva), sizeof(CommGroupInfo),
                                          &groupInfo_, sizeof(CommGroupInfo), ACL_MEMCPY_HOST_TO_DEVICE);
@@ -150,14 +148,12 @@ ZResult NpuCommunicatorBase::AssignGatherGroupId(AutoReleaseGroupId &id) noexcep
 
 ZResult NpuCommunicatorBase::SetupProfMemory()
 {
-    /* check if perf is enabled or not */
     if (!EnvHelper::PROF_ENABLED) {
         groupInfo_.devMemoryForProfiling = 0;
         ZBAL_LOG_DEBUG("Perf tracing is not enabled");
         return Z_OK;
     }
 
-    /* check and set tracing max count */
     uint64_t traceCap = static_cast<uint64_t>(EnvHelper::PROF_TRACING_MAX_COUNT);
     constexpr uint64_t PROF_TRACING_COUNT_DEFAULT = 20480;
     if (traceCap < PROF_TRACING_COUNT_DEFAULT || traceCap >= 10 * PROF_TRACING_COUNT_DEFAULT) {
@@ -167,11 +163,9 @@ ZResult NpuCommunicatorBase::SetupProfMemory()
                                                 << PROF_TRACING_COUNT_DEFAULT);
     }
 
-    /* calculate memory size required */
     uint64_t traceMemorySize = traceCap * maxAivCores_ * sizeof(uint64_t);
     ZBAL_LOG_DEBUG("Perf tracing max count " << traceCap << ", memory consumption " << traceMemorySize << " bytes");
 
-    /* allocate host memory */
     void *hostMemory = nullptr;
     auto result = DlCannApi::AclrtMallocHost(&hostMemory, traceMemorySize);
     if (result != Z_OK) {
@@ -186,7 +180,6 @@ ZResult NpuCommunicatorBase::SetupProfMemory()
         return result;
     }
 
-    /* register host memory to device */
     void *devMappedPtr = nullptr;
     result = DlCannApi::AclrtHostRegister(hostMemory, traceMemorySize, &devMappedPtr);
     if (result != Z_OK) {
@@ -250,7 +243,7 @@ void NpuCommunicatorBase::DumpProfilingTrace() noexcept
             bool begin = TRACE_GET_BE(record);
             uint64_t ts = TRACE_GET_TIMESTAMP(record);
             uint64_t frameId = TRACE_GET_FRAME_ID(record);
-            if (frameId == 0) { // skip tailing empty trace
+            if (frameId == 0) {
                 break;
             }
             if (frameId >= g_profName.size()) {
@@ -261,7 +254,7 @@ void NpuCommunicatorBase::DumpProfilingTrace() noexcept
             std::string name = g_profName[frameId].first;
             TraceElement trace(name.c_str(), pid.c_str(), tid.c_str(), begin ? TEP_BEGIN : TEP_END, ts);
 
-            if (frameId == ZBAL_PROF_LINENO && begin) { // read next at most 6 as attr
+            if (frameId == ZBAL_PROF_LINENO && begin) {
                 while (true) {
                     record = coreBlock[++j];
                     frameId = TRACE_GET_FRAME_ID(record);
@@ -381,9 +374,6 @@ int32_t NpuCommunicatorBase::CombineLowLatency(const zbal_tensor_info_t *expandX
 }
 
 #if defined(ZBAL_ASCEND_NPU_A3) && defined(ZBAL_FUSED_DEEP_MOE_ENABLED)
-// ---------------------------------------------------------------------------
-// Per-operator state for fused_deep_moe.
-// ---------------------------------------------------------------------------
 struct FusedMoeTilingState : public OpTilingBase {
     static constexpr uint32_t kMaxSlots = 512;
 
@@ -426,13 +416,12 @@ int32_t NpuCommunicatorBase::FusedDeepMoe(
 
     int64_t bs = static_cast<int64_t>(x->shape[0]);
 
-    /* Find or allocate a tiling slot for this batch size */
     uint32_t slotIdx = 0;
     bool needTilingCopy = true;
     auto it = tiling.bsToSlot.find(bs);
     if (it != tiling.bsToSlot.end()) {
         slotIdx = it->second;
-        needTilingCopy = false; // tiling already cached for this bs
+        needTilingCopy = false;
     } else {
         if (tiling.nextSlot >= FusedMoeTilingState::kMaxSlots) {
             ZBAL_LOG_ERROR("FusedDeepMoe: out of tiling slots (max=" << FusedMoeTilingState::kMaxSlots << ")");

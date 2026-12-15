@@ -192,7 +192,6 @@ TEST_F(AccOffloadLaunchTest, GetSelfLibDir_RootPath_ReturnsRoot)
     EXPECT_EQ(libDir, "/");
 }
 
-// TryLoadLibrary：dladdr 失败导致无法定位库目录，返回 OFFLOAD_ERROR。
 TEST_F(AccOffloadLaunchTest, TryLoadLibrary_DladdrFailed_ReturnsError)
 {
     AccOffloadLaunchApi::gLoaded = false;
@@ -202,7 +201,6 @@ TEST_F(AccOffloadLaunchTest, TryLoadLibrary_DladdrFailed_ReturnsError)
     EXPECT_FALSE(AccOffloadLaunchApi::gLoaded);
 }
 
-// TryLoadLibrary：定位到的目录中不存在目标 so，LibraryRealPath 失败，返回 OFFLOAD_ERROR。
 TEST_F(AccOffloadLaunchTest, TryLoadLibrary_LibNotInDir_ReturnsError)
 {
     AccOffloadLaunchApi::gLoaded = false;
@@ -217,12 +215,10 @@ TEST_F(AccOffloadLaunchTest, TryLoadLibrary_LibNotInDir_ReturnsError)
 
     MOCK_DLADDR().stubs().will(invoke(MockDladdrWithDir));
 
-    // exeDir 目录下不会有 libmf_hybm_accoffload.so，LibraryRealPath 返回 false
     EXPECT_EQ(AccOffloadLaunchApi::TryLoadLibrary(), OFFLOAD_ERROR);
     EXPECT_FALSE(AccOffloadLaunchApi::gLoaded);
 }
 
-// 未加载成功时，算子入口应直接返回 OFFLOAD_UNLOAD，不崩溃。
 TEST_F(AccOffloadLaunchTest, SparseCopy_NotLoaded_ReturnsUnload)
 {
     AccOffloadLaunchApi::gLoaded = false;

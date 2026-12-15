@@ -49,9 +49,7 @@ public:
     [[nodiscard]] int32_t Initialize(const char *endpoints, const char *username = nullptr,
                                      const char *password = nullptr, int32_t timeoutSeconds = 5) noexcept
     {
-        // Fast path: already initialized
         if (client_.load(std::memory_order_acquire) != nullptr) {
-            // Warn if parameters differ from initial configuration
             if (endpoints != nullptr && endpoints_ != endpoints) {
                 SM_LOG_WARN("Client already initialized with different endpoints. " << "Current: " << endpoints_
                                                                                     << ", Requested: " << endpoints
@@ -64,9 +62,7 @@ public:
 
         std::lock_guard<std::mutex> lock(initMutex_);
 
-        // Double-check after acquiring lock
         if (client_.load(std::memory_order_relaxed) != nullptr) {
-            // Warn if parameters differ from initial configuration
             if (endpoints != nullptr && endpoints_ != endpoints) {
                 SM_LOG_WARN("Client already initialized after lock with different endpoints. "
                             << "Current: " << endpoints_ << ", Requested: " << endpoints
@@ -86,7 +82,6 @@ public:
             return -1;
         }
 
-        // Store initial endpoints for comparison on re-initialization attempts
         if (endpoints != nullptr) {
             endpoints_ = endpoints;
         }
@@ -271,7 +266,7 @@ private:
 
     std::atomic<EtcdClient *> client_;
     std::mutex initMutex_;
-    std::string endpoints_; // Store initial endpoints for comparison
+    std::string endpoints_;
 };
 
 class EtcdLockGuard {

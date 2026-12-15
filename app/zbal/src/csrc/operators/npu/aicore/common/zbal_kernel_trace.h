@@ -16,7 +16,7 @@ See the Mulan PSL v2 for more details.
 #include <cstdint>
 #include "zbal_kernel_utils.h"
 
-namespace zbal { // perf trace
+namespace zbal {
 
 ZBAL_KERNEL void ZBAL_PROF_RECORD(__gm__ CommGroupInfo *comm, uint64_t record)
 {

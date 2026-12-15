@@ -102,26 +102,22 @@ collect_perf_data() {
     python3 "$CURRENT_DIR/perf_analyze.py" collect_final "$op_name" "$case"
 }
 
-# Track test results for pass/fail report (smoke/precision modes)
 ALL_OPS=(allgather allreduce alltoallv broadcast gather p2p reducescatter scatter)
 declare -A TEST_RESULTS_ALL
 
 write_combined_pass_fail_report() {
     local ws_list=("$@")
 
-    # Compute max operator name width
     local max_len=0
     for op in "${ALL_OPS[@]}"; do
         [ ${#op} -gt $max_len ] && max_len=${#op}
     done
 
-    # Compute column widths
     local col_widths=()
     for ws in "${ws_list[@]}"; do
         col_widths+=($(( ${#ws} + 12 )))  # "rank=N" + padding
     done
 
-    # Build header: Operator | rank=N | rank=M ...
     local header="| $(printf "%-${max_len}s" "Operator")"
     local i=0
     for ws in "${ws_list[@]}"; do
@@ -130,7 +126,6 @@ write_combined_pass_fail_report() {
     done
     header+=" |"
 
-    # Build separator
     local sep="| $(printf '%*s' $max_len '' | tr ' ' '-')"
     for w in "${col_widths[@]}"; do
         sep+=" | $(printf '%*s' $w '' | tr ' ' '-')"
@@ -246,22 +241,18 @@ run_cases() {
     fi
 }
 
-# Parse world sizes (comma-separated, default 4)
 IFS=',' read -ra WS_ARRAY <<< "${WORLD_SIZES}"
 
 echo "=== ZBAL Test: mode=${RUN_MODE} world_sizes=${WORLD_SIZES} ==="
 
 show_partial_perf() {
     local exit_code=$?
-    # Only print on failure (non-zero exit)
     [ $exit_code -eq 0 ] && return
-    # Print partial results from current (possibly failed) world_size
     if [ -f "$CURRENT_DIR/test_output/results.json" ]; then
         echo ""
         echo "=== Partial results (current world_size, collected before failure) ==="
         python3 "$CURRENT_DIR/perf_analyze.py" show 2>/dev/null || true
     fi
-    # Print completed world_size results from report file
     if [ -f "$REPORT_FILE" ] && [ -s "$REPORT_FILE" ]; then
         echo ""
         echo "=== Completed world_size results (from $REPORT_FILE) ==="
@@ -270,7 +261,6 @@ show_partial_perf() {
 }
 trap show_partial_perf EXIT
 
-# Map data_op_type to name suffix
 if [ "$DATA_OP_TYPE" = "0" ]; then
     OP_TYPE_NAME="MTE"
 else
@@ -284,7 +274,6 @@ mkdir -p test_output
 
 REPORT_FILE="$CURRENT_DIR/test_output/$RESULT_NAME"
 
-# Write report header once
 if [ "${RUN_MODE}" = "perf" ]; then
     echo "# ZBAL Performance Report" > "$REPORT_FILE"
 else
@@ -292,13 +281,11 @@ else
 fi
 echo "" >> "$REPORT_FILE"
 
-# Clean all profiling directories before starting
 for op in "${ALL_OPS[@]}"; do
     rm -rf "$CURRENT_DIR/$op"/profiling.* 2>/dev/null
 done
 
 for WORLD_SIZE in "${WS_ARRAY[@]}"; do
-    # Reset per-world_size state
     failed=0
     rm -f "$CURRENT_DIR/test_output/results.json"
 
@@ -320,7 +307,6 @@ for WORLD_SIZE in "${WS_ARRAY[@]}"; do
     esac
 done
 
-# Write combined pass/fail table for smoke/precision
 if [ "${RUN_MODE}" = "smoke" ] || [ "${RUN_MODE}" = "precision" ]; then
     write_combined_pass_fail_report "${WS_ARRAY[@]}"
 fi
@@ -329,11 +315,9 @@ echo ""
 echo "=== Final Report ==="
 cat "$REPORT_FILE"
 
-# Copy report to script directory
 cp "$REPORT_FILE" "$CURRENT_DIR/$RESULT_NAME"
 echo "Report copied to $CURRENT_DIR/$RESULT_NAME"
 
-# Clean up mock profiling dirs
 if [ "$MOCK" = "mock" ]; then
     for op in "${ALL_OPS[@]}"; do
         rm -rf "$CURRENT_DIR/$op"/profiling.zbal_* "$CURRENT_DIR/$op"/profiling.hccl_* 2>/dev/null

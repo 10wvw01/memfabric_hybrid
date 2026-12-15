@@ -20,7 +20,6 @@ def main():
         cfg = bm.BmConfig()
         cfg.auto_ranking = False
         cfg.rank_id = 0
-        # Initialize the big memory pool.
         assert bm.initialize(STORE_URL, WORLD_SIZE, DEVICE_ID, cfg) == 0, "bm.initialize failed"
         bm_inited = True
 
@@ -35,7 +34,6 @@ def main():
             enable_56bits_gva=False,
         )
 
-        # Join the big memory pool.
         assert handle.join() == 0, "join failed"
 
         # Get the DEVICE GVA of the HBM segment allocated for rank 0.
@@ -43,19 +41,15 @@ def main():
         hbm_gva = handle.peer_rank_ptr(0, bm.BmMemType.DEVICE)
         assert hbm_gva != 0, "peer_rank_ptr(DEVICE) returned 0"
 
-        # Copy data: Host → HBM (H2G), then HBM → Host (G2H)
         for n in COPY_BYTES:
             src = torch.arange(n // 4, dtype=torch.int32).contiguous()
             dst = torch.empty(n // 4, dtype=torch.int32)
 
-            # Host to Device (HBM)
             assert handle.copy_data(src.data_ptr(), hbm_gva, n, bm.BmCopyType.H2G, 0) == 0, "copy_data H2G failed"
-            # Device (HBM) to Host
             assert handle.copy_data(hbm_gva, dst.data_ptr(), n, bm.BmCopyType.G2H, 0) == 0, "copy_data G2H failed"
 
             assert torch.equal(dst, src), f"copy round-trip mismatch at size {n}"
 
-        # Leave the big memory pool.
         assert handle.leave() == 0, "leave failed"
         assert mf.get_last_err_msg() == "", mf.get_last_err_msg()
         handle.destroy()

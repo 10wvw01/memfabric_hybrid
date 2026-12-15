@@ -32,7 +32,6 @@ file(GLOB_RECURSE PLATFORM_SRC
         ${PROJECT_SMEM_SRC_BASE}/csrc/smem.cpp
 )
 
-## build the static and shared library
 add_library(smem_objects OBJECT ${PLATFORM_SRC})
 target_link_libraries(smem_objects PUBLIC config_store_object)
 target_include_directories(smem_objects PRIVATE
@@ -58,15 +57,12 @@ if ((BUILD_PYTHON STREQUAL "ON") AND (NOT BUILD_UT STREQUAL "ON"))
     add_subdirectory(python_wrapper/memfabric_hybrid)
 endif ()
 
-#install
 file(GLOB HEADER_FILES ../include/host/*.h)
 file(GLOB DEVICE_HEADER_FILES ../include/device/*.h)
 
-#install head files
 install(FILES ${HEADER_FILES} DESTINATION ${TARGET_INSTALL_DIR}/smem/include/host)
 install(FILES ${DEVICE_HEADER_FILES} DESTINATION ${TARGET_INSTALL_DIR}/smem/include/device/)
 
-# install library
 install(TARGETS smem_shared
         LIBRARY DESTINATION ${TARGET_INSTALL_DIR}/smem/lib64
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE

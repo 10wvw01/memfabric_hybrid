@@ -105,7 +105,7 @@ private:
 
     smem_trans_t handle_ = nullptr; // transfer handle created by smem_trans_create
     bool smemInited_ = false;       // true after smem_trans_init succeeded
-    smem_trans_config_t config_{};  // transfer config
+    smem_trans_config_t config_{};
 };
 
 #endif // PYTRANSFER_H

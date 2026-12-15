@@ -29,7 +29,6 @@ def golden_generate(data_len, rank_size, hidden_size, data_type, current_dir):
     input_gm = []
     output_gm = [np.zeros((input_rows, hidden_size), dtype=data_type) for _ in range(rank_size)]
     root = 0
-    # generate all input
     for i in range(rank_size):
         if i != root:
             continue
@@ -37,7 +36,6 @@ def golden_generate(data_len, rank_size, hidden_size, data_type, current_dir):
         input_tensor.tofile(f"{current_dir}/golden/{golden_dir}/input_gm_{i}.bin")
         input_gm.append(input_tensor)
 
-    # generate output
     for i in range(rank_size):
         output_gm[i] = input_gm[0]
 

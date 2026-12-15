@@ -30,7 +30,6 @@
  */
 class ReduceScatterOp {
 public:
-    /* Exchange strategy by commAlg: DOUBLE_RING→RingExchange, FULL_MESH→FullMeshExchange */
     static int AddrExchange(uint32_t commAlg, const ExchangeContext &ctx)
     {
         switch (commAlg) {
@@ -41,7 +40,6 @@ public:
         }
     }
 
-    /* Execution dispatch by commAlg */
     static int Execute(AicpuAlgorithmCtx &alg, const CommOpParams &op, SqeLocalRingBuffer *ringBufs,
                        volatile stars_channel_info_t **channels, uint32_t numChPerCore, volatile uint8_t *workspace,
                        uint32_t coreId, uint32_t numCores)
@@ -124,7 +122,6 @@ private:
         return 0;
     }
 
-    /* NoWait submit on all channels that have work. */
     static void SubmitNoWaitAllChannels(SqeLocalRingBuffer *ringBufs, volatile stars_channel_info_t **channels,
                                         uint32_t numChPerCore)
     {
@@ -152,7 +149,6 @@ private:
         return 0;
     }
 
-    /* Wait for completion flags on submitted channels. */
     static int WaitCompletion(volatile uint8_t *workspace, uint32_t coreId, uint32_t numChPerCore,
                               const bool *submitted)
     {
@@ -193,7 +189,7 @@ private:
             reinterpret_cast<uintptr_t>(const_cast<uint64_t *>(&flagBase[r * ZBAL_AICPU_EXCHANGE_STRIDE]));
         AicpuCacheInvalidate(flagAddr);
         if (flagBase[r * ZBAL_AICPU_EXCHANGE_STRIDE] != op.waitSymbol) {
-            return 1; /* not ready — caller skips */
+            return 1;
         }
         pendingMask &= ~(1ULL << r);
         pendingCount--;
@@ -313,7 +309,6 @@ private:
         }
         SubmitNoWaitAllChannels(ringBufs, channels, numChPerCore);
 
-        /* Step 2: batched progressive barrier — submit reduce SQEs for ready peers */
         const uint8_t reduceOpCode = (uint8_t)((op.dataType << 4) | op.reduceOp);
         int barRet = BatchedProgressiveBarrier(op, ringBufs, channels, numChPerCore, layout, mySliceOff, coreOff,
                                                reduceOpCode, rankNum, myRank, coreId, workspace, submitted);
@@ -321,7 +316,6 @@ private:
             return barRet;
         }
 
-        /* Step 3: wait for completion flags */
         return WaitCompletion(workspace, coreId, numChPerCore, submitted);
     }
 };

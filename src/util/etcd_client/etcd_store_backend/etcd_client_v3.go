@@ -47,10 +47,6 @@ import (
 	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
-// -----------------------------------------------------------------------------
-// Constants & Configuration
-// -----------------------------------------------------------------------------
-
 const (
 	DefaultLockKey = "/memfabric_hybrid/etcd_client/global_lock"
 
@@ -69,13 +65,8 @@ const (
 	// failover (and, previously, starving the health-check demotion path).
 	LockAcquireTimeout = 2 * time.Second
 
-	// CleanupTimeout defines the timeout for cleanup operations during Close.
 	CleanupTimeout = 2 * time.Second
 )
-
-// -----------------------------------------------------------------------------
-// Struct Definitions
-// -----------------------------------------------------------------------------
 
 // etcdWrapper encapsulates the etcd client and its state.
 // It guarantees thread-safety for C callers.
@@ -96,14 +87,9 @@ type etcdWrapper struct {
 	// does not affect others. Keyed by lease ID.
 	keepAliveCancels map[clientv3.LeaseID]context.CancelFunc
 
-	// Concurrency primitives for distributed lock
 	session *concurrency.Session
 	mutex   *concurrency.Mutex
 }
-
-// -----------------------------------------------------------------------------
-// Helper Functions
-// -----------------------------------------------------------------------------
 
 // setError updates the error state safely.
 // Caller must NOT hold w.mu when calling this method.
@@ -126,7 +112,6 @@ func (w *etcdWrapper) setErrorLocked(err error) {
 	}
 }
 
-// getWrapper retrieves the Go struct from the C handle safely.
 func getWrapper(ptr *C.EtcdClient) *etcdWrapper {
 	if ptr == nil {
 		return nil
@@ -172,10 +157,6 @@ func drainKeepAlive(ctx context.Context, ch <-chan *clientv3.LeaseKeepAliveRespo
 		}
 	}
 }
-
-// -----------------------------------------------------------------------------
-// Exported C API
-// -----------------------------------------------------------------------------
 
 //export Etcd_New
 func Etcd_New(endpoints *C.char, username *C.char, password *C.char, timeoutSeconds C.int) *C.EtcdClient {
@@ -257,7 +238,6 @@ func Etcd_Close(client *C.EtcdClient) {
 		C.free(unsafe.Pointer(lastErr))
 	}
 
-	// Cancel all keepalive goroutines from TTL Puts
 	for id, cancel := range keepAliveCancels {
 		fmt.Fprintf(os.Stderr, "[etcd-cgo] Etcd_Close: cancelling keepalive for lease %x\n", id)
 		cancel()
@@ -328,7 +308,6 @@ func Etcd_Put(client *C.EtcdClient, key *C.char, value unsafe.Pointer, valueLen 
 
 		kaCtx, kaCancel := context.WithCancel(context.Background())
 
-		// Register this keepalive independently in the map
 		w.mu.Lock()
 		if w.keepAliveCancels == nil {
 			w.keepAliveCancels = make(map[clientv3.LeaseID]context.CancelFunc)
@@ -423,7 +402,6 @@ func Etcd_PrefixGet(client *C.EtcdClient, cCtx *C.smem_store_prefix_get_ctx_t, _
 		return -1
 	}
 
-	// 1. 转换参数
 	goPrefix := C.GoString(cCtx.prefix)
 	var startKey string
 	var endKey string
@@ -431,7 +409,6 @@ func Etcd_PrefixGet(client *C.EtcdClient, cCtx *C.smem_store_prefix_get_ctx_t, _
 	// prefix的下一个字节
 	endKey = string(clientv3.GetPrefixRangeEnd(goPrefix))
 
-	// 计算起始键
 	if cCtx.marker != nil {
 		markerStr := C.GoString(cCtx.marker)
 		if markerStr >= goPrefix {
@@ -444,7 +421,7 @@ func Etcd_PrefixGet(client *C.EtcdClient, cCtx *C.smem_store_prefix_get_ctx_t, _
 	}
 
 	getOpts := []clientv3.OpOption{
-		clientv3.WithRange(endKey), // 设置结束范围
+		clientv3.WithRange(endKey),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
@@ -564,7 +541,6 @@ func etcdLockInternal(client *C.EtcdClient, lockName string) C.int {
 		w.session = s
 	}
 
-	// Cancel any previous keepalive goroutines from TTL Puts
 	fmt.Fprintf(os.Stderr, "[etcd-cgo] Etcd_Lock cancelling %d TTL-put keepalive(s)\n", len(w.keepAliveCancels))
 	for _, cancel := range w.keepAliveCancels {
 		cancel()
@@ -584,7 +560,6 @@ func etcdLockInternal(client *C.EtcdClient, lockName string) C.int {
 	if err != nil {
 		w.setError(err)
 
-		// Clean up on failure
 		w.mu.Lock()
 		if w.session != nil {
 			_ = w.session.Close()

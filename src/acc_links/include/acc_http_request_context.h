@@ -25,15 +25,15 @@ namespace acc {
  * @brief HTTP methods
  */
 enum class AccHttpMethod : uint8_t {
-    GET,     /**< GET method */
-    HEAD,    /**< HEAD method */
-    POST,    /**< POST method */
-    PUT,     /**< PUT method */
-    DELETE,  /**< DELETE method */
-    CONNECT, /**< CONNECT method */
-    OPTIONS, /**< OPTIONS method */
-    TRACE,   /**< TRACE method */
-    PATCH,   /**< PATCH method */
+    GET,
+    HEAD,
+    POST,
+    PUT,
+    DELETE,
+    CONNECT,
+    OPTIONS,
+    TRACE,
+    PATCH,
 };
 
 /**
@@ -56,32 +56,32 @@ inline const std::string &AccHttpMethodToString(AccHttpMethod method)
  * @brief Common HTTP status codes
  */
 enum class AccHttpStatusCode : uint16_t {
-    CONTINUE = 100,               /**< 100 Continue */
-    SWITCHING_PROTOCOLS = 101,    /**< 101 Switching Protocols */
-    OK = 200,                     /**< 200 OK */
-    CREATED = 201,                /**< 201 Created */
-    ACCEPTED = 202,               /**< 202 Accepted */
-    NO_CONTENT = 204,             /**< 204 No Content */
-    MOVED_PERMANENTLY = 301,      /**< 301 Moved Permanently */
-    FOUND = 302,                  /**< 302 Found */
-    NOT_MODIFIED = 304,           /**< 304 Not Modified */
-    BAD_REQUEST = 400,            /**< 400 Bad Request */
-    UNAUTHORIZED = 401,           /**< 401 Unauthorized */
-    FORBIDDEN = 403,              /**< 403 Forbidden */
-    NOT_FOUND = 404,              /**< 404 Not Found */
-    METHOD_NOT_ALLOWED = 405,     /**< 405 Method Not Allowed */
-    REQUEST_TIMEOUT = 408,        /**< 408 Request Timeout */
-    CONFLICT = 409,               /**< 409 Conflict */
-    GONE = 410,                   /**< 410 Gone */
-    LENGTH_REQUIRED = 411,        /**< 411 Length Required */
-    PAYLOAD_TOO_LARGE = 413,      /**< 413 Payload Too Large */
-    UNSUPPORTED_MEDIA_TYPE = 415, /**< 415 Unsupported Media Type */
-    TOO_MANY_REQUESTS = 429,      /**< 429 Too Many Requests */
-    INTERNAL_SERVER_ERROR = 500,  /**< 500 Internal Server Error */
-    NOT_IMPLEMENTED = 501,        /**< 501 Not Implemented */
-    BAD_GATEWAY = 502,            /**< 502 Bad Gateway */
-    SERVICE_UNAVAILABLE = 503,    /**< 503 Service Unavailable */
-    GATEWAY_TIMEOUT = 504,        /**< 504 Gateway Timeout */
+    CONTINUE = 100,
+    SWITCHING_PROTOCOLS = 101,
+    OK = 200,
+    CREATED = 201,
+    ACCEPTED = 202,
+    NO_CONTENT = 204,
+    MOVED_PERMANENTLY = 301,
+    FOUND = 302,
+    NOT_MODIFIED = 304,
+    BAD_REQUEST = 400,
+    UNAUTHORIZED = 401,
+    FORBIDDEN = 403,
+    NOT_FOUND = 404,
+    METHOD_NOT_ALLOWED = 405,
+    REQUEST_TIMEOUT = 408,
+    CONFLICT = 409,
+    GONE = 410,
+    LENGTH_REQUIRED = 411,
+    PAYLOAD_TOO_LARGE = 413,
+    UNSUPPORTED_MEDIA_TYPE = 415,
+    TOO_MANY_REQUESTS = 429,
+    INTERNAL_SERVER_ERROR = 500,
+    NOT_IMPLEMENTED = 501,
+    BAD_GATEWAY = 502,
+    SERVICE_UNAVAILABLE = 503,
+    GATEWAY_TIMEOUT = 504,
 };
 
 /**

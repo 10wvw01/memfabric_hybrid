@@ -19,7 +19,6 @@ namespace ock {
 namespace acc {
 uint64_t AccTcpWorker::CalcOverrunMs(uint64_t iterStartUs, uint64_t prevIterStartUs, uint32_t budgetMs) noexcept
 {
-    /* 首轮无可比时刻，不计超支 */
     if (prevIterStartUs == 0 || iterStartUs <= prevIterStartUs) {
         return 0;
     }
@@ -34,7 +33,7 @@ uint64_t AccTcpWorker::UnobservableMs() const noexcept
        iterStartUs"，此顺序保证读到新一轮起点时必能看到随之累加的 baseMs，避免漏掉刚结算的一轮超支 */
     const uint64_t iterStartUs = iterStartUs_.load(std::memory_order_acquire);
     const uint64_t baseMs = overrunBaseMs_.load(std::memory_order_relaxed);
-    if (iterStartUs == 0) { /* 尚未进入首轮，无进行中的不可观测窗口 */
+    if (iterStartUs == 0) {
         return baseMs;
     }
     /* 加上当前这一轮已超出预算的部分：worker 正卡在回调里时，该超支尚未结算进 baseMs */
@@ -116,7 +115,7 @@ Result AccTcpWorker::AddLink(const AccTcpLinkDefaultPtr &link, uint32_t events) 
         return ACC_EPOLL_ERROR;
     }
 
-    link->IncreaseRef(); /* increase ref and remove ref when remove */
+    link->IncreaseRef();
     return ACC_OK;
 }
 
@@ -133,7 +132,7 @@ Result AccTcpWorker::RemoveLink(const AccTcpLinkDefaultPtr &link) noexcept
         return ACC_EPOLL_ERROR;
     }
 
-    link->DecreaseRef(); /* decrease ref as increased in add */
+    link->DecreaseRef();
     return ACC_OK;
 }
 
@@ -162,7 +161,6 @@ void AccTcpWorker::SetPropertiesForThread()
         }
     }
 
-    /* set thread name */
     pthread_setname_np(pthread_self(), options_.Name().c_str());
 
     if (options_.threadPriority != 0) {
@@ -197,10 +195,8 @@ void AccTcpWorker::RunInThread(std::atomic<bool> *started)
         }
         iterStartUs_.store(iterStartUs, std::memory_order_release);
 
-        /* do epoll wait with timeout */
         int count = epoll_wait(epollFD_, ev, pollBatchSize, timeout);
         if (count > 0) {
-            /* there are events, handle it */
             LOG_DEBUG("Got " << count << " in worker " << options_.Name());
             for (uint16_t i = 0; i < static_cast<uint16_t>(count); ++i) {
                 struct epoll_event &oneEv = (ev)[i];

@@ -40,7 +40,6 @@ if [ -n "${BUILD_DATE}" ]; then
     fi
 fi
 
-# 导出环境变量用于后续构建whl包
 export MF_BUILD_HCOM=${7:-OFF}
 export MF_BUILD_HCOM_WITH_RDMA=${8:-ON}
 export MF_BUILD_HCOM_WITH_UB=${9:-OFF}
@@ -81,7 +80,6 @@ CURRENT_DIR=$(pwd)
 copy_bazel_artifacts()
 {
     echo "========= copy bazel artifacts to dist directory========="
-    # copy from bazel-bin to output
     mkdir -p ${PROJ_DIR}/output/smem/lib64/
     cp -v "${PROJ_DIR}/bazel-bin/src/smem/csrc/libmf_smem.so" "${PROJ_DIR}/output/smem/lib64/"
     mkdir -p ${PROJ_DIR}/output/hybm/lib64/
@@ -97,7 +95,6 @@ copy_bazel_artifacts()
     mkdir -p ${PROJ_DIR}/output/acc_offload/include/host/
     cp -v "${PROJ_DIR}/src/acc_offload/include/host/"*.h "${PROJ_DIR}/output/acc_offload/include/host/"
 
-    # copy from bazel-bin to build
     if [ "${BUILD_PYTHON}" == "ON" ]; then
         mkdir -p "${PROJ_DIR}"/build/src/smem/csrc/python_wrapper/mk_transfer_adapter/
         cp -v "${PROJ_DIR}"/bazel-bin/src/smem/csrc/python_wrapper/mk_transfer_adapter/_pymf_transfer.so "${PROJ_DIR}"/build/src/smem/csrc/python_wrapper/mk_transfer_adapter/
@@ -132,15 +129,12 @@ check_contains_path()
     local check_path="$1"
     local path_var="${LD_LIBRARY_PATH:-}"
 
-    # empty LD_LIBRARY_PATH
     if [ -z "$path_var" ]; then
         return 0 # not contain
     fi
 
-    # check every path parted by ':'
     IFS=':' read -ra paths <<< "$path_var"
     for path in "${paths[@]}"; do
-        # remove '/'
         path="${path%/}"
         check_path="${check_path%/}"
 
@@ -197,11 +191,8 @@ fi
 if [ "${BUILD_PYTHON}" == "ON" ]; then
     readonly BACK_PATH_EVN=$PATH
 
-    # 如果 PYTHON_HOME 不存在，则设置默认值
     if [ -z "$PYTHON_HOME" ]; then
-        # 定义要检查的目录路径
         CHECK_DIR="/usr/local/python3.11"
-        # 判断目录是否存在
         if [ -d "$CHECK_DIR" ]; then
             export PYTHON_HOME="$CHECK_DIR"
         else
@@ -300,17 +291,14 @@ else
     copy_bazel_artifacts
 fi
 
-# hcom
 if [ "${BUILD_HCOM}" == "ON" ]; then
 
     echo "========= copy hcom lib ============"
 
-    # Check if the source code compilation output directory of libboundscheck exists
     if [ ! -d "$LIBBOUNDSCHECK_INSTALL_PATH" ]; then
         mkdir -p "$LIBBOUNDSCHECK_INSTALL_PATH"
     fi
 
-    # Check if libboundscheck.so exists in the compilation output directory; if not, copy it from the system library directories.
     if [ ! -f "$LIBBOUNDSCHECK_INSTALL_PATH/libboundscheck.so" ]; then
         if [ -f "/usr/lib64/libboundscheck.so" ]; then
             cp -v /usr/lib64/libboundscheck.so "$LIBBOUNDSCHECK_INSTALL_PATH"
@@ -367,19 +355,14 @@ if [ "${BUILD_PYTHON}" != "ON" ]; then
         exit 0
 fi
 
-# memfabric_hybrid
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib
-# --- 动态库：lib/ ---
 \cp -v "${PROJ_DIR}/output/smem/lib64/libmf_smem.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
 \cp -v "${PROJ_DIR}/output/hybm/lib64/libmf_hybm_core.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
 \cp -v "${PROJ_DIR}/output/acc_offload/lib64/libmf_acc_offload.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
-# --- 头文件：smem/include/host/ ---
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/host
 cp -v "${PROJ_DIR}/output/smem/include/host/"*.h "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/host/"
-# --- 头文件：smem/include/device/ ---
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/device
 cp -v "${PROJ_DIR}/output/smem/include/device/"*.h "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/device/"
-# --- 头文件：hybm/include/ ---
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/hybm
 cp -v "${PROJ_DIR}/output/hybm/include/"*.h "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/hybm/"
 
@@ -421,11 +404,8 @@ else
     echo "========= build wheel without HYBM OPS payload: CANN build was skipped ============"
 fi
 
-# 如果 PYTHON_HOME 不存在，则设置默认值
 if [ -z "$PYTHON_HOME" ]; then
-    # 定义要检查的目录路径
     CHECK_DIR="/usr/local/python3.11"
-    # 判断目录是否存在
     if [ -d "$CHECK_DIR" ]; then
         export PYTHON_HOME="$CHECK_DIR"
     else
@@ -455,7 +435,6 @@ do
         fi
     fi
 
-    # memfabric_hybrid
     rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/_pymf_hybrid*.so
     \cp -v "${PROJ_DIR}"/build/src/smem/csrc/python_wrapper/memfabric_hybrid/_pymf_hybrid*.so "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/
     rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/_pymf_transfer*.so
@@ -483,7 +462,6 @@ do
     fi
 done
 
-# memfabric_hybrid
 mkdir -p "${PROJ_DIR}/output/memfabric_hybrid/wheel"
 cp "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/dist/*.whl "${PROJ_DIR}/output/memfabric_hybrid/wheel"
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/dist

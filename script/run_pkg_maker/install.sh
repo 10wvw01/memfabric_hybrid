@@ -215,7 +215,6 @@ function uninstall()
 
 function check_arch()
 {
-    # get arch
     if [ $( uname -m | grep -c -i "x86_64" ) -ne 0 ]; then
         local_arch="x86_64"
     elif [ $( uname -m | grep -c -i "aarch64" ) -ne 0 ]; then

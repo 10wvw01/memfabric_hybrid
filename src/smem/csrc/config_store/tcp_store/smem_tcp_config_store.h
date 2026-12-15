@@ -131,7 +131,6 @@ public:
 
     bool DetachConsumerCallbacks(uint64_t timeoutMs) noexcept;
 
-    // return started
     bool SetServerInfo(const std::string &ip, uint16_t port)
     {
         std::unique_lock<std::recursive_mutex> guard(mutex_);
@@ -217,11 +216,6 @@ private:
     const uint32_t worldSize_;
     std::atomic<bool> isConnect_{false};
     // True once ClientStart/ServerStart has initialized accClient_/accServer_.
-    // Used by SetServerInfo to tell HaConfigStore::ConnectClient whether to do a
-    // first-time ClientStart() or a ReConnectAfterBroken(). Previously this was
-    // guarded by `rankId_ >= 0`, which broke the moment a real rankId was
-    // supplied up-front (etcd HA path): first ConnectClient then wrongly took
-    // the reconnect branch and dereferenced an uninitialized accClient_.
     bool clientStarted_{false};
     ConfigStoreReconnectHandler reconnectHandler{nullptr};
     std::mutex brokenHandlerMutex_;

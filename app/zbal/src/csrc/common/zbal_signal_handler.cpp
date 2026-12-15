@@ -24,7 +24,6 @@ void signal_handler(int signal)
         return;
     }
 
-    // dump all trace
     zbal::operators::Communicator::DumpAllComm();
 }
 

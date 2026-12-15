@@ -228,7 +228,6 @@ Result SmemNetGroupEngine::GroupBarrier()
     int64_t val = 0;
 
     MonoPerfTrace traceBarrier;
-    /* all guys add 1 to barrier key and get it */
     MonoPerfTrace traceAdd;
     auto ret = store_->Add(addKey, 1, val);
     if (ret != SM_OK) {
@@ -239,14 +238,12 @@ Result SmemNetGroupEngine::GroupBarrier()
     traceAdd.RecordEnd();
     SM_LOG_DEBUG("store add key: " << store_->GetCompleteKey(addKey) << " value: " << val << " size:" << size);
 
-    /* only the first rank needs to clear the last key, and it's unnecessary to clear map for first time */
     if (val == 1 && barrierGroupSn_ > REMOVE_INTERVAL) {
         uint32_t delSn = barrierGroupSn_ - REMOVE_INTERVAL;
         GroupOldKeyDelayClean(prefix, "_BA", delSn, delSn);
         GroupOldKeyDelayClean(prefix, "_BW", delSn, delSn);
     }
 
-    /* the last guy set the status to ok, and other guys just wait for the last guy set the value */
     if (val == size) {
         ret = store_->Set(waitKey, SMEM_GROUP_SET_STR);
         if (ret != SM_OK) {
@@ -257,7 +254,6 @@ Result SmemNetGroupEngine::GroupBarrier()
         SM_LOG_DEBUG("store set key: " << store_->GetCompleteKey(waitKey));
     }
 
-    /* all guys wait for waitKey status with timeout, timeout happens if the ok status not set by the last guy */
     MonoPerfTrace traceGetStatus;
     std::string getVal;
     ret = store_->Get(waitKey, getVal, option_.timeoutMs);
@@ -303,7 +299,6 @@ Result SmemNetGroupEngine::GroupBarrier(const char *key, uint32_t rankSize, uint
     int64_t val = 0;
 
     MonoPerfTrace traceBarrier;
-    /* all guys add 1 to barrier key and get it */
     MonoPerfTrace traceAdd;
     auto ret = store_->Add(addKey, 1, val);
     if (ret != SM_OK) {
@@ -314,14 +309,12 @@ Result SmemNetGroupEngine::GroupBarrier(const char *key, uint32_t rankSize, uint
     traceAdd.RecordEnd();
     SM_LOG_DEBUG("store add key: " << store_->GetCompleteKey(addKey) << " value: " << val << " size:" << size);
 
-    /* only the first rank needs to clear the last key, and it's unnecessary to clear map for first time */
     if (val == 1 && localSn > REMOVE_INTERVAL) {
         uint32_t delSn = localSn - REMOVE_INTERVAL;
         GroupOldKeyDelayClean(userKey + "_", "_BA", delSn, delSn);
         GroupOldKeyDelayClean(userKey + "_", "_BW", delSn, delSn);
     }
 
-    /* the last guy set the status to ok, and other guys just wait for the last guy set the value */
     if (val == size) {
         ret = store_->Set(waitKey, SMEM_GROUP_SET_STR);
         if (ret != SM_OK) {
@@ -332,7 +325,6 @@ Result SmemNetGroupEngine::GroupBarrier(const char *key, uint32_t rankSize, uint
         SM_LOG_DEBUG("store set key: " << store_->GetCompleteKey(waitKey));
     }
 
-    /* all guys wait for waitKey status with timeout, timeout happens if the ok status not set by the last guy */
     MonoPerfTrace traceGetStatus;
     std::string getVal;
     ret = store_->Get(waitKey, getVal, option_.timeoutMs);
@@ -461,7 +453,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *sendBuf, uint32_t sendSize
     (void)std::copy_n(sendBuf, sendSize, input.data() + SMEM_GATHER_PREFIX_SIZE);
 
     MonoPerfTrace traceAllGather;
-    /* append things and get the length of value */
     MonoPerfTrace traceAppend;
     uint64_t val = 0;
     auto ret = store_->Append(addKey, input, val);
@@ -472,14 +463,12 @@ Result SmemNetGroupEngine::GroupAllGather(const char *sendBuf, uint32_t sendSize
     }
     traceAppend.RecordEnd();
 
-    /* only the first rank needs to clear the last key, and it's unnecessary to clear map for first time */
     if (val == input.size() && allGatherGroupSn_ > REMOVE_INTERVAL) {
         uint32_t delSn = allGatherGroupSn_ - REMOVE_INTERVAL;
         GroupOldKeyDelayClean(prefix, "_GA", delSn, delSn);
         GroupOldKeyDelayClean(prefix, "_GW", delSn, delSn);
     }
 
-    /* the last guy set ok status */
     if (val == input.size() * size) {
         ret = store_->Set(waitKey, SMEM_GROUP_SET_STR);
         if (ret != SM_OK) {
@@ -489,7 +478,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *sendBuf, uint32_t sendSize
         }
     }
 
-    /* all guys wait for ok status with timeout */
     MonoPerfTrace traceGetStatus;
     std::string getVal;
     ret = store_->Get(waitKey, getVal, option_.timeoutMs);
@@ -506,7 +494,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *sendBuf, uint32_t sendSize
         return SM_ERROR;
     }
 
-    /* get the whole value */
     MonoPerfTrace traceGetData;
     std::vector<uint8_t> output;
     ret = store_->Get(addKey, output, option_.timeoutMs);
@@ -559,7 +546,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *key, uint32_t rankSize, ui
     (void)std::copy_n(sendBuf, sendSize, input.data() + SMEM_GATHER_PREFIX_SIZE);
 
     MonoPerfTrace traceAllGather;
-    /* append things and get the length of value */
     MonoPerfTrace traceAppend;
     uint64_t val = 0;
     auto ret = store_->Append(addKey, input, val);
@@ -570,14 +556,12 @@ Result SmemNetGroupEngine::GroupAllGather(const char *key, uint32_t rankSize, ui
     }
     traceAppend.RecordEnd();
 
-    /* only the first rank needs to clear the last key, and it's unnecessary to clear map for first time */
     if (val == input.size() && localSn > REMOVE_INTERVAL) {
         uint32_t delSn = localSn - REMOVE_INTERVAL;
         GroupOldKeyDelayClean(userKey + "_", "_GA", delSn, delSn);
         GroupOldKeyDelayClean(userKey + "_", "_GW", delSn, delSn);
     }
 
-    /* the last guy set ok status */
     if (val == input.size() * size) {
         ret = store_->Set(waitKey, SMEM_GROUP_SET_STR);
         if (ret != SM_OK) {
@@ -587,7 +571,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *key, uint32_t rankSize, ui
         }
     }
 
-    /* all guys wait for ok status with timeout */
     MonoPerfTrace traceGetStatus;
     std::string getVal;
     ret = store_->Get(waitKey, getVal, option_.timeoutMs);
@@ -604,7 +587,6 @@ Result SmemNetGroupEngine::GroupAllGather(const char *key, uint32_t rankSize, ui
         return SM_ERROR;
     }
 
-    /* get the whole value */
     MonoPerfTrace traceGetData;
     std::vector<uint8_t> output;
     ret = store_->Get(addKey, output, option_.timeoutMs);
@@ -745,7 +727,6 @@ Result SmemNetGroupEngine::GroupBarrierPrefixKey(uint32_t dstRank, std::string &
     std::string key = SMEM_EXCHANGE_INFO_KEY + std::to_string(dstRank);
 
     if (dstRank == option_.rank) {
-        // delete old key
         if (barrierGroupSn_ > REMOVE_INTERVAL) {
             uint32_t delSn = barrierGroupSn_ - REMOVE_INTERVAL;
             GroupOldKeyDelayClean(prefix, "_BA", delSn, delSn);
@@ -840,12 +821,12 @@ Result SmemNetGroupEngine::GroupGatherPrefixKey(uint32_t dstRank, std::string &u
 {
     SM_ASSERT_RETURN(store_ != nullptr, SM_INVALID_PARAM);
     SM_ASSERT_RETURN(option_.dynamic, SM_ERROR);
-    if (dstRank == option_.rank) { // get all
+    if (dstRank == option_.rank) {
         auto ret = GatherAllPrefixKeys(update, retMap);
         if (ret != SM_OK) {
             return ret;
         }
-    } else { // get one
+    } else {
         uint32_t ownRank = option_.rank;
         if (ownRank != dstRank && bmexNeedRefresh_ && !update.empty()) {
             std::string ownKey = SMEM_EXCHANGE_INFO_KEY + std::to_string(ownRank);
@@ -1044,15 +1025,12 @@ int32_t SmemNetGroupEngine::JoinLeaveEventProcess()
                     SM_LOG_DEBUG("now join event has stop. version:" << groupInfo_.version);
                     return SM_OK;
                 }
-                // skip joinCb if has leaved or link_down
                 if (currentLeaveCount_.load() == 0 && currentLinkDownCount_.load() == 0) {
                     ret = option_.joinCb(groupInfo_.targetRank);
                     if (currentStopCount_.load() > 0) {
                         ret = SM_OK;
                     }
                 } else {
-                    // return BUSY if joinCb return error and has leaved or link_down
-                    // must read the latest value
                     SM_LOG_DEBUG("has leave or link_down, retry. leave:" << currentLeaveCount_.load() << " link_down:"
                                                                          << currentLinkDownCount_.load());
                     ret = SM_INNER_BUSY;
@@ -1066,15 +1044,12 @@ int32_t SmemNetGroupEngine::JoinLeaveEventProcess()
                     SM_LOG_DEBUG("now update event has stop. version:" << groupInfo_.version);
                     return SM_OK;
                 }
-                // skip update if has leaved or link_down
                 if (currentLeaveCount_.load() == 0 && currentLinkDownCount_.load() == 0) {
                     ret = option_.updateCb(groupInfo_.targetRank);
                     if (currentStopCount_.load() > 0) {
                         ret = SM_OK;
                     }
                 } else {
-                    // return BUSY if joinCb return error and has leaved or link_down
-                    // must read the latest value
                     SM_LOG_DEBUG("has leave or link_down, retry. leave:" << currentLeaveCount_.load() << " link_down:"
                                                                          << currentLinkDownCount_.load());
                     ret = SM_INNER_BUSY;
@@ -1206,7 +1181,6 @@ void SmemNetGroupEngine::RankLinkDownEventProcess(uint32_t rankId)
 {
     SM_ASSERT_RET_VOID(store_ != nullptr);
     while (DoLinkDownOnce(rankId) == SM_INNER_BUSY) {
-        // not cas success, retry
         usleep(SMEM_GROUP_SLEEP_TIMEOUT);
     };
 }
@@ -1395,7 +1369,7 @@ Result SmemNetGroupEngine::GroupJoin()
     std::string old;
     int retry_count = 0;
     static constexpr int MAX_RETRY = 30;
-    localOpRet_ = SM_OK;          // init ret
+    localOpRet_ = SM_OK;
     localOpSignal_.SignalClean(); // discard stale JOIN retry signal from prior attempt
     while (retry_count++ < MAX_RETRY) {
         if (!store_->GetConnectStatus()) {
@@ -1466,7 +1440,7 @@ Result SmemNetGroupEngine::GroupUpdate()
     std::string old;
     int retry_count = 0;
     static constexpr int MAX_RETRY = 30;
-    localOpRet_ = SM_OK;          // init ret
+    localOpRet_ = SM_OK;
     localOpSignal_.SignalClean(); // discard stale signal from prior update retry
     while (retry_count++ < MAX_RETRY) {
         if (currentLeaveCount_.load() > 0 || currentLinkDownCount_.load() > 0) { // has leave or link_down, retry
@@ -1537,7 +1511,7 @@ Result SmemNetGroupEngine::GroupLeave()
 
     int casFailCount = 0;
     bool configStoreUnreachable = false;
-    localOpRet_ = SM_OK; // init ret
+    localOpRet_ = SM_OK;
     while (retry_count++ < MAX_RETRY) {
         if (groupStoped_.load()) {
             SM_LOG_WARN("group stopped during leave, abort, rank:" << option_.rank);
@@ -1644,7 +1618,7 @@ int32_t SmemNetGroupEngine::LinkReconnectHandler()
     if (ret == SM_OK) { // will cas ok if key not exist
         SM_LOG_TRACE("set group info success, rank:" << option_.rank);
     } else {
-        info = *reinterpret_cast<SmemGroupInfo *>(const_cast<char *>(old.c_str())); // update last info
+        info = *reinterpret_cast<SmemGroupInfo *>(const_cast<char *>(old.c_str()));
     }
 
     if (info.version & 1) {

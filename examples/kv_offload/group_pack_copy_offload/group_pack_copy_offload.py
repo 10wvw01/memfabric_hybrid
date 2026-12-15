@@ -46,7 +46,6 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50):
     # Flush L2 cache with 256 MB data
     cache = torch.empty(int(256e6 // 4), dtype=torch.int32, device=device)
 
-    # Warmup
     for _ in range(num_warmups):
         fn()
 
@@ -54,7 +53,6 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50):
     cache.zero_()
     torch.npu.synchronize()
 
-    # Timing
     times = []
     for _ in range(num_tests):
         torch.npu.synchronize()
@@ -69,12 +67,11 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50):
         elapsed_time = start.elapsed_time(end) / 1e3  # ms -> s
         times.append(elapsed_time)
 
-    times = np.array(times[1:])  # Remove the first timing
+    times = np.array(times[1:])
     return np.average(times), np.min(times), np.max(times)
 
 
 def _build_group_list(rank_id):
-    # Per-rank pattern covers distinct M values and kernel branches.
     mode = rank_id % 4
     group_list = [0] * NUM_LOCAL_EXPERTS
     if mode == CASE_SPARSE:
@@ -105,7 +102,6 @@ def _rank_main(rank_id: int, device_id: int, sync: mp.Barrier, result_queue: mp.
     n_nonzero = sum(1 for v in group_list_host if v != 0)  # M
     case_name = ["SPARSE", "FULL", "EMPTY", "SINGLE"][rank_id % 4]
 
-    # inputs[i]: host DRAM tensor (zeros) allocated from the offload pool.
     # Keep host_tensors references alive so data_ptr() stays valid through the copy.
     # NOTE: lens is the BYTE count (kernel is instantiated as uint8_t byte copy, so callers
     # pass tensor.numel() * tensor.element_size()).
@@ -118,7 +114,6 @@ def _rank_main(rank_id: int, device_id: int, sync: mp.Barrier, result_queue: mp.
         src_ptrs.append(host_t.data_ptr())
         lens.append(host_t.numel() * host_t.element_size())
 
-    # outputs[j]: NPU tensor (ones) pre-sized to [num_tokens, hidden], one per index j.
     # The kernel compactly writes the M non-zero entries to outputs[0..M); outputs[M..N)
     # are left untouched and stay as ones.
     dst_tensors = []
@@ -137,10 +132,8 @@ def _rank_main(rank_id: int, device_id: int, sync: mp.Barrier, result_queue: mp.
     packed_group_list_t = torch.zeros(NUM_LOCAL_EXPERTS, dtype=torch.int64).npu()
     device = dst_tensors[0].device
 
-    # Calculate total bytes to transfer (only non-zero group_list entries)
     total_bytes = sum(lens[i] for i, v in enumerate(group_list_host) if v != 0)
 
-    # Benchmark group_pack_copy
     def run_copy():
         assert (
             offload.group_pack_copy(
@@ -152,7 +145,6 @@ def _rank_main(rank_id: int, device_id: int, sync: mp.Barrier, result_queue: mp.
 
     avg_t, min_t, max_t = bench(run_copy)
 
-    # Calculate and print bandwidth
     bandwidth_avg = 0.0
     if total_bytes > 0:
         bandwidth_avg = total_bytes / 1e9 / avg_t  # GB/s
@@ -168,7 +160,6 @@ def _rank_main(rank_id: int, device_id: int, sync: mp.Barrier, result_queue: mp.
     else:
         print(f"rank_id:{rank_id} ({case_name}) no data transferred (total_bytes=0)")
 
-    # Send result to queue for aggregation
     result_queue.put((rank_id, bandwidth_avg, total_bytes, avg_t))
 
     # Verify compacted copy: outputs[0..M) zeroed (host zeros copied); outputs[M..N) stay ones.
@@ -261,15 +252,12 @@ def main():
         codes = [p.exitcode for p in procs]
         raise RuntimeError(f"child rank failed: {codes}")
 
-    # Collect results and calculate average bandwidth
     results = []
     for _ in range(WORLD_SIZE):
         results.append(result_queue.get())
 
-    # Sort by rank_id
     results.sort(key=lambda x: x[0])
 
-    # Calculate average bandwidth (only for ranks with data transfer)
     bandwidths = [r[1] for r in results if r[2] > 0]  # r[2] = total_bytes
     if bandwidths:
         avg_bandwidth = sum(bandwidths) / len(bandwidths)

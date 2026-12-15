@@ -33,7 +33,6 @@ namespace device {
 
 namespace {
 
-// Check whether pclose exit code indicates success (WIFEXITED && WEXITSTATUS == 0).
 static bool IsPcloseSuccess(int pcloseStatus)
 {
     if (!WIFEXITED(pcloseStatus)) {
@@ -60,7 +59,6 @@ static std::string ShellQuote(const std::string &arg)
     return quoted;
 }
 
-// Return true when every character in s is a valid hex digit [0-9A-Fa-f].
 static bool IsAllHex(const std::string &s)
 {
     for (auto ch : s) {
@@ -71,9 +69,6 @@ static bool IsAllHex(const std::string &s)
     return true;
 }
 
-// Try to get IP from hccn_tool at the given toolPath.
-// Only calls access() for paths with '/' (absolute/relative); bare names rely on popen/PATH.
-// On success returns BM_OK and fills ipStr.
 static Result TryGetIpFromHccnTool(const std::string &toolPath, uint32_t phyDeviceId, uint32_t rankId,
                                    std::string &ipStr)
 {

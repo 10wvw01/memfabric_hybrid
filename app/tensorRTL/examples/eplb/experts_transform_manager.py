@@ -121,7 +121,6 @@ class ExpertsTransformManager(EPLBManager):
         self.planner_q.put(1)
 
     def _take_update_info_from_eplb_process(self):
-        # Batch after eplb process being triggered, get update info provided by eplb process
         self.update_info_all = self.block_q.get()
 
     def _init_expert_maps(self):
@@ -277,7 +276,6 @@ class ExpertsTransformManager(EPLBManager):
     def _build_eplb_comm_ops(
         self, old_expert_map: torch.Tensor, update_expert_map: torch.Tensor, update_layer_ids: List[int]
     ):
-        # build ptensor_list
         ptensor_list = []
         update_device_meshes = []
         for layer_id in update_layer_ids:
@@ -297,8 +295,6 @@ class ExpertsTransformManager(EPLBManager):
                 local_expert_idx = old_position % self.num_local_physical_expert
                 old_globl_expert_idx = old_experts[old_position]
 
-                # Calculate the rank where this expert needs to go after update and
-                # the corresponding local id of the exper
                 new_position = expert_to_new_position.get(old_globl_expert_idx)
                 if new_position is None:
                     raise KeyError(f"[TensorRTL] ExpertID {old_globl_expert_idx} not found in expert_to_new_position")

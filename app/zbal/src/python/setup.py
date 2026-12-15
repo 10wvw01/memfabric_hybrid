@@ -126,13 +126,12 @@ python_include_dir = Path(_find_python_include()).resolve()
 torch_dir = Path(os.path.dirname(torch.__file__)).resolve()
 torch_npu_dir = Path(os.path.dirname(torch_npu.__file__)).resolve()
 torch_npu_version = version('torch_npu')
-repo_root = Path(__file__).parent.parent.parent.parent.parent  # memfabric_hybrid repo root
+repo_root = Path(__file__).parent.parent.parent.parent.parent
 zbal_root = repo_root / "app/zbal/"
 package_version = _get_version(version_dir=repo_root)
 cur_dir = os.path.dirname(os.path.abspath(__file__))
 
 
-# allocator compile inputs
 include_dirs = [
     f"{zbal_root}/",
     f"{zbal_root}/third_party/ska",
@@ -251,7 +250,7 @@ extra_compile_args = [
     f"{torch_npu_dir}/include/torch_npu/csrc/aten/",
     "-isystem",
     f"{torch_npu_dir}/include/torch_npu/csrc/core/npu/",
-]  # "-fvisibility=hidden"
+]
 
 # Strip at link time in release: CANN's ascendc.cmake compiles host code with -g, which
 # otherwise adds ~50MB of DWARF to each .so. .dynsym is kept for pybind/ctypes lookups.
@@ -319,9 +318,6 @@ class CustomBuildExtension(BuildExtension):
         # nested per-variant cmake invocations.
         shutil.rmtree(os.path.join(f"{root_dir}", "build"), ignore_errors=True)
         shutil.rmtree(os.path.join(f"{root_dir}", "output"), ignore_errors=True)
-        # Variants are fully isolated (own build/output dirs, own SOC_VERSION and chip
-        # macros), so compile them concurrently: with N variants the kernel compilation
-        # wall time drops from sum(T_i) to max(T_i).
         with ThreadPoolExecutor(max_workers=len(chip_variants)) as pool:
             futures = [pool.submit(self.build_zbal_variant, root_dir, chip) for chip in chip_variants]
             for future in futures:
@@ -337,7 +333,6 @@ class CustomBuildExtension(BuildExtension):
         logger.info(f"{tag} make build dir:{build_dir}")
         logger.info(f"{tag} make output dir:{output_dir}")
 
-        # cmake
         # Uppercase is mandatory: CMakeLists.txt matches `CMAKE_BUILD_TYPE MATCHES "RELEASE"`
         # case-sensitively, so "Release" would silently fall into the -g -rdynamic branch.
         build_type = "DEBUG" if is_debug_mode else "RELEASE"
@@ -367,7 +362,6 @@ class CustomBuildExtension(BuildExtension):
             raise RuntimeError(f"cmake exec failed for {chip} variant")
         logger.info(f"{tag} python cmake exec success")
 
-        # make
         make_cmd = ["make", f"-j16"]
         ret = _run_cmd(make_cmd, cwd=build_dir, tag=tag)
         if ret != 0:
@@ -375,7 +369,6 @@ class CustomBuildExtension(BuildExtension):
             raise RuntimeError(f"make exec failed for {chip} variant")
         logger.info(f"{tag} python make exec success")
 
-        # copy
         static_output = glob.glob(f"{build_dir}/**/*.a", recursive=True)
         for x in static_output:
             static_name = os.path.basename(x)
@@ -393,7 +386,6 @@ class BuildWheel(bdist_wheel):
         bdist_wheel.run(self)
 
         exclude_libraries = [
-            # torch
             "libtorch.so",
             "libtorch_npu.so",
             "libc10.so",

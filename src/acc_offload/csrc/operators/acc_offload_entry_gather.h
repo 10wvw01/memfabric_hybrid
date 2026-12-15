@@ -37,12 +37,6 @@ constexpr int64_t ENTRY_GATHER_UB_ONCE_SIZE = 176 * 1024;
 #endif
 
 /*
- * Fused address-computation + copy kernel for random entry reads. No
- * (src, dst, len) table is built on the host: every AIV core reads its share
- * of the device-resident int64 global row ids, maps id -> (slot, in-slot row)
- * with one 32-bit division and copies the fixed entryBytes row through a
- * two-slot ping-pong pipeline. The registered layout is baked into the launch
- * (graph-capture safe); the entry count is read from GM, never a host scalar.
  * Every id GM read is a scalar read; never stage 64-bit GM values through UB
  * (LocalTensor::GetValue corrupts them on A5).
  */
@@ -93,8 +87,6 @@ private:
     /* Ping-pong slot = half the SoC's user UB ceiling: 120KB on A5, 88KB on A3. */
     static constexpr uint32_t SLOT_BYTES = static_cast<uint32_t>(ENTRY_GATHER_UB_ONCE_SIZE) / 2;
 
-    /* One entry per queue transaction: stage it on the free slot, then
-     * drain the previous slot while the next entry keeps filling the other. */
     HYBM_AICORE_KERNEL void PushSingle(__gm__ uint8_t *src, __gm__ uint8_t *dst, uint32_t len)
     {
         if (staged_) {
@@ -107,7 +99,6 @@ private:
         turn_ ^= 1;
     }
 
-    /* Issue one slot's GM->UB copy-in. */
     HYBM_AICORE_KERNEL void StageSlot(uint32_t slot, __gm__ uint8_t *src, uint32_t len)
     {
         auto &que = (slot == 0) ? queA_ : queB_;
@@ -121,7 +112,6 @@ private:
         que.EnQue(local);
     }
 
-    /* Drain the pending slot (waits only its own copy-in) and issue copy-out. */
     HYBM_AICORE_KERNEL void CommitPending()
     {
         auto &que = ((turn_ ^ 1) == 0) ? queA_ : queB_;

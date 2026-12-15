@@ -42,7 +42,6 @@
             return RET;                        \
         }                                      \
     } while (0)
-// if ARGS is false, print error
 #define SM_ASSERT_RETURN(ARGS, RET)              \
     do {                                         \
         if (__builtin_expect(!(ARGS), 0) != 0) { \

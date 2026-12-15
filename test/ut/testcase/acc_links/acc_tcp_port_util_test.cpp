@@ -105,6 +105,4 @@ TEST_F(AccTcpPortUtilTest, RepeatedCallReleasesOldFd)
         ASSERT_GT(port, K_PORT_ZERO);
         ASSERT_GE(sockfd_, 0);
     }
-    // if old fds leaked across iterations, fd table would exhaust and a later
-    // socket() would fail; the loop passing proves no fd leak.
 }

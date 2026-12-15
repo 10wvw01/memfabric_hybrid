@@ -28,15 +28,12 @@
 
 namespace ock {
 namespace acc {
-/**
- * @brief Options of worker
- */
 struct AccTcpWorkerOptions {
-    uint16_t pollingTimeoutMs = UNO_500; /* poll/epoll timeout */
-    uint16_t index = 0;                  /* index of the worker */
-    int16_t cpuId = -1;                  /* cpu id for bounding */
-    int16_t threadPriority = -1;         /* thread nice */
-    std::string name_ = "AccWrk";        /* worker name */
+    uint16_t pollingTimeoutMs = UNO_500;
+    uint16_t index = 0;
+    int16_t cpuId = -1;
+    int16_t threadPriority = -1; /* thread nice */
+    std::string name_ = "AccWrk";
 
     inline std::string ToString() const
     {

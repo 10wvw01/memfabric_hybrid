@@ -108,7 +108,6 @@ Result DlHccpApi::LoadLibrary()
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM_ALT(gRaSocketInit, raSocketInitFunc, raHandle, "ra_socket_init", "RaSocketInit");
     DL_LOAD_SYM_ALT(gRaInit, raInitFunc, raHandle, "ra_init", "RaInit");
     DL_LOAD_SYM_ALT_OPTIONAL(gRaDeinit, raDeinitFunc, raHandle, "ra_deinit", "RaDeinit");

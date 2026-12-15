@@ -159,10 +159,10 @@ protected:
     AccTcpLink(int fd, const std::string &ipPort, uint32_t id) : fd_(fd), id_(id), ipPort_(ipPort) {}
 
 protected:
-    int established_ = 0;      /* if the connection is ok */
-    int fd_ = -1;              /* fd of the link */
-    uint64_t upCtx_ = 0;       /* up context */
-    const uint32_t id_;        /* id */
+    int established_ = 0;
+    int fd_ = -1;
+    uint64_t upCtx_ = 0;
+    const uint32_t id_;
     const std::string ipPort_; /* peer ip and port */
 
     friend class AccTcpWorker;
@@ -232,7 +232,6 @@ protected:
     AccTcpLinkComplex(int fd, const std::string &ipPort, uint32_t id) : AccTcpLink(fd, ipPort, id) {}
 };
 
-/* inline functions of AccTcpLink */
 inline void AccTcpLink::UpCtx(uint64_t context)
 {
     upCtx_ = context;

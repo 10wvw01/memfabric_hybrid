@@ -13,13 +13,6 @@
 #ifndef LATENCY_STATS_WINDOW_SAMPLER_H
 #define LATENCY_STATS_WINDOW_SAMPLER_H
 
-/*
- * window_sampler.h - Time-windowed snapshot storage and background sampler thread.
- * WindowSampler<T> stores timestamped snapshots and supports diff/range queries within
- * a sliding window. PercentileWindowSampler merges in-window GlobalPercentile snapshots.
- * SamplerThread runs registered callbacks every ~1s (SAMPLE_SLEEP_STEPS x 100ms).
- */
-
 #include <mutex>
 #include <cstdint>
 #include <ctime>
@@ -42,7 +35,6 @@ constexpr time_t PRUNE_BUFFER_SEC = 60;
 constexpr int32_t SAMPLE_SLEEP_USEC = 100000;
 constexpr int32_t SAMPLE_SLEEP_STEPS = 10;
 
-/* Monotonic clock in microseconds; used for snapshot timestamps and window boundaries. */
 inline int64_t NowUs()
 {
     struct timespec ts;
@@ -50,7 +42,6 @@ inline int64_t NowUs()
     return static_cast<int64_t>(ts.tv_sec) * USEC_PER_SEC + ts.tv_nsec / NSEC_PER_USEC;
 }
 
-/* Data snapshot tagged with a microsecond timestamp for window queries. */
 template<typename T>
 struct TimedSample {
     T data;
@@ -59,10 +50,6 @@ struct TimedSample {
     TimedSample() : data(), timeUs(0) {}
 };
 
-/*
- * Time-windowed snapshot store. Stores TimedSample<T> history; old entries beyond
- * (windowSize_ + PRUNE_BUFFER_SEC) are auto-pruned. T must support Diff().
- */
 template<typename T>
 class WindowSampler {
 public:
@@ -70,7 +57,6 @@ public:
         : windowSize_(windowSizeSec > 0 ? windowSizeSec : DEFAULT_WINDOW_SIZE_SEC)
     {}
 
-    /* Store a new snapshot with the current timestamp. */
     void TakeSnapshot(const T &data)
     {
         TimedSample<T> snap;
@@ -112,13 +98,11 @@ public:
         return true;
     }
 
-    /* GetWindowDiff: use the default windowSize_ configured at construction. */
     bool GetWindowDiff(TimedSample<T> *result)
     {
         return GetWindowDiff(windowSize_, result);
     }
 
-    /* GetLatest: return the most recent snapshot data, or false if empty. */
     bool GetLatest(T *result)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -129,7 +113,6 @@ public:
         return true;
     }
 
-    /* Return all snapshots within windowSec (used for max-latency queries). */
     std::vector<TimedSample<T>> GetSamplesInWindow(time_t windowSec)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -149,7 +132,6 @@ public:
     }
 
 private:
-    /* Remove entries older than windowSize_ + PRUNE_BUFFER_SEC. */
     void PruneOld()
     {
         int64_t cutoffUs = NowUs() - static_cast<int64_t>(windowSize_ + PRUNE_BUFFER_SEC) * USEC_PER_SEC;
@@ -158,22 +140,17 @@ private:
         }
     }
 
-    time_t windowSize_;                  /* configured window duration in seconds */
-    std::deque<TimedSample<T>> history_; /* chronological snapshot series */
-    std::mutex mutex_;                   /* protects history_ */
+    time_t windowSize_;
+    std::deque<TimedSample<T>> history_;
+    std::mutex mutex_; /* protects history_ */
 };
 
-/*
- * Percentile-specific window sampler. TakeSnapshot() calls FlushAllToGlobal() on the
- * aggregator; GetPercentile() merges in-window snapshots into a CombinedPercentile.
- */
 class PercentileWindowSampler {
 public:
     PercentileWindowSampler(TlsPercentileAggregator &agg, time_t windowSec)
         : agg_(agg), windowSec_(windowSec > 0 ? windowSec : DEFAULT_WINDOW_SIZE_SEC)
     {}
 
-    /* Flush all TLS data to global, capture snapshot, and store in history. */
     void TakeSnapshot()
     {
         GlobalPercentile snap;
@@ -189,7 +166,6 @@ public:
         PruneOld();
     }
 
-    /* Query percentile by merging all in-window GlobalPercentile snapshots. */
     uint32_t GetPercentile(double ratio)
     {
         CombinedPercentile combined;
@@ -203,7 +179,6 @@ public:
         return combined.GetPercentile(ratio);
     }
 
-    /* GetSamplesInWindow: return raw GlobalPercentile snapshots within the window. */
     std::vector<GlobalPercentile> GetSamplesInWindow()
     {
         std::lock_guard<std::mutex> guard(historyMutex_);
@@ -226,17 +201,13 @@ private:
         }
     }
 
-    TlsPercentileAggregator &agg_;                      /* reference to the TLS percentile aggregator */
-    time_t windowSec_;                                  /* window duration in seconds */
-    std::deque<TimedSample<GlobalPercentile>> history_; /* snapshot history */
-    std::mutex historyMutex_;                           /* protects history_ for read queries */
-    std::mutex mutex_;                                  /* protects flush operation */
+    TlsPercentileAggregator &agg_;
+    time_t windowSec_;
+    std::deque<TimedSample<GlobalPercentile>> history_;
+    std::mutex historyMutex_; /* protects history_ for read queries */
+    std::mutex mutex_;        /* protects flush operation */
 };
 
-/*
- * Background thread running registered samplers every ~1s. Sleeps in SAMPLE_SLEEP_STEPS
- * x 100ms intervals, checking stop_ between sleeps for responsive shutdown.
- */
 class SamplerThread {
 public:
     SamplerThread() : running_(false), stop_(false) {}
@@ -252,7 +223,6 @@ public:
         return instance;
     }
 
-    /* Start: launch the sampling thread. Mutex-protected; no-op if already running. */
     void Start()
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -264,7 +234,6 @@ public:
         thread_ = std::thread([this]() { RunLoop(); });
     }
 
-    /* Stop: signal the thread to stop and wait for it to join. */
     void Stop()
     {
         if (!running_) {
@@ -277,7 +246,6 @@ public:
         running_ = false;
     }
 
-    /* AddSampler: register a sampler function to be called each iteration. */
     void AddSampler(std::function<void()> fn)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -285,7 +253,6 @@ public:
     }
 
 private:
-    /* Main loop: execute all samplers, then sleep in steps with stop_ checks. */
     void RunLoop()
     {
         while (!stop_) {
@@ -304,8 +271,8 @@ private:
     std::thread thread_;
     bool running_;
     bool stop_;
-    std::mutex mutex_;                            /* protects samplers_ list */
-    std::vector<std::function<void()>> samplers_; /* registered sampler functions */
+    std::mutex mutex_; /* protects samplers_ list */
+    std::vector<std::function<void()>> samplers_;
 };
 
 } /* namespace mf */

@@ -199,7 +199,6 @@ public:
             layout::RowMajor layoutUbInput{actualTileShape, ubTileStride};
 
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(0);
-            // continue swiglu computing here and then quant
             copyGmToUbInput(ubInput, gmTileInput, layoutUbInput, layoutGmTileInput);
             copyGmToUbInput(ubInputRightHalf, gmTileInput[params.layoutInput.shape(1) >> 1], layoutUbInput,
                             layoutGmTileInput);
@@ -317,7 +316,6 @@ private:
 
 __aicore__ inline static void EncreaseSyncFlag(__gm__ uint8_t *flagAddr, uint8_t idx)
 {
-    // flag++, like set flag
     AscendC::PipeBarrier<PIPE_ALL>();
     AscendC::GlobalTensor<uint8_t> global;
     if constexpr (g_coreType == AscendC::AIV) {
@@ -341,7 +339,6 @@ __aicore__ inline static void EncreaseSyncFlag(__gm__ uint8_t *flagAddr, uint8_t
 
 __aicore__ inline static void CheckSyncFlag(__gm__ uint8_t *flagAddr, uint8_t idx, uint32_t target)
 {
-    //  check flag, like wait flag
     AscendC::PipeBarrier<PIPE_ALL>();
     AscendC::GlobalTensor<uint8_t> global;
     if constexpr (g_coreType == AscendC::AIV) {
@@ -465,9 +462,7 @@ public:
 
     using XType = ExpandXType;
 
-    // Parameters structure
     struct Params {
-        // Data members
         GemmCoord problemShape;
         uint32_t problemCount;
         __gm__ ElementGroupList_ *ptrGroupList;
@@ -519,7 +514,6 @@ public:
         uint32_t topK;
         uint32_t tokenLen;
         uint32_t shareN;
-        // Methods
         CATLASS_DEVICE
         Params() {}
 
@@ -566,7 +560,6 @@ public:
         {}
     };
 
-    // Methods
     CATLASS_DEVICE
     GroupedMatmulSliceMPerTokenDequantSwigluQuantMultiStageWorkspace() {}
 
@@ -619,7 +612,6 @@ public:
         if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
             shareQuantCoreNum = recvCoreNum;
         }
-        // Setup zbal context from params (replaces HCCL GetHcclContext)
         auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(params.epMetaGM);
         zbalContext_.comm = epComm;
         zbalContext_.dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
@@ -638,7 +630,6 @@ public:
         zbalContext_.stateWindowBase = zbalContext_.dataWindowBase + zbalContext_.dataWindowSize;
         statusDataSpaceGm = (GM_ADDR)(zbalContext_.stateWindowBase);
 
-        // state of cv flag
         AscendC::GlobalTensor<int32_t> selfDataStatusTensor;
         selfDataStatusTensor.SetGlobalBuffer((__gm__ int32_t *)(statusDataSpaceGm + STATE_WIN_OFFSET));
         __asm__ __volatile__("");
@@ -658,7 +649,6 @@ public:
         BlockScheduler blockScheduler;
         BlockMmad blockMmad(resource);
 
-        // Represent the full gm
         AscendC::GlobalTensor<ElementA> gmA;
         AscendC::GlobalTensor<ElementB> gmB;
         if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
@@ -695,7 +685,6 @@ public:
             blockScheduler.Update(inGroupProblemShape, MakeCoord(L1TileShape::M, L1TileShape::N));
             uint32_t coreLoops = blockScheduler.GetCoreLoops();
 
-            // Determine the starting loopIdx of the current core under the current groupIdx
             uint32_t startLoopIdx = ((aicIdx < startCoreIdx) ? (aicIdx + aicNum) : aicIdx) - startCoreIdx;
             // wait AIV quantize needed tokens
             AscendC::GlobalTensor<int32_t> shareQuantTokenStateTensor;
@@ -704,9 +693,7 @@ public:
                 (__gm__ int32_t *)(statusDataSpaceGm + SHARE_QUANT_SOFT_SYNC_OFFSET));
             uint32_t expected = waitFlagCount * vToCFlag;
             WaitGroupTokenNumReady(shareQuantTokenStateTensor, expected);
-            // Loop through the matmul of each groupIdx
             for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += aicNum) {
-                // Compute block location
                 GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
                 GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
@@ -721,7 +708,6 @@ public:
                 }
                 Callback callbackAfterFixpipe = MakeCallback(&aicSetFunc1);
 
-                // Compute initial location in logical coordinates
                 MatrixCoord offsetA{blockCoord.m() * L1TileShape::M, blockCoord.k() * L1TileShape::K};
                 MatrixCoord offsetB{blockCoord.k() * L1TileShape::K, blockCoord.n() * L1TileShape::N};
                 MatrixCoord offsetC{(stageId * aicNum + aicIdx) * L1TileShape::M, 0};
@@ -729,7 +715,6 @@ public:
                 int64_t gmOffsetB = layoutB.GetOffset(offsetB);
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
 
-                // Compute block-scoped matrix multiply-add
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad(gmA[gmOffsetA], layoutA, gmB[gmOffsetB], layoutB, gmC[gmOffsetC], layoutC,
                               actualBlockShape, callbackBeforeFixpipe, callbackAfterFixpipe);
@@ -770,11 +755,8 @@ public:
             blockScheduler.Update(inGroupProblemShape, MakeCoord(L1TileShape::M, L1TileShape::N));
             uint32_t coreLoops = blockScheduler.GetCoreLoops();
 
-            // Determine the starting loopIdx of the current core under the current groupIdx
             uint32_t startLoopIdx = ((aicIdx < startCoreIdx) ? (aicIdx + aicNum) : aicIdx) - startCoreIdx;
-            // Loop through the matmul of each groupIdx
             for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += aicNum) {
-                // Compute block location
                 GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
                 GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
@@ -789,7 +771,6 @@ public:
                 }
                 Callback callbackAfterFixpipe = MakeCallback(&aicSetFunc1);
 
-                // Compute initial location in logical coordinates
                 MatrixCoord offsetA{blockCoord.m() * L1TileShape::M, blockCoord.k() * L1TileShape::K};
                 MatrixCoord offsetB{blockCoord.k() * L1TileShape::K, blockCoord.n() * L1TileShape::N};
                 MatrixCoord offsetC{(stageId * aicNum + aicIdx) * L1TileShape::M, 0};
@@ -797,7 +778,6 @@ public:
                 int64_t gmOffsetB = layoutB.GetOffset(offsetB);
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
 
-                // Compute block-scoped matrix multiply-add
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad(gmA[gmGroupOffsetA + gmOffsetA], layoutA, gmB[gmGroupOffsetB + gmOffsetB], layoutB,
                               gmC[gmOffsetC], layoutC, actualBlockShape, callbackBeforeFixpipe, callbackAfterFixpipe);
@@ -865,7 +845,6 @@ public:
     CATLASS_DEVICE
     void CalExpandxIdx(int32_t dstExpertId, uint32_t tokenIndex, int32_t &curExpertCnt, int64_t ubOffset)
     {
-        // calculate index in remote
         int64_t subUbOffset = ubOffset;
         AscendC::LocalTensor<int32_t> dstExpIdTensor_ = (resource.ubBuf.template GetBufferByByte<int32_t>(ubOffset));
         subUbOffset += LOOP_TMP_SIZE;
@@ -1223,7 +1202,6 @@ public:
             (__gm__ int32_t *)(statusDataSpaceGm + SHARE_QUANT_SOFT_SYNC_OFFSET));
         AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(0);
         AscendC::SetAtomicAdd<int32_t>();
-        // Atomic add
         AscendC::DataCopy(shareQuantTokenStateTensor, tmpLocalTensor, INT32_COUNT_PER_BLOCK);
         AscendC::SetAtomicNone();
         AscendC::PipeBarrier<PIPE_ALL>();
@@ -1286,7 +1264,6 @@ public:
     CATLASS_DEVICE
     void GetCumSum(int32_t startRankId, int32_t recvExpertNum, int64_t ubOffset)
     {
-        // calculate token index in output tensor
         int64_t subUbOffset = ubOffset;
         uint32_t recStatusNumPerCore = expertCntUp;
         AscendC::LocalTensor<int32_t> statusTensor_ = resource.ubBuf.template GetBufferByByte<int32_t>(subUbOffset);
@@ -1534,7 +1511,6 @@ public:
                 gmScalePtr = gmScale;
             }
             for (uint32_t groupIdx = 0; groupIdx < localExpertNum; ++groupIdx) {
-                // just like AIC
                 groupTokenNumStateTensor.SetGlobalBuffer(
                     (__gm__ int32_t *)(statusDataSpaceGm + GROUP_TOKEN_NUM_OFFSET) + groupIdx * GROUP_INFO_SIZE);
                 while (true) {
@@ -1655,12 +1631,6 @@ public:
         hCommuSize = hOutSize + scaleParamPad;              // local buffer size (unchanged for QuantToken compat)
         quantStride = CEIL_UP(hOutSize + QUANT_SCALE_SIZE); // 32B aligned for DataCopy
         totalExperts = epRankSize * moeExpertNumPerRank;
-        // Pull-mode dispatch: compute metadata slot layout dynamically.
-        // State window usage (within [128KB, 256KB)):
-        //   DISPATCH_FLAGS_OFFSET (128K) → "data ready" flags [epRankSize * 32B]
-        //   dispatchSlotsOffset_          → per-rank metadata slots [epRankSize * metaSlotSize_]
-        // Each flag slot uses INT32_COUNT_PER_BLOCK * sizeof(uint32_t) = 32B for
-        // cross-NPU 32B-aligned DataCopy compatibility.
         dispatchFlagsSize_ = epRankSize * INT32_COUNT_PER_BLOCK * sizeof(uint32_t);
         dispatchSlotsOffset_ = DISPATCH_FLAGS_OFFSET + dispatchFlagsSize_;
         // Each per-rank metadata slot holds raw per-expert counts only,
@@ -1679,7 +1649,6 @@ public:
 
         stateOffset = STATE_OFFSET;
         expertPerSizeOnWin = maxAxisBs * tokenLength * sizeof(XType);
-        // Setup zbal context from params (replaces HCCL GetHcclContext)
         auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(params.epMetaGM);
         zbalContext_.comm = epComm;
         zbalContext_.dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
@@ -1702,7 +1671,6 @@ public:
     CATLASS_DEVICE
     void AivInitState()
     {
-        // state of data sapce
         AscendC::GlobalTensor<int32_t> selfDataStatusTensor;
         selfDataStatusTensor.SetGlobalBuffer((__gm__ int32_t *)(statusDataSpaceGm + STATE_WIN_OFFSET));
         __asm__ __volatile__("");
@@ -1720,7 +1688,6 @@ public:
                                           AscendC::DcciDst::CACHELINE_OUT>(selfDataStatusTensor[aivIdx * UB_ALIGN]);
         __asm__ __volatile__("");
 
-        // state of cv flag
         __asm__ __volatile__("");
         AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                           AscendC::DcciDst::CACHELINE_OUT>(
@@ -1800,7 +1767,6 @@ public:
             }
         }
         if (aivIdx == aiCoreGroupNum * subBlockNum - 1) {
-            // clean
             AscendC::GlobalTensor<int32_t> groupTokenNumStateTensor;
             groupTokenNumStateTensor.SetGlobalBuffer((__gm__ int32_t *)(statusDataSpaceGm + GROUP_TOKEN_NUM_OFFSET));
             AscendC::LocalTensor<int32_t> tmpZeroLocalTensor = resource.ubBuf.template GetBufferByByte<int32_t>(512);
@@ -1817,7 +1783,6 @@ public:
         }
 
         if (isRecvCore && recvCoreIdx == (recvCoreNum - 1)) {
-            // record token count for each local expert
             AscendC::GlobalTensor<int64_t> expertTokenNumsOutGMTensor_;
             expertTokenNumsOutGMTensor_.SetGlobalBuffer((__gm__ int64_t *)(ptrGroupList));
             AscendC::GlobalTensor<int32_t> sendCountsGlobal;
@@ -1852,14 +1817,11 @@ public:
         }
     }
 
-    // === Pull-mode dispatch (DEEP_FUSE): LocalQuant → PublishMeta → RemoteRead ===
-
     // Quantize all tokens, partitioned by EXPERT across AIV cores.
     // Writes to gmQuantWorkspace_ contiguously by expert: [exp0 tokens...][exp1 tokens...]
     CATLASS_DEVICE void LocalQuantFunc(GM_ADDR gmX, GM_ADDR gmExpertIds, GM_ADDR gmMoeSmoothScales,
                                        GM_ADDR gmEpSendCount, GM_ADDR gmExpandIdx, GM_ADDR gmQuantWs)
     {
-        // Expert range for this core: partition totalExperts across aivNum cores.
         uint32_t expertPerCore = totalExperts / aivNum;
         uint32_t remExp = totalExperts % aivNum;
         uint32_t startExpert = expertPerCore * aivIdx;
@@ -1878,7 +1840,6 @@ public:
         // gmEpSendCount is written directly per expert range (no zeroing
         // or atomic-add needed — each expert is owned by exactly one core).
 
-        // Load ALL expert IDs into member tensor (used by CalExpandxIdx).
         AscendC::GlobalTensor<int32_t> eidGm;
         eidGm.SetGlobalBuffer((__gm__ int32_t *)gmExpertIds);
         AscendC::DataCopyExtParams cpAll = {1, static_cast<uint32_t>(expertIdsCnt * sizeof(int32_t)), 0, 0, 0};
@@ -1889,7 +1850,6 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
         uint32_t eidUbAllSize = CEIL_UP(expertIdsCnt * sizeof(int32_t));
 
-        // Phase 1: count tokens for THIS core's experts + atomic-add to gmEpSendCount.
         AscendC::LocalTensor<uint32_t> ubCnt = resource.ubBuf.template GetBufferByByte<uint32_t>(eidUbAllSize);
         // DataCopy requires calCount*sizeof(T) 32B-aligned — pad to multiple of 8.
         uint32_t alignedExperts = CEIL(totalExperts, INT32_COUNT_PER_BLOCK) * INT32_COUNT_PER_BLOCK;
@@ -1905,12 +1865,8 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(0);
         AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(0);
 
-        // Direct-write per-core counts to disjoint expert ranges.
-        // Each expert is owned by exactly one core, so no atomic-add needed.
         // Copy counts to a 32B-aligned temp buffer first — ubCntI32[startExpert]
         // may not be 32B-aligned when startExpert is not a multiple of 8.
-        // Push-mode avoids this because its TPipe-allocated sendCountLocalTensor_
-        // rows are naturally 32B-aligned.
         AscendC::GlobalTensor<int32_t> epSendGm;
         epSendGm.SetGlobalBuffer((__gm__ int32_t *)gmEpSendCount);
         {
@@ -1944,7 +1900,6 @@ public:
             }
         }
 
-        // Phase 2: token-based quant + write (like original SendToMoeExprt).
         // Contiguous token range → contiguous expandIdx buffer → single DataCopyPad.
         uint32_t tokPerCore = expertIdsCnt / aivNum;
         uint32_t rem = expertIdsCnt % aivNum;
@@ -1964,7 +1919,6 @@ public:
         AscendC::GlobalTensor<int32_t> expIdxGm;
         expIdxGm.SetGlobalBuffer((__gm__ int32_t *)gmExpandIdx);
 
-        // UB layout for quant double-buffer.
         AscendC::LocalTensor<XType> xInT[BUFFER_NUM];
         AscendC::LocalTensor<int8_t> yOutT[BUFFER_NUM];
         xInT[0] = resource.ubBuf.template GetBufferByByte<XType>(qUbOff);
@@ -2018,7 +1972,6 @@ public:
                 }
                 AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(evt);
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(evt);
-                // CalExpandxIdx for expandIdx (global within-expert position).
                 int32_t curPos = 0;
                 CalExpandxIdx(dstEid, sTok + t, curPos, qUbOff);
 
@@ -2029,7 +1982,6 @@ public:
                 // RemoteReadFunc adds earlier-rank offset to match.
                 uint32_t wOff = (expBaseUb.GetValue((uint32_t)dstEid) + (uint32_t)curPos) * quantStride;
 
-                // Buffer expandIdx (contiguous by local token index t).
                 expIdxUb.SetValue(t, curPos);
 
                 AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(0);
@@ -2049,7 +2001,6 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(1);
         AscendC::PipeBarrier<PIPE_ALL>();
 
-        // Batch-flush expandIdx like expertCountTensor (contiguous range).
         AscendC::DataCopyExtParams expIdxParams = {1U, static_cast<uint32_t>(tokPerCore * sizeof(uint32_t)), 0U, 0U,
                                                    0U};
         AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(0);
@@ -2057,7 +2008,6 @@ public:
         AscendC::DataCopyPad(expIdxGm[sTok], expIdxUb, expIdxParams);
     }
 
-    // Poll completion flags from state window metadata slots.
     // PublishMetaFunc embeds metaCompleteFlag at totalExperts so flag and
     // counts travel in one MTE3 write (no HCCS reorder race).
     CATLASS_DEVICE void WaitMetaReady()
@@ -2098,8 +2048,6 @@ public:
         uint32_t metaDwords = metaSlotSize_ / sizeof(uint32_t);
         AscendC::LocalTensor<uint32_t> cntUb = resource.ubBuf.template GetBufferByByte<uint32_t>(0);
 
-        // Bulk-read gmEpSendCount via DataCopy (replaces per-element scalar loop).
-        // Invalidate the cache-line range first so MTE2 sees the atomic-add results.
         {
             uint32_t nLines = (countsDwords * sizeof(uint32_t) + 63) / 64 + 1;
             for (uint32_t i = 0; i < nLines; i++) {
@@ -2113,7 +2061,6 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
 
-        // Fill remaining slot fields: flag + GVA, then zero pad to metaDwords.
         cntUb.SetValue(totalExperts, metaCompleteFlag);
         {
             uint64_t qGva = reinterpret_cast<uint64_t>(gmQuantWs);
@@ -2185,7 +2132,6 @@ public:
 
     CATLASS_DEVICE void RemoteReadFunc(GM_ADDR gmX1, GM_ADDR gmX1Scale, GM_ADDR gmEpSendCount)
     {
-        // Partition remote ranks across recv cores.
         uint32_t recvCoreNumPerGroup = recvCoreNum;
         uint32_t recvRankNumPerCoreVal = epRankSize / recvCoreNumPerGroup;
         uint32_t remainderRankNum = epRankSize % recvCoreNumPerGroup;
@@ -2215,7 +2161,6 @@ public:
             metaSlotDwords = metaSlotSize_ / sizeof(uint32_t);
             metaBytes = metaSlotSize_;
 
-            // Read all ranks' metadata slots into UB (MTE2 DataCopyPad).
             metaCacheUb = resource.ubBuf.template GetBufferByByte<uint32_t>(subUbOffset);
             subUbOffset += CEIL_UP(epRankSize * metaSlotSize_);
 
@@ -2290,8 +2235,6 @@ public:
                 for (uint32_t r = startRank; r < endRank; r++) {
                     uint32_t rowBase = r * metaSlotDwords;
                     uint32_t tokenCount = metaCacheUb.GetValue(rowBase + gEid);
-                    // startOffset from precomputed accumulator (avoids inner
-                    // sum-over-experts loop).  Advance for next groupId.
                     uint32_t startOffset = startOffUb.GetValue(r);
                     startOffUb.SetValue(r, startOffset + tokenCount);
 
@@ -2307,7 +2250,6 @@ public:
                         (static_cast<uint64_t>(metaCacheUb.GetValue(rowBase + totalExperts + 2)) << 32);
 
                     for (uint32_t t = 0; t < tokenCount;) {
-                        // Batch contiguous tokens in one HCCS read.
                         uint32_t batchSize = tokenCount - t;
                         if (batchSize > MAX_VECIN_TOKENS)
                             batchSize = MAX_VECIN_TOKENS;
@@ -2326,11 +2268,9 @@ public:
                         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(0);
                         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(0);
 
-                        // Write each token in the batch to X1 / X1Scale.
                         // Construct explicit VECIN LocalTensor views at each
                         // token's offset — DataCopy via operator[] on a
                         // VECIN-position tensor produces incorrect results.
-                        // Enqueue all MTE3 writes then fence once per batch.
                         for (uint32_t b = 0; b < batchSize; b++) {
                             uint32_t tokVOff = VECIN_READ_OFFSET + UB_ALIGN + b * quantStride;
                             AscendC::LocalTensor<int8_t> tokUb(AscendC::TPosition::VECIN, tokVOff, tokenLength);
@@ -2350,7 +2290,6 @@ public:
                 }
             }
 
-            // Notify AIC tokens ready for this expert group.
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::LocalTensor<int32_t> notifyUb = resource.ubBuf.template GetBufferByByte<int32_t>(subUbOffset);
             notifyUb.SetValue(CV_FLAG_INDEX, vToCFlag);
@@ -2406,7 +2345,6 @@ public:
                                    (GM_ADDR)params.gmShareX1Scale);
             }
         }
-        // === Pull-mode dispatch: LocalQuant → PublishMeta → RemoteRead ===
         LocalQuantFunc((GM_ADDR)params.gmX, (GM_ADDR)params.gmexpertIds, (GM_ADDR)params.gmMoeSmoothScales,
                        (GM_ADDR)params.gmEpSendCount, (GM_ADDR)params.gmExpandIdx, (GM_ADDR)params.gmQuantWorkspace);
         icache_preload(8);
@@ -2437,7 +2375,6 @@ public:
             RemoteReadFunc((GM_ADDR)params.ptrA, (GM_ADDR)params.ptrPerTokenScale, (GM_ADDR)params.gmEpSendCount);
         }
 
-        // Step 4: Comp (SwiGLU epilogue) — writes to gmSwigluOut/gmShareSwigluOut
         auto gmSwigluOutput = reinterpret_cast<__gm__ float *>(params.gmSwigluOut);
         auto gmShareSwigluOutput = reinterpret_cast<__gm__ float *>(params.gmShareSwigluOut);
         if (isSendCore) {
@@ -2456,7 +2393,6 @@ public:
         AscendC::PipeBarrier<PIPE_ALL>();
         uint32_t startCoreIdx = 0;
         if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
-            // dynamic quant
             totalTokenCount = axisBS;
             uint32_t n = params.shareN;
             uint32_t nOut = params.shareN / 2;
@@ -2488,7 +2424,6 @@ public:
             AscendC::PipeBarrier<PIPE_ALL>();
         }
         {
-            // dynamic quant
             AscendC::GlobalTensor<int32_t> sendCountsGlobal;
             sendCountsGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(params.gmEpSendCount));
             uint32_t lastIdx = localExpertNum * epRankSize - 1;
@@ -2568,12 +2503,10 @@ private:
     Arch::Resource<ArchTag> resource;
 
     AscendC::LocalTensor<int32_t> expertIdsTensor_;
-    // count info
     int32_t countPerRank[16]{0};
     int32_t curTokenIdx[16]{0};
     int32_t rankBeginIdx[16]{0};
 
-    // rank and expert info
     uint32_t epRankSize{0};
     uint32_t epRankId{0};
     uint32_t expertCntUp{0};
@@ -2581,17 +2514,15 @@ private:
     uint32_t moeExpertNumPerRank{0};
     uint32_t moeExpertNum{0};
 
-    // token info
     uint32_t hOutSize{0};
     uint32_t scaleParamPad{0};
     uint32_t hCommuSize{0};
     uint32_t quantStride{0};      // token stride in quant buffer: tokenLength + QUANT_SCALE_SIZE (no padding)
     uint32_t totalExperts{0};     // epRankSize * moeExpertNumPerRank
     uint32_t metaCompleteFlag{0}; // flipped per kernel call (0x3F800000 ↔ 0), used by PublishMetaFunc/WaitMetaReady
-    // Pull-mode dispatch: dynamic metadata slot layout (computed in AivInitParams).
-    uint64_t dispatchFlagsSize_{0};   // epRankSize * sizeof(uint32_t)
-    uint64_t dispatchSlotsOffset_{0}; // DISPATCH_FLAGS_OFFSET + dispatchFlagsSize_
-    uint64_t metaSlotSize_{0};        // CEIL_UP(totalExperts * sizeof(uint32_t)) = 32B-aligned  per-rank metadata slot
+    uint64_t dispatchFlagsSize_{0};
+    uint64_t dispatchSlotsOffset_{0};
+    uint64_t metaSlotSize_{0};
     uint32_t axisHCommu{0};
     uint32_t axisBS{0};
     uint32_t activeMaskBsCnt{0};
@@ -2600,15 +2531,13 @@ private:
     uint32_t expertIdsCnt{0};
     uint32_t tokenLength{0};
 
-    // state info
-    int32_t tokenFlag{0};   // token flag
-    int32_t vToCFlag{0};    // cv flag, decided by cvDataState
-    int32_t dataState{0};   // data space state
-    int32_t cvDataState{0}; // cv flag state
-    int32_t state{0};       // count flag state
+    int32_t tokenFlag{0};
+    int32_t vToCFlag{0}; // cv flag, decided by cvDataState
+    int32_t dataState{0};
+    int32_t cvDataState{0};
+    int32_t state{0}; // count flag state
     float sumTarget{0.0};
 
-    // memory info
     ZbalCommContext zbalContext_;
     GM_ADDR statusDataSpaceGm;
     uint32_t stateOffset{0};
@@ -2618,11 +2547,10 @@ private:
 
     int64_t ubOffset;
 
-    // core info
     bool isSendCore{false};
     bool isRecvCore{false};
-    bool isCompCore{false};       // calculate deq_swiglu
-    bool isShareQuantCore{false}; // calculate share quant
+    bool isCompCore{false}; // calculate deq_swiglu
+    bool isShareQuantCore{false};
     uint32_t aiCoreGroupNum{0};
     uint32_t aiCoreGroupIdx{0};
     uint32_t subBlockNum{0};
@@ -2681,9 +2609,7 @@ public:
     static constexpr uint32_t WORKSPACE_STAGES = WORKSPACE_STAGES_;
     using ElementGroupList = ElementGroupList_;
 
-    /// Parameters structure
     struct Params {
-        // Data members
         GemmCoord problemShape;
         uint32_t problemCount;
         __gm__ ElementGroupList_ *ptrGroupList;
@@ -2714,7 +2640,6 @@ public:
         GM_ADDR gmSwigluOut;
         uint32_t bs;
         uint32_t shareN;
-        // Methods
         CATLASS_DEVICE
         Params() {}
 
@@ -2747,7 +2672,6 @@ public:
         {}
     };
 
-    // Methods
     CATLASS_DEVICE
     GroupedMatmulSliceMPerTokenDequantSwigluQuantMultiStageWorkspaceWithShallowDispatch()
     {
@@ -2769,7 +2693,6 @@ public:
         BlockScheduler blockScheduler;
         BlockMmad blockMmad(resource);
 
-        // Represent the full gm
         AscendC::GlobalTensor<ElementA> gmA;
         AscendC::GlobalTensor<ElementB> gmB;
         // ZBAL: ptrB is a raw data pointer (not a ListTensorDesc from CANN opbuild).
@@ -2796,7 +2719,6 @@ public:
         uint32_t stageUsed = 0;
         uint32_t startCoreIdx = 0;
 
-        // Process shared expert first if enabled
         if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
             gmA.SetGlobalBuffer((__gm__ ElementA *)params.gmShareX1);
             gmB.SetGlobalBuffer((__gm__ ElementB *)params.ptrShareB);
@@ -2844,7 +2766,6 @@ public:
             startCoreIdx = (startCoreIdx + coreLoops) % coreNum;
         }
 
-        // Process routing experts
         gmA.SetGlobalBuffer(params.ptrA);
         // ZBAL: gmB was already set from params.ptrB in initialization.
         // Do NOT use gmBlistTensorDesc.GetDataPtr(0) — ptrB is raw data, not a ListTensorDesc.
@@ -2864,11 +2785,8 @@ public:
             blockScheduler.Update(inGroupProblemShape, MakeCoord(L1TileShape::M, L1TileShape::N));
             uint32_t coreLoops = blockScheduler.GetCoreLoops();
 
-            // Determine the starting loopIdx of the current core under the current groupIdx
             uint32_t startLoopIdx = ((coreIdx < startCoreIdx) ? (coreIdx + coreNum) : coreIdx) - startCoreIdx;
-            // Loop through the matmul of each groupIdx
             for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
-                // Compute block location
                 GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
                 GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
@@ -2880,7 +2798,6 @@ public:
                 }
                 Callback callbackAfterFixpipe = MakeCallback(&aicSetFuncList[stageId]);
 
-                // Compute initial location in logical coordinates
                 MatrixCoord offsetA{blockCoord.m() * L1TileShape::M, blockCoord.k() * L1TileShape::K};
                 MatrixCoord offsetB{blockCoord.k() * L1TileShape::K, blockCoord.n() * L1TileShape::N};
                 MatrixCoord offsetC{(stageId * coreNum + coreIdx) * L1TileShape::M, 0};
@@ -2888,7 +2805,6 @@ public:
                 int64_t gmOffsetB = layoutB.GetOffset(offsetB);
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
 
-                // Compute block-scoped matrix multiply-add
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad(gmA[gmGroupOffsetA + gmOffsetA], layoutA, gmB[gmGroupOffsetB + gmOffsetB], layoutB,
                               gmC[gmOffsetC], layoutC, actualBlockShape, callbackBeforeFixpipe, callbackAfterFixpipe);
@@ -2953,7 +2869,6 @@ public:
             AscendC::ListTensorDesc gmScaleListTensor;
             AscendC::GlobalTensor<int32_t> groupTokenNumStateTensor;
 
-            // Process shared expert first if enabled
             if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
                 uint32_t currentM = params.bs;
                 GemmCoord inGroupProblemShape{currentM, params.shareN, params.problemShape.k()};
@@ -3062,7 +2977,6 @@ public:
 
         Arch::CrossCoreBarrier<0x0, PIPE_MTE3>();
 
-        // Quantize shared expert output if enabled
         if constexpr (EXEC_FLAG & EXEC_FLAG_SHARED_EXPERT) {
             uint32_t quantRowOnce = 0;
             uint32_t shareNOut = params.shareN / 2;

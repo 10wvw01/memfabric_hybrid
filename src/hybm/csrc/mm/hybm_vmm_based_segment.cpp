@@ -61,7 +61,6 @@ Result HybmVmmBasedSegment::ValidateOptions() noexcept
         return BM_INVALID_PARAM;
     }
 
-    // check memory pool size upper limit
     uint64_t vaUpperLimit =
         (options_.scene == HYBM_SCENE_OFFLOAD) ? HYBM_OFFLOAD_VA_SIZE : (HYBM_GVM_MAX_POOL_SIZE - HYBM_OFFLOAD_VA_SIZE);
     if (options_.maxSize * options_.rankCnt > vaUpperLimit && !options_.enable56BitsGva) {
@@ -112,7 +111,7 @@ Result HybmVmmBasedSegment::UnReserveMemorySpace() noexcept
 {
     BM_LOG_INFO("UnReserveMemorySpace gva:" << reinterpret_cast<void *>(globalVirtualAddress_)
                                             << ", va:" << reinterpret_cast<void *>(localVirtualAddress_));
-    Unmap(); // do unmap, release all imported memory
+    Unmap();
 
     while (!slices_.empty()) {
         auto slice = slices_.begin()->second.slice;
@@ -639,7 +638,6 @@ Result HybmVmmBasedSegment::Mmap() noexcept
             if (gvaOnlyImports_.count({im.rankId, im.gva}) != 0) {
                 continue;
             }
-            // A2 device_rdma 跨机访问适配
             // The imported registration only records the GVA: device_rdma never accesses HVM_DVA, hence DVA/HVA are 0
             // 防止copy的时候地址被TransformVa转换，Transport就找不到 Lkey/Rkey
             auto memType = (options_.segType == HYBM_MST_HBM) ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
@@ -781,7 +779,6 @@ Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) n
         sdmaReachableRanks_.erase(rank);
     }
 
-    // remove imports_ infos for specified ranks
     imports_.erase(std::remove_if(imports_.begin(), imports_.end(),
                                   [&ranks](const HostSdmaExportInfo &info) {
                                       return std::find(ranks.begin(), ranks.end(), info.rankId) != ranks.end();

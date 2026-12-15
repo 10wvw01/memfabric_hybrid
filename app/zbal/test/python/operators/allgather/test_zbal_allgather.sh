@@ -35,7 +35,6 @@ function get_node_idx()
 export WORLD_SIZE=$WORLD_SIZE
 export TEST_TYPE=$TEST_TYPE
 export CURRENT_DIR=$CURRENT_DIR
-# export HCCL_OP_EXPANSION_MODE="AIV"
 
 rm -rf golden output profiling.hccl* profiling.zbal*
 mkdir -p golden output
@@ -59,6 +58,3 @@ else
         echo "run ${WORLD_SIZE} ranks process but IPs size is not match"
     fi
 fi
-
-# export ZBAL_ENABLE_GRAPH=1
-# torchrun --nproc-per-node $WORLD_SIZE --master-port 8777 ${CURRENT_DIR}/test_zbal_allgather_graph.py zbal --case_num $CASE_NUM --case_list $CASE_LIST

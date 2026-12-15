@@ -13,10 +13,10 @@ extern "C" {
  * @brief ptracer (i.e. performance tracer) interface for extension
  */
 typedef struct {
-    bool enabled;                                                                /* if the tracer enabled  */
-    void (*trace_begin)(uint32_t traceId, const char *traceName);                /* function hook to start recording */
-    void (*trace_end)(uint32_t traceId, const uint64_t diff, int32_t goodOrBad); /* function hook to stop recording */
-    uint64_t (*current_time_ns)();                                               /* function hook to get time in ns */
+    bool enabled;
+    void (*trace_begin)(uint32_t traceId, const char *traceName);
+    void (*trace_end)(uint32_t traceId, const uint64_t diff, int32_t goodOrBad);
+    uint64_t (*current_time_ns)(); /* function hook to get time in ns */
 } ptracer;
 
 extern ptracer g_tracer;

@@ -30,7 +30,6 @@ void DeviceInfoObserver::recordTrace(TraceAction action, int64_t addr, size_t si
     int32_t curr_device = -1;
     c10_npu::GetDevice(&curr_device);
     if (curr_device != device) {
-        // std::lock_guard<std::recursive_mutex> lock(mutex_);
         ZBAL_LOG_ERROR("Un-support cases on device A use device B sma pool");
     }
 
@@ -59,7 +58,6 @@ void DeviceInfoObserver::takeSnapshot(const std::vector<const DeviceBlock *> &al
     int32_t curr_device = -1;
     c10_npu::GetDevice(&curr_device);
     if (curr_device != device) {
-        // std::lock_guard<std::recursive_mutex> lock(mutex_);
         ZBAL_LOG_ERROR("Un-support cases on device A use device B sma pool");
     }
 
@@ -124,10 +122,8 @@ void DeviceInfoObserver::dumpSnapshotJson(int device, const std::string &output_
         return;
     }
 
-    // --- begin JSON ---
     o << "{\n";
 
-    // 1. process segments
     o << "    \"segments\": [\n";
     for (size_t i = 0; i < snapshot.seg_infos_.size(); ++i) {
         const auto &seg = snapshot.seg_infos_[i];
@@ -155,12 +151,11 @@ void DeviceInfoObserver::dumpSnapshotJson(int device, const std::string &output_
             o << "                }" << (j == seg.blocks_.size() - 1 ? "" : ",") << "\n";
             curr_addr += b.size_;
         }
-        o << "            ]\n"; // blocks end
+        o << "            ]\n";
         o << "        }" << (i == snapshot.seg_infos_.size() - 1 ? "" : ",") << "\n";
     }
-    o << "    ],\n"; // segments end
+    o << "    ],\n";
 
-    // 2. process traces
     static const std::map<TraceAction, std::string> action_map = {{TraceAction::ALLOC, "alloc"},
                                                                   {TraceAction::FREE_REQUESTED, "free_requested"},
                                                                   {TraceAction::FREE_COMPLETED, "free_completed"},
@@ -181,7 +176,7 @@ void DeviceInfoObserver::dumpSnapshotJson(int device, const std::string &output_
         o << "            \"stream\": " << (int64_t)te.stream_ << "\n";
         o << "        }" << (i == snapshot.trace_infos_.size() - 1 ? "" : ",") << "\n";
     }
-    o << "    ]]\n"; // device_traces end
+    o << "    ]]\n";
 
     o << "}\n";
     o.close();

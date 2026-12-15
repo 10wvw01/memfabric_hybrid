@@ -9,9 +9,6 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-# =============================================================================
-# collect_logs.sh - One-click log collection for troubleshooting
-# =============================================================================
 # Collects environment info and runtime logs into a single tar.gz archive:
 #   1. Environment: kernel/OS/HDK/CANN/memcache/memfabric/vLLM/vLLM Ascend/SGLang versions
 #   2. Logs:
@@ -30,11 +27,9 @@
 #
 # NOTE: Some log paths (Ascend logs, dmesg) may require root privileges to read.
 #       Review the archive for sensitive data (paths, hostnames) before sharing.
-# =============================================================================
 
 set -uo pipefail
 
-# ---- Constants --------------------------------------------------------------
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -59,7 +54,6 @@ readonly DEFAULT_LOG_HOURS=6
 # Archive top-level folder name.
 readonly ARCHIVE_PREFIX="memfabric_log"
 
-# ---- Options (mutable) -----------------------------------------------------
 OUTPUT_DIR="${DEFAULT_OUTPUT_DIR}"
 COLLECT_PLOG="y"
 COLLECT_DMESG="y"
@@ -67,7 +61,6 @@ MAX_SIZE_MB="${DEFAULT_MAX_SIZE_MB}"
 ASCEND_LOG_DIR="${ASCEND_PROCESS_LOG_PATH:-$DEFAULT_ASCEND_LOG_DIR}"
 LOG_HOURS="${DEFAULT_LOG_HOURS}"
 
-# ---- Helpers ---------------------------------------------------------------
 print_info()  { echo "[INFO]  $*"; }
 print_warn()  { echo -e "\e[33m[WARN]\e[0m  $*"; }
 print_error() { echo -e "\e[31m[ERROR]\e[0m $*"; }
@@ -185,7 +178,6 @@ print_pkg_version() {
     fi
 }
 
-# ---- Environment info collection -------------------------------------------
 print_env_section() {
     printf '\n%s\n%s\n' "$1" '----------------------------------------------------------------------------'
 }
@@ -340,7 +332,6 @@ collect_env_info() {
     print_ok "environment info -> $(basename "$out_file")"
 }
 
-# ---- Config file collection ------------------------------------------------
 collect_config_files() {
     local dest_dir="$1"
     mkdir -p "$dest_dir"
@@ -365,7 +356,6 @@ collect_config_files() {
     echo ""
 }
 
-# ---- Log directory collection ----------------------------------------------
 # Usage: collect_log_dir <source_dir> <dest_dir> <label> <summary_file> [--ptracer-dir <dir>]...
 collect_log_dir() {
     local src_dir="$1"
@@ -393,7 +383,6 @@ collect_log_dir() {
     fi
 }
 
-# ---- dmesg collection -------------------------------------------------------
 collect_dmesg() {
     local out_file="$1"
     local summary_file="$2"
@@ -428,7 +417,6 @@ collect_dmesg() {
     fi
 }
 
-# ---- Main -------------------------------------------------------------------
 main() {
     parse_args "$@"
 
@@ -451,13 +439,10 @@ main() {
     print_info "output archive will be: ${staging_dir}.tar.gz"
     echo ""
 
-    # 1. Environment info
     collect_env_info "${staging_dir}/env_info.txt"
 
-    # 2. Config files (bonus: useful for troubleshooting, contains only paths)
     collect_config_files "${staging_dir}/config"
 
-    # 3. Log directories
     echo ""
     collect_log_dir "$MEMFABRIC_LOG_DIR" "${staging_dir}/logs/memfabric_hybrid" "MemFabric logs" "$log_summary"
     collect_log_dir "$MEMCACHE_LOG_DIR" "${staging_dir}/logs/memcache_hybrid" "MemCache logs" "$log_summary"
@@ -470,7 +455,6 @@ main() {
         printf 'Ascend logs status: skipped by --no-plog\n\n' >> "$log_summary"
     fi
 
-    # 4. dmesg
     echo ""
     if [[ "$COLLECT_DMESG" == "y" ]]; then
         collect_dmesg "${staging_dir}/logs/dmesg.log" "$log_summary"
@@ -479,7 +463,6 @@ main() {
         printf 'Kernel logs status: skipped by --no-dmesg\n\n' >> "$log_summary"
     fi
 
-    # 5. Write a manifest with collection summary
     local manifest="${staging_dir}/MANIFEST.txt"
     {
         echo "MemCache Log Dump Manifest"
@@ -500,7 +483,6 @@ main() {
     } > "$manifest" 2>&1
     rm -f "$log_summary"
 
-    # 6. Create tar.gz archive
     echo ""
     print_info "creating archive ..."
     local archive="${staging_dir}.tar.gz"

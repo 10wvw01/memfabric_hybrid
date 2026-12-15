@@ -43,7 +43,7 @@ std::mutex initMutex;
 
 int32_t HybmGetInitDeviceId()
 {
-    return initedDeviceId; // userDeviceId
+    return initedDeviceId;
 }
 
 bool HybmHasInited()
@@ -228,12 +228,10 @@ HYBM_API int32_t hybm_gva_to_va(uint64_t gva, hybm_mem_type vaMemType, uint64_t 
         return BM_ERROR;
     }
 
-    // Validate memory type
     if (vaMemType >= HYBM_MEM_TYPE_BUTT) {
         BM_LOG_ERROR("invalid memory type: " << vaMemType);
         return BM_ERROR;
     }
-    // Determine output VA type based on memory type
     uint32_t outputType = vaMemType == HYBM_MEM_TYPE_DEVICE ? HVM_DVA : HVM_HVA;
     uint64_t convertedVa = HybmVaManager::GetInstance().TransformVa(gva, HVM_GVA, outputType);
     if (convertedVa == HVM_INVALID_VA) {

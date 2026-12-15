@@ -44,7 +44,6 @@ public:
      */
     void Release();
 
-    /* delete default copy constructor */
     AutoReleaseGroupId(const AutoReleaseGroupId &obj) = delete;
     AutoReleaseGroupId &operator=(const AutoReleaseGroupId &obj) = delete;
     AutoReleaseGroupId(AutoReleaseGroupId &&other) = delete;
@@ -94,14 +93,14 @@ private:
                                          std::vector<CommGroupExchangeInfo> &allInfo, uint32_t groupSize);
 
 private:
-    std::mutex mutex_;                                     /* mutex for guard */
-    const uint32_t maxGroupCount_;                         /* cap number of max group can be existed, in-mutable */
-    const uint16_t rankSize_;                              /* rank size of the group, in-mutable  */
-    const uint16_t rankId_;                                /* rank id in the group, in-mutable  */
-    const uint16_t workRankId_;                            /* rank id in world, in-mutable  */
-    uint16_t uniqueGroupId_ = UINT16_MAX;                  /* unique group id in the world */
-    const std::string groupName_;                          /* group name, in-mutable  */
-    std::vector<CommGroupExchangeInfo> gatheredGroupInfo_; /* allGathered info in the group */
+    std::mutex mutex_; /* mutex for guard */
+    const uint32_t maxGroupCount_;
+    const uint16_t rankSize_;
+    const uint16_t rankId_;
+    const uint16_t workRankId_;           /* rank id in world, in-mutable  */
+    uint16_t uniqueGroupId_ = UINT16_MAX; /* unique group id in the world */
+    const std::string groupName_;
+    std::vector<CommGroupExchangeInfo> gatheredGroupInfo_;
 };
 
 inline uint16_t AutoReleaseGroupId::Id() const noexcept

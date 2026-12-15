@@ -25,7 +25,6 @@
 #include "../../zbal_kernel_fused_deep_moe_comm.h"
 
 using namespace ZbalCam;
-// Use this to make a callback
 template<typename Func>
 CATLASS_DEVICE Callback MakeCallbackWithCall(Func *func)
 {
@@ -83,9 +82,7 @@ public:
     static constexpr uint32_t WORKSPACE_STAGES = WORKSPACE_STAGES_;
     using ElementGroupList = ElementGroupList_;
 
-    /// Parameters structure
     struct Params {
-        // Data members
         GemmCoord problemShape;
         uint32_t problemCount;
         __gm__ ElementGroupList_ *ptrGroupList;
@@ -114,7 +111,6 @@ public:
         GM_ADDR epMetaGM;
         void *combiner;
 
-        // Methods
         CATLASS_DEVICE
         Params() {}
 
@@ -145,7 +141,6 @@ public:
         {}
     };
 
-    // Methods
     CATLASS_DEVICE
     GroupedMatmulSliceMPerTokenDequantMultiStageWorkspace(uint32_t epRankId = 0)
     {
@@ -165,7 +160,6 @@ public:
     template<>
     CATLASS_DEVICE void operator()<AscendC::AIC>(Params const &params)
     {
-        // Setup zbal context and derive syncGmAddr from zbal state window (replaces HCCL GetHcclContext)
         auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(params.epMetaGM);
         zbalContext_.dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
         uint64_t totalMetaSize = epComm->sizeForExchangeAddress;
@@ -181,7 +175,6 @@ public:
         BlockScheduler blockScheduler;
         BlockMmad blockMmad(resource);
 
-        // Represent the full gm
         AscendC::GlobalTensor<ElementA> gmA;
         gmA.SetGlobalBuffer(params.ptrA);
         AscendC::GlobalTensor<ElementB> gmB;
@@ -223,12 +216,8 @@ public:
             blockScheduler.Update(inGroupProblemShape, MakeCoord(L1TileShape::M, L1TileShape::N));
             uint32_t coreLoops = blockScheduler.GetCoreLoops();
 
-            // Determine the starting loopIdx of the current core under the current
-            // groupIdx
             uint32_t startLoopIdx = ((coreIdx < startCoreIdx) ? (coreIdx + coreNum) : coreIdx) - startCoreIdx;
-            // Loop through the matmul of each groupIdx
             for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
-                // Compute block location
                 GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
                 GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
@@ -240,7 +229,6 @@ public:
                 }
                 Callback callbackAfterFixpipe = MakeCallbackWithCall2(&aicSetFuncList[stageId]);
 
-                // Compute initial location in logical coordinates
                 MatrixCoord offsetA{blockCoord.m() * L1TileShape::M, blockCoord.k() * L1TileShape::K};
                 MatrixCoord offsetB{blockCoord.k() * L1TileShape::K, blockCoord.n() * L1TileShape::N};
                 MatrixCoord offsetC{(stageId * coreNum + coreIdx) * L1TileShape::M, 0};
@@ -248,7 +236,6 @@ public:
                 int64_t gmOffsetB = layoutB.GetOffset(offsetB);
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
 
-                // Compute block-scoped matrix multiply-add
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad(gmA[gmGroupOffsetA + gmOffsetA], layoutA, gmB[gmGroupOffsetB + gmOffsetB], layoutB,
                               gmC[gmOffsetC], layoutC, actualBlockShape, callbackBeforeFixpipe, callbackAfterFixpipe);
@@ -282,11 +269,8 @@ public:
             blockScheduler.Update(inGroupProblemShape, MakeCoord(L1TileShape::M, L1TileShape::N));
             uint32_t coreLoops = blockScheduler.GetCoreLoops();
 
-            // Determine the starting loopIdx of the current core under the current groupIdx
             uint32_t startLoopIdx = ((coreIdx < startCoreIdx) ? (coreIdx + coreNum) : coreIdx) - startCoreIdx;
-            // Loop through the matmul of each groupIdx
             for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
-                // Compute block location
                 GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
                 GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
@@ -304,7 +288,6 @@ public:
                 }
                 Callback callbackAfterFixpipe = MakeCallbackWithCall(&aicSetFuncList[stageId]);
 
-                // Compute initial location in logical coordinates
                 MatrixCoord offsetA{blockCoord.m() * L1TileShape::M, blockCoord.k() * L1TileShape::K};
                 MatrixCoord offsetB{blockCoord.k() * L1TileShape::K, blockCoord.n() * L1TileShape::N};
                 MatrixCoord offsetC{(stageId * coreNum + coreIdx) * L1TileShape::M, 0};
@@ -312,7 +295,6 @@ public:
                 int64_t gmOffsetB = layoutB.GetOffset(offsetB);
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
 
-                // Compute block-scoped matrix multiply-add
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad(gmA[gmOffsetA], layoutA, gmB[gmOffsetB], layoutB, gmC[gmOffsetC], layoutC,
                               actualBlockShape, callbackBeforeFixpipe, callbackAfterFixpipe);
@@ -348,7 +330,6 @@ public:
     template<>
     CATLASS_DEVICE void operator()<AscendC::AIV>(Params const &params)
     {
-        // Setup zbal context and derive syncGmAddr from zbal state window
         auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(params.epMetaGM);
         zbalContext_.dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
         uint64_t totalMetaSize = epComm->sizeForExchangeAddress;
@@ -557,7 +538,6 @@ private:
         void Call() const
         {
             constexpr uint32_t waitValue = g_coreType == AscendC::AIC ? 0 : 1;
-            // wait flag
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::GlobalTensor<uint8_t> global;
             global.SetGlobalBuffer(ptr->syncGmAddr + stageId * GMM2::SOFT_SYNC_SPACE_SIZE * GMM2::CORE_NUM_PER_GROUP +
@@ -584,7 +564,6 @@ private:
         void Call2() const
         {
             constexpr uint32_t waitValue = g_coreType == AscendC::AIC ? 0 : 1;
-            // wait flag
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::GlobalTensor<uint8_t> global;
             global.SetGlobalBuffer(ptr->syncGmAddr + stageId * GMM2::SOFT_SYNC_SPACE_SIZE * GMM2::CORE_NUM_PER_GROUP);

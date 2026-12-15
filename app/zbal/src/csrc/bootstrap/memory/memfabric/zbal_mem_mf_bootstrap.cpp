@@ -25,7 +25,6 @@ ZResult MemFabricBoostrap::InitPreCheck() noexcept
         return Z_OK;
     }
 
-    /* verify basic options */
     auto result = MemBootstrap::VerifyOptions();
     if (result != Z_OK) {
         return result;
@@ -37,7 +36,6 @@ ZResult MemFabricBoostrap::InitPreCheck() noexcept
         return result;
     }
 
-    /* dl open mf library */
     result = DlMfApi::LoadLibrary(memFabricLibPath);
     if (result != Z_OK) {
         ZBAL_LOG_AND_SET_LAST_ERROR("Load library of MemFabric failed @ "
@@ -51,7 +49,6 @@ ZResult MemFabricBoostrap::InitPreCheck() noexcept
         return result;
     }
 
-    /* dlopen ascend library */
     result = DlCannApi::LoadLibrary(ascendLibPath);
     if (result != Z_OK) {
         ZBAL_LOG_AND_SET_LAST_ERROR("Load library of ascendcl failed @ " << ascendLibPath << ", error: " << result);
@@ -150,7 +147,6 @@ ZResult MemFabricBoostrap::CreateSHMSpace() noexcept
         return Z_INIT_BOOTSTRAP_FAILED;
     }
 
-    /* get symmetric memory space size */
     uint64_t spaceSize = 0;
     result = DlMfApi::SmemShmGetSymmetricSize(tmpShmHandle, spaceSize);
     if (result != Z_OK) {
@@ -169,7 +165,6 @@ ZResult MemFabricBoostrap::CreateSHMSpace() noexcept
     }
     ZBAL_LOG_DEBUG("Space size: " << spaceSize << ", actual device memory size: " << options_.totalMemSize);
 
-    /* get local GVA */
     shmHandle_ = tmpShmHandle;
     output_.gvaDevice = deviceGva;
     auto curGvaOffset = reinterpret_cast<uint64_t>(deviceGva) + options_.rankId * spaceSize;
@@ -224,16 +219,13 @@ void MemFabricBoostrap::UnInitialize() noexcept
         return;
     }
 
-    /* close the SHM handle */
     if (shmHandle_ != nullptr) {
         DlMfApi::SmemShmDestroy(shmHandle_, 0);
         shmHandle_ = nullptr;
     }
 
-    /* un-init MemFabric common stuff */
     DlMfApi::SmemUnInit();
 
-    /* clean up library */
     DlMfApi::CleanupLibrary();
 
     initialized_ = false;

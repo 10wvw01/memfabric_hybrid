@@ -42,8 +42,6 @@ protected:
     hybm_exchange_info exchangeInfo_;
 };
 
-// ==================== ExchangeInfoWriter Tests ====================
-
 TEST_F(ExInfoTransferTest, Writer_NullInfo_ReturnsError)
 {
     ExchangeInfoWriter writer(nullptr);
@@ -91,8 +89,6 @@ TEST_F(ExInfoTransferTest, Writer_AppendTemplate)
     EXPECT_EQ(writer.Append(pod), 0);
     EXPECT_EQ(exchangeInfo_.descLen, sizeof(TestPodType));
 }
-
-// ==================== ExchangeInfoReader Tests ====================
 
 TEST_F(ExInfoTransferTest, Reader_NullInfo_ReturnsError)
 {
@@ -228,8 +224,6 @@ TEST_F(ExInfoTransferTest, Reader_TestTemplate)
     EXPECT_EQ(readPod.a, 100U);
 }
 
-// ==================== Vector Append/Read Tests ====================
-
 TEST_F(ExInfoTransferTest, Writer_AppendVectorRoundTrip)
 {
     ExchangeInfoWriter writer(&exchangeInfo_);
@@ -278,8 +272,6 @@ TEST_F(ExInfoTransferTest, Reader_ReadVectorTruncatedPayload)
     std::vector<uint64_t> readBack;
     EXPECT_NE(reader.Read(readBack, 16U), 0);
 }
-
-// ==================== LiteralExInfoTranslater Tests ====================
 
 TEST_F(ExInfoTransferTest, LiteralSerializeDeserializeRoundTrip)
 {

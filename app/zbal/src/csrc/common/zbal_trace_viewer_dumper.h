@@ -36,13 +36,13 @@ enum TraceElementPhase {
 
 static const char TRACE_ELEMENT_PHASE_STR[TEP_BUTT] = {'B', 'E', 'X'};
 struct TraceElement {
-    const char *name = nullptr;      /* name of trace line */
-    const char *pid = nullptr;       /* pid of trace line */
-    const char *tid = nullptr;       /* tid of trace line */
-    TraceElementPhase phase = TEP_X; /* phase of trace line */
-    uint64_t ts = 0;                 /* timestamp of trace line */
-    uint64_t duration = 0;           /* duration of trace line */
-    std::vector<uint64_t> attrs;     /* extra attributes */
+    const char *name = nullptr;
+    const char *pid = nullptr;
+    const char *tid = nullptr;
+    TraceElementPhase phase = TEP_X;
+    uint64_t ts = 0;
+    uint64_t duration = 0;
+    std::vector<uint64_t> attrs;
 
     TraceElement(const char *n, const char *p, const char *t, uint64_t timestamp, uint64_t d)
         : name(n), pid(p), tid(t), ts(timestamp), duration(d)
@@ -144,7 +144,6 @@ private:
 
 ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::Open() noexcept
 {
-    /* already initialized */
     if (inited_) {
         return Z_OK;
     }
@@ -169,7 +168,6 @@ ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::Open() noexcept
         return Z_INVALID_PARAM;
     }
 
-    /* create file and append header */
     auto result = CreateFileWithBegin();
     if (result != Z_OK) {
         ZBAL_LOG_ERROR("Dir path @ " << dir_ << " create file failed.");
@@ -208,18 +206,14 @@ ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::CreateFileWithBegin() noexcep
 
 ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::CloseFileWithEnd() noexcept
 {
-    /* flush there is data in buffer */
     auto str = buffer_.str();
     if (str.length() > 0) {
-        /* write file and flush */
         fileStream_.write(str.c_str(), str.length());
         fileStream_.flush();
 
-        /* reset buffer */
         buffer_ = std::ostringstream();
     }
 
-    /* append end and flush file */
     fileStream_.write(TRACE_VIEW_FILE_END, strlen(TRACE_VIEW_FILE_END));
     fileStream_.flush();
     fileStream_.close();
@@ -234,7 +228,6 @@ ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::Append(const TraceElement &el
         return Z_OPEN_FILE_FAILED;
     }
 
-    /* don't append ',' for first line, other line we need to append ',' */
     if (!appendComma_) {
         appendComma_ = true;
         buffer_ << "\n";
@@ -248,11 +241,9 @@ ALWAYS_INLINE ZResult TraceViewerFormatFileWriter::Append(const TraceElement &el
         return Z_OK;
     }
 
-    /* write file and flush */
     fileStream_.write(str.c_str(), str.length());
     fileStream_.flush();
 
-    /* reset buffer */
     buffer_ = std::ostringstream();
 
     return Z_OK;
@@ -282,12 +273,9 @@ ALWAYS_INLINE std::ostream &operator<<(std::ostream &stream, const TraceElement 
     ZBAL_ASSERT(element.phase < TEP_BUTT);
 
     if (element.phase == TEP_X) {
-        // {"name": "a", "ph": "X", "pid": "Main", "tid": "tag", "ts": 0, "dur": 28800000000},
         stream << "{\"name\":\"" << element.name << "\", \"ph\":\"X\", \"pid\":\"" << element.pid << "\", \"tid\":\""
                << element.tid << "\", \"ts\":" << element.ts << ", \"dur\":" << element.duration << "}";
     } else if (element.phase == TEP_BEGIN || element.phase == TEP_END) {
-        // {"name": "a", "ph": "E", "pid": "Main", "tid": "tag", "ts": 0},
-        // {"name": "a", "ph": "E", "pid": "Main", "tid": "tag", "ts": 0},
         stream << "{\"name\":\"" << element.name << "\", \"ph\":\"" << TRACE_ELEMENT_PHASE_STR[element.phase]
                << "\", \"pid\":\"" << element.pid << "\", \"tid\":\"" << element.tid << "\", \"ts\":" << element.ts;
 

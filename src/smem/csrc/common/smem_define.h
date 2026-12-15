@@ -14,7 +14,6 @@
 
 namespace ock {
 namespace smem {
-// macro for gcc optimization for prediction of if/else
 #ifndef LIKELY
 #define LIKELY(x) (__builtin_expect(!!(x), 1) != 0)
 #endif
@@ -42,7 +41,6 @@ namespace smem {
         std::cout << (msg) << std::endl;           \
     } while (0)
 
-// if expression is true, print error
 #define SM_PARAM_VALIDATE(expression, msg, returnValue) \
     do {                                                \
         if ((expression)) {                             \

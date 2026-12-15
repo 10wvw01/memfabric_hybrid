@@ -48,10 +48,6 @@ inline PoolFingerprint MakePoolFingerprint(uint64_t poolGva, uint64_t reserveSiz
     return fp;
 }
 
-/* Log one whole-pool mismatch with both sides' key identifiers (rank / poolGva /
- * slot sizes / world sizes / socType) so the offending rank and field are
- * locatable from a single rank's log. allocSize is deliberately absent: it may
- * differ across ranks by design and must not read as the mismatch cause. */
 inline void LogPoolFingerprintMismatch(uint32_t rank, const PoolFingerprint &self, const PoolFingerprint &ref)
 {
     OFFLOAD_LOG_ERROR("pool fingerprint mismatch, rank: "
@@ -61,13 +57,6 @@ inline void LogPoolFingerprintMismatch(uint32_t rank, const PoolFingerprint &sel
                       << ", socType(self): " << self.socType << ", socType(rank0): " << ref.socType);
 }
 
-/* Check the gathered fingerprints (index r = rank r's self report, as placed
- * by GroupAllGather): every layout-defining field identical (allocSize is NOT
- * one of them — each rank allocates its own physical DRAM and ranks may differ,
- * only an INFO line is emitted so mixed-size pools are visible in the logs),
- * globalRank set exactly {0..worldSize-1}. A5 MTE ranks must share one host.
- * Pure function on the gathered array;
- * failures log the root cause here, callers only propagate. */
 inline int32_t ValidatePoolFingerprints(const PoolFingerprint *fingerprints, uint32_t rankCount) noexcept
 {
     if (fingerprints == nullptr || rankCount == 0) {

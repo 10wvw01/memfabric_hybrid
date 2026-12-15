@@ -39,7 +39,6 @@ def register_zbal(local_rank, rank, world_size, ip, port):
 
 
 def init_dist(local_rank: int, num_local_ranks: int):
-    # NOTES: you may rewrite this function with your own cluster settings
     ip = os.getenv("MASTER_ADDR", "127.0.0.1")
     port = int(os.getenv("MASTER_PORT", "8365"))
     num_nodes = int(os.getenv("WORLD_SIZE", 1))
@@ -52,7 +51,6 @@ def init_dist(local_rank: int, num_local_ranks: int):
     torch.npu.set_device(local_rank)
     device = torch.device(f"npu:{local_rank}")
 
-    # 切换 hccl/zbal
     dist.init_process_group(
         backend="zbal",
         init_method=f"tcp://{ip}:{port}",
@@ -90,15 +88,12 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50, post_fn=None):
     # Flush L2 cache with 256 MB data
     cache = torch.empty(int(256e6 // 4), dtype=torch.int32, device=device)
 
-    # Warmup
     for _ in range(num_warmups):
         fn()
 
-    # Flush L2 cache
     cache.zero_()
     torch.npu.synchronize()
 
-    # Timing
     times = []
     for _ in range(num_tests):
         torch.npu.synchronize()
@@ -116,7 +111,7 @@ def bench(fn, num_warmups: int = 50, num_tests: int = 50, post_fn=None):
         elapsed_time = start.elapsed_time(end) / 1e3  # ms -> s
         times.append(elapsed_time)
 
-    times = np.array(times[1:])  # Remove the first timing
+    times = np.array(times[1:])
     return np.average(times), np.min(times), np.max(times)
 
 
@@ -201,7 +196,6 @@ def bench_kineto(
     barrier_comm_profiling: bool = False,
     num_kernels_per_period: int = 1,
 ):
-    # Profile
     suppress = SuppressStdoutStderr if suppress_kineto_output else EmptySuppress
     with suppress():
         schedule = torch_npu.profiler.schedule(wait=1, warmup=0, active=1, repeat=1)
@@ -220,13 +214,11 @@ def bench_kineto(
                 torch.npu.synchronize()
                 prof.step()
 
-    # Parse the profiling table
     assert isinstance(kernel_names, str) or isinstance(kernel_names, tuple)
     is_tuple = isinstance(kernel_names, tuple)
 
     kernel_names = (kernel_names,) if not is_tuple else kernel_names
     assert all(isinstance(name, str) for name in kernel_names)
-    # Expand the kernels by periods
 
     # If the json file exists, `torch_npu.profiler.export_chrome_trace` will use the append write mode,
     # which will cause problems with the json format,
@@ -236,7 +228,6 @@ def bench_kineto(
     prof.export_chrome_trace(temp_path)
     profile_data = json.loads(Path(temp_path).read_text())
 
-    # Return average kernel durations
     kernel_durations = []
     for kernel_prefix in kernel_names:
         events = [event for event in profile_data if event["name"].startswith(kernel_prefix)]
@@ -256,13 +247,11 @@ def bench_kineto(
             num_kernel_patterns = len(durations)
             kernel_durations.append(sum(durations) / num_kernel_patterns)
 
-    # Save chrome traces
     if trace_path is not None:
         prof.export_chrome_trace(trace_path)
 
     os.unlink(temp_path)
 
-    # Return execution durations
     return kernel_durations if is_tuple else kernel_durations[0]
 
 

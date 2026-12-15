@@ -38,7 +38,6 @@ export DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS=1024
 export DEEPEP_NORMAL_LONG_SEQ_ROUND=8
 export SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK=192
 
-# zbal
 export HCCL_BUFFSIZE=200
 unset PYTORCH_NPU_ALLOC_CONF
 export SGLANG_ZBAL_LOCAL_MEM_SIZE=58368
@@ -48,16 +47,6 @@ export SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK=0
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export ZBAL_NPU_ALLOC_CONF=use_vmm_for_static_memory:True
 export SGLANG_ZBAL_BOOTSTRAP_URL="tcp://127.0.0.1:24669"
-# zbal if support graph（need custom pta）
-# export ZBAL_ENABLE_GRAPH=1
-# export ZBAL_HCCL_OP="broadcast,scatter,reduce_scatter,_reduce_scatter_base,alltoall_base"
-
-#export TASK_QUEUE_ENABLE=0
-
-#export SGLANG_NPU_PROFILING=True
-#export SGLANG_NPU_PROFILING_BS=48
-#export SGLANG_NPU_PROFILING_STAGE=decode
-#export SGLANG_NPU_PROFILING_STEP=10
 
 
 python -m sglang.launch_server --model-path $MODEL_PATH \

@@ -446,7 +446,7 @@ int HybmStream::Synchronize(uint32_t task) noexcept
         if (ret != BM_OK) {
             return ret;
         }
-        if (!hasCqe) { // no cqe
+        if (!hasCqe) {
             while (sqHead_ != head) {
                 BM_LOG_DEBUG("finished task, task_Id:" << sqHead_ << " sqTail:" << sqTail_ << " task_type:"
                                                        << static_cast<int32_t>(taskList_[sqHead_].type));

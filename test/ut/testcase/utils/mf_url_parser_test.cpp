@@ -96,7 +96,6 @@ public:
     void TearDown() override {}
 };
 
-// 测试IPv4地址解析 - 带协议前缀
 TEST_F(MFUrlParserTest, InitializeWithTcpProtocol)
 {
     UrlParser parser;
@@ -131,7 +130,6 @@ TEST_F(MFUrlParserTest, InitializeWithHttpsProtocol)
     EXPECT_EQ(parser.GetProtocol(), "https://");
 }
 
-// 测试IPv4地址解析 - 不带协议前缀
 TEST_F(MFUrlParserTest, InitializeWithoutProtocol)
 {
     UrlParser parser;
@@ -143,7 +141,6 @@ TEST_F(MFUrlParserTest, InitializeWithoutProtocol)
     EXPECT_EQ(parser.GetProtocol(), "");
 }
 
-// 测试IPv6地址解析 - 带方括号
 TEST_F(MFUrlParserTest, InitializeIpv6WithBrackets)
 {
     UrlParser parser;
@@ -165,7 +162,6 @@ TEST_F(MFUrlParserTest, InitializeIpv6FullAddress)
     EXPECT_EQ(parser.GetAddressFamily(), AF_INET6);
 }
 
-// 测试边界端口值
 TEST_F(MFUrlParserTest, InitializeWithMinPort)
 {
     UrlParser parser;
@@ -180,7 +176,6 @@ TEST_F(MFUrlParserTest, InitializeWithMaxPort)
     EXPECT_EQ(parser.GetPort(), 65535);
 }
 
-// 测试无效输入 - 空URL
 TEST_F(MFUrlParserTest, InitializeWithEmptyUrl)
 {
     UrlParser parser;
@@ -190,7 +185,6 @@ TEST_F(MFUrlParserTest, InitializeWithEmptyUrl)
     EXPECT_EQ(parser.GetPort(), 0);
 }
 
-// 测试无效输入 - 缺少端口
 TEST_F(MFUrlParserTest, InitializeWithoutPort)
 {
     UrlParser parser;
@@ -212,7 +206,6 @@ TEST_F(MFUrlParserTest, InitializeWithoutHost)
     }
 }
 
-// 测试边界值 - 端口为0
 TEST_F(MFUrlParserTest, InitializeWithInvalidPortZero)
 {
     UrlParser parser;
@@ -234,7 +227,6 @@ TEST_F(MFUrlParserTest, InitializeWithInvalidPortTooLarge)
     EXPECT_FALSE(parser.IsInitialized());
 }
 
-// 测试无效输入 - 端口不是数字
 TEST_F(MFUrlParserTest, InitializeWithNonNumericPort)
 {
     UrlParser parser;
@@ -242,7 +234,6 @@ TEST_F(MFUrlParserTest, InitializeWithNonNumericPort)
     EXPECT_FALSE(parser.IsInitialized());
 }
 
-// 测试无效输入 - 无效的IPv4地址
 TEST_F(MFUrlParserTest, InitializeWithInvalidIpv4)
 {
     UrlParser parser;
@@ -257,7 +248,6 @@ TEST_F(MFUrlParserTest, InitializeWithInvalidIpv4Format)
     EXPECT_FALSE(parser.IsInitialized());
 }
 
-// 测试无效输入 - 无效的IPv6地址
 TEST_F(MFUrlParserTest, InitializeWithInvalidIpv6)
 {
     UrlParser parser;
@@ -265,7 +255,6 @@ TEST_F(MFUrlParserTest, InitializeWithInvalidIpv6)
     EXPECT_FALSE(parser.IsInitialized());
 }
 
-// 测试重复初始化
 TEST_F(MFUrlParserTest, InitializeMultipleTimes)
 {
     UrlParser parser;
@@ -276,7 +265,6 @@ TEST_F(MFUrlParserTest, InitializeMultipleTimes)
     EXPECT_EQ(parser.GetPort(), 8080);
 }
 
-// 测试GetSockAddr和GetAddrLen
 TEST_F(MFUrlParserTest, GetSockAddrAndLen)
 {
     UrlParser parser;
@@ -305,7 +293,6 @@ TEST_F(MFUrlParserTest, GetSockAddrIpv6)
     EXPECT_EQ(ntohs(addr6->sin6_port), 8080);
 }
 
-// 测试未初始化时获取属性
 TEST_F(MFUrlParserTest, GetPropertiesBeforeInitialize)
 {
     UrlParser parser;
@@ -319,7 +306,6 @@ TEST_F(MFUrlParserTest, GetPropertiesBeforeInitialize)
     EXPECT_FALSE(parser.IsInitialized());
 }
 
-// 测试GetPeerAddress - IPv4
 TEST_F(MFUrlParserTest, GetPeerAddressIpv4)
 {
     UrlParser parser;
@@ -338,7 +324,6 @@ TEST_F(MFUrlParserTest, GetPeerAddressIpv4)
     EXPECT_EQ(std::string(ipStr), "192.168.1.2");
 }
 
-// 测试GetPeerAddress - IPv6
 TEST_F(MFUrlParserTest, GetPeerAddressIpv6)
 {
     UrlParser parser;
@@ -357,7 +342,6 @@ TEST_F(MFUrlParserTest, GetPeerAddressIpv6)
     EXPECT_EQ(std::string(ipStr), "::2");
 }
 
-// 测试GetPeerAddress - 未初始化
 TEST_F(MFUrlParserTest, GetPeerAddressNotInitialized)
 {
     UrlParser parser;
@@ -366,7 +350,6 @@ TEST_F(MFUrlParserTest, GetPeerAddressNotInitialized)
     EXPECT_EQ(len, 0);
 }
 
-// 测试GetPeerAddress - 无效的对端IP
 TEST_F(MFUrlParserTest, GetPeerAddressInvalidIp)
 {
     UrlParser parser;
@@ -377,7 +360,6 @@ TEST_F(MFUrlParserTest, GetPeerAddressInvalidIp)
     EXPECT_EQ(len, 0);
 }
 
-// 测试特殊IPv4地址
 TEST_F(MFUrlParserTest, InitializeWithLocalhost)
 {
     UrlParser parser;
@@ -394,7 +376,6 @@ TEST_F(MFUrlParserTest, InitializeWithBroadcast)
     EXPECT_EQ(parser.GetPort(), 8080);
 }
 
-// 测试IPv6全零地址
 TEST_F(MFUrlParserTest, InitializeIpv6ZeroAddress)
 {
     UrlParser parser;
@@ -404,7 +385,6 @@ TEST_F(MFUrlParserTest, InitializeIpv6ZeroAddress)
     EXPECT_TRUE(parser.IsIpv6());
 }
 
-// 测试常见服务端口
 TEST_F(MFUrlParserTest, InitializeWithCommonPorts)
 {
     UrlParser parser1;
@@ -419,10 +399,6 @@ TEST_F(MFUrlParserTest, InitializeWithCommonPorts)
     EXPECT_TRUE(parser3.Initialize("tcp://192.168.1.1:3306"));
     EXPECT_EQ(parser3.GetPort(), 3306);
 }
-
-// ============================================================
-// Tests for IsValidIpV4Strict - deterministic IPv4 validation
-// ============================================================
 
 TEST_F(MFUrlParserTest, IsValidIpV4Strict_Valid)
 {
@@ -458,10 +434,6 @@ TEST_F(MFUrlParserTest, IsValidIpV4Strict_Invalid)
     EXPECT_FALSE(NetValidator::IsValidIpV4Strict("192.168.01.1"));
 }
 
-// ============================================================
-// Tests for IsZeroIpV4
-// ============================================================
-
 TEST_F(MFUrlParserTest, IsZeroIpV4_Valid)
 {
     EXPECT_TRUE(NetValidator::IsZeroIpV4("0.0.0.0"));
@@ -476,10 +448,6 @@ TEST_F(MFUrlParserTest, IsZeroIpV4_Invalid)
     EXPECT_FALSE(NetValidator::IsZeroIpV4(""));
     EXPECT_FALSE(NetValidator::IsZeroIpV4("0.0.0"));
 }
-
-// ============================================================
-// Tests for IsValidIpV4OrZero
-// ============================================================
 
 TEST_F(MFUrlParserTest, IsValidIpV4OrZero_Valid)
 {
@@ -496,10 +464,6 @@ TEST_F(MFUrlParserTest, IsValidIpV4OrZero_Invalid)
     EXPECT_FALSE(NetValidator::IsValidIpV4OrZero(""));
     EXPECT_FALSE(NetValidator::IsValidIpV4OrZero("abc"));
 }
-
-// ============================================================
-// Tests for IsValidUbcEid
-// ============================================================
 
 TEST_F(MFUrlParserTest, IsValidUbcEid_Valid)
 {
@@ -522,10 +486,6 @@ TEST_F(MFUrlParserTest, IsValidUbcEid_Invalid)
     EXPECT_FALSE(NetValidator::IsValidUbcEid(""));
 }
 
-// ============================================================
-// Tests for IsValidTag
-// ============================================================
-
 TEST_F(MFUrlParserTest, IsValidTag_Valid)
 {
     EXPECT_TRUE(NetValidator::IsValidTag("tag"));
@@ -547,10 +507,6 @@ TEST_F(MFUrlParserTest, IsValidTag_Invalid)
     EXPECT_FALSE(NetValidator::IsValidTag("tag-0"));
     EXPECT_FALSE(NetValidator::IsValidTag("tag.0"));
 }
-
-// ============================================================
-// Tests for ParseTagOpInfo
-// ============================================================
 
 TEST_F(MFUrlParserTest, ParseTagOpInfo_Valid)
 {
@@ -585,10 +541,6 @@ TEST_F(MFUrlParserTest, ParseTagOpInfo_Invalid)
     EXPECT_FALSE(NetValidator::ParseTagOpInfo("tag1:device_rdma:tag2", tag1, opType, tag2));
 }
 
-// ============================================================
-// Tests for IsValidPort
-// ============================================================
-
 TEST_F(MFUrlParserTest, IsValidPort_Valid)
 {
     EXPECT_TRUE(NetValidator::IsValidPort("1", 1, TEST_PORT_MAX));
@@ -611,10 +563,6 @@ TEST_F(MFUrlParserTest, IsValidPort_Invalid)
     EXPECT_FALSE(NetValidator::IsValidPort("80", TEST_PORT_MIN, TEST_PORT_MAX));
     EXPECT_FALSE(NetValidator::IsValidPort("1023", TEST_PORT_MIN, TEST_PORT_MAX));
 }
-
-// ============================================================
-// Tests for ParseNicUrl
-// ============================================================
 
 TEST_F(MFUrlParserTest, ParseNicUrl_Basic)
 {
@@ -657,10 +605,6 @@ TEST_F(MFUrlParserTest, ParseNicUrl_Invalid)
     // No protocol prefix
     EXPECT_FALSE(NetValidator::ParseNicUrl("://127.0.0.1:2048", protocol, ip, mask, port));
 }
-
-// ============================================================
-// Additional validation: no tests depend on std::regex
-// ============================================================
 
 TEST_F(MFUrlParserTest, NoRegexDependency)
 {

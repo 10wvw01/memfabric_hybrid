@@ -22,7 +22,6 @@
 
 #include <c10/core/Allocator.h>
 #include <c10/util/flat_hash_map.h>
-// #include <third_party/ska/flat_hash_map.h>
 #include <c10/util/irange.h>
 #include <c10/util/UniqueVoidPtr.h>
 
@@ -30,7 +29,6 @@
 #include "torch_npu/csrc/core/npu/NPURecovery.h"
 #include "torch_npu/csrc/core/npu/NPUGuard.h"
 #include "torch_npu/csrc/core/npu/NPUBlockHandle.h"
-// #include "torch_npu/csrc/core/npu/GetCANNInfo.h"
 #include "torch_npu/csrc/core/npu/sys_ctrl/npu_sys_ctrl.h"
 #include "torch_npu/csrc/core/npu/NPUEvent.h"
 #include "torch_npu/csrc/profiler/npu_profiler.h"
@@ -72,24 +70,8 @@ using namespace zbal::underapi;
 
 C10_DEFINE_REGISTRY(FreeNPUMemoryCallbacksRegistry, FreeMemoryCallback);
 
-//
-// Yet another caching allocator for NPU device allocations.
-//
 // - Allocations are associated with a stream. Once freed, blocks can be
 //   re-allocated on the same stream, but not on any other stream.
-// - The allocator attempts to find the smallest cached block that will fit the
-//   requested size. If the block is larger than the requested size, it may be
-//   split. If no block is found, the allocator will delegate to npuMalloc.
-// - If the npuMalloc fails, the allocator will free all cached blocks that
-//   are not split and retry the allocation.
-// - Large (>1MB) and small allocations are stored in separate pools.
-//   Small requests are packed into 2MB buffers. Large requests will use the
-//   smallest available free block or allocate a new block using npuMalloc.
-// - To reduce fragmentation, requests between 1MB and 10MB will allocate and
-//   split a 20MB block, if no free block of sufficient size is available.
-// - To further reduce fragmentation, blocks >= 200MB are not allowed to be
-//   split. These oversize cached blocks will still satisfy requests within
-//   20MB of the oversize cached block size.
 //
 // With this allocator, allocations and frees should logically be considered
 // "usages" of the memory segment associated with streams, just like kernel
@@ -100,7 +82,6 @@ C10_DEFINE_REGISTRY(FreeNPUMemoryCallbacksRegistry, FreeMemoryCallback);
 // synchronization when allocations are used on multiple streams. This will
 // ensure that the block is not reused before each recorded stream completes
 // work.
-//
 namespace {
 using stream_set = ska::flat_hash_set<c10_npu::NPUStream>;
 
@@ -117,7 +98,7 @@ constexpr size_t kLargePoolVirAddrSize = 10737418240; // 10 GB
 constexpr size_t kMB = 1024 * 1024;                   // 1 MB
 const std::string kMinCannVersion = "8.1.RC1";        // minimum cann version which supports 1g mem 8.1.RC1
 const std::string kMinDriverVersion = "25.0.RC1";     // minimum driver version which supports 1g mem 25.0.RC1
-const std::string kCannModule = "CANN";               // cann module name
+const std::string kCannModule = "CANN";
 
 static char SHAREABLE_HANDLE_VERSION = 1;
 #ifndef ACL_IPC_HANDLE_SIZE
@@ -203,24 +184,24 @@ struct BlockPool {
 struct ExpandableSegment;
 
 struct Block {
-    int device;             // npu
+    int device;
     aclrtStream stream;     // allocation stream
     stream_set stream_uses; // streams on which the block was used
     size_t size;            // block size in bytes
     size_t requested_size;  // memory originally requested
-    BlockPool *pool;        // owning memory pool
-    void *ptr;              // memory address
-    bool allocated;         // in-use flag
-    bool mapped{true};      // is the virtual address range this Block references
-                            // backed by physical pages. Always true when
-                            // expandable_segment_ is null. When false
-                            // This Block will be aligned to the segment size
-                            // of its expandable_segment_.
-    Block *prev;            // prev block if split from a larger allocation
-    Block *next;            // next block if split from a larger allocation
-    int event_count;        // number of outstanding NPU events
-    int gc_count{0};        // counter for prioritizing older / less useful blocks for
-                            // garbage collection
+    BlockPool *pool;
+    void *ptr;
+    bool allocated;
+    bool mapped{true}; // is the virtual address range this Block references
+                       // backed by physical pages. Always true when
+                       // expandable_segment_ is null. When false
+                       // This Block will be aligned to the segment size
+                       // of its expandable_segment_.
+    Block *prev;       // prev block if split from a larger allocation
+    Block *next;       // next block if split from a larger allocation
+    int event_count;   // number of outstanding NPU events
+    int gc_count{0};   // counter for prioritizing older / less useful blocks for
+                       // garbage collection
     ExpandableSegment *expandable_segment_{nullptr};
     bool is_safe{true};
     std::shared_ptr<c10::GatheredContext> context_when_allocated;
@@ -682,7 +663,6 @@ struct AllocParams {
 class EventPool {
 public:
     using Event = std::unique_ptr<c10_npu::NPUEvent, std::function<void(c10_npu::NPUEvent *)>>;
-    // Explicit device count
     EventPool() : pools_(c10_npu::device_count()) {}
 
     Event get(int device)
@@ -737,11 +717,6 @@ struct PrivatePool {
     // npuMalloc_count drop to zero, we can delete this PrivatePool from
     // graph_pools.
     int npuMalloc_count{0};
-    // Instead of maintaining private BlockPools here, I could stuff all blocks
-    // (private or no) into the top-level large_blocks and small_blocks, and
-    // distinguish private blocks by adding a "pool id" check above the stream
-    // check in BlockComparator. BlockComparator is performance- critical though,
-    // I'd rather not add more logic to it.
     BlockPool large_blocks;
     BlockPool small_blocks;
 };
@@ -832,7 +807,7 @@ private:
     bool m_expandable_segments;
     bool set_expandable_segments_flag = false;
     size_t m_base_addr_aligned_size = kAlignRoundLarge;
-    bool m_page_size_1g = false; // 新增1G页配置标志
+    bool m_page_size_1g = false;
     size_t m_segment_size_mb;
 
     CachingAllocatorConfig()
@@ -961,7 +936,7 @@ size_t CachingAllocatorConfig::parsePageSize(const std::vector<std::string> &con
     } else {
         TORCH_CHECK(false, "Unsupported page_size value: ", config[i + 2], OPS_ERROR_MOCK(ErrCode::VALUE));
     }
-    return i + 2; // 返回最后处理的索引位置
+    return i + 2;
 }
 
 size_t CachingAllocatorConfig::parseSegmentSizeMb(const std::vector<std::string> &config, size_t i)
@@ -1071,7 +1046,6 @@ ska::flat_hash_map<void *, handle_str> ipc_handle_map;
 
 class DeviceCachingAllocator {
 public:
-    // shm-vmm heap class
     std::shared_ptr<zbal::adaptor::heap::MemoryHeap> mem_heap_pool_{nullptr};
     bool mem_heap_inited = false;
     void *symm_base_addr = nullptr;
@@ -1080,7 +1054,6 @@ private:
     // lock around all operations
     mutable std::recursive_mutex mutex;
 
-    // device statistics
     DeviceStats stats;
 
     // unallocated cached blocks larger than 1 MB
@@ -1104,13 +1077,10 @@ private:
     // See free() for this thing's purpose
     std::vector<Block *> needs_events_deferred_until_no_capture;
 
-    // outstanding acl events
     ska::flat_hash_map<c10_npu::NPUStream, std::deque<std::pair<EventPool::Event, Block *>>> npu_events;
 
-    // record used memory.
     size_t total_allocated_memory = 0;
 
-    // record maximum allowed memory.
     size_t allowed_memory_maximum = 0;
 
     // all live expandable segments
@@ -1240,16 +1210,9 @@ public:
         }
 
         if (C10_LIKELY(captures_underway.empty())) {
-            // Processes end-of-life events for outstanding allocations used on
-            // multiple streams (checks if their NPU-side uses are complete and
-            // recycles their memory if so)
-            //
             // Q. Why skip process_events if a capture might be underway?
             // A. process_events involves npuEventQueries, illegal during NPU graph
             //    capture.
-            //    Dumb simple solution: defer reclaiming these allocations until after
-            //    capture. Cross-stream memory use is uncommon, so the deferral's
-            //    effect on memory use during capture should be small.
             process_events(context);
         }
         auto size = round_size(orig_size);
@@ -1262,30 +1225,20 @@ public:
         AllocParams params(device, size, stream, &pool, alloc_size, stats);
         params.stat_types = get_stat_types_for_pool(pool);
 
-        // First, try to get a block from the existing pool.
-        bool block_found =
-            // Search pool
-            get_free_block(params) ||
-            // Trigger callbacks and retry search
-            (trigger_free_memory_callbacks(params) && get_free_block(params));
-        // Can't reuse an existing block; try to get a new one.
+        bool block_found = get_free_block(params) || (trigger_free_memory_callbacks(params) && get_free_block(params));
         if (!block_found) {
             // Do garbage collection if the flag is set.
             if (C10_UNLIKELY(set_fraction && CachingAllocatorConfig::garbage_collection_threshold() > 0.0)) {
                 garbage_collect_cached_blocks(context, lock);
             }
-            // Attempt allocate
             block_found =
                 alloc_block(params, false, context, lock) ||
-                // Free enough available cached blocks to satisfy alloc and retry
-                // alloc.
                 (release_available_cached_blocks(params, context, lock) && alloc_block(params, false, context, lock));
         }
 
         if (!block_found && C10_LIKELY(captures_underway.empty())) {
             ASCEND_LOGE("Get a block from the existing pool failed. Try to free cached blocks and reallocate. This "
                         "error log can be ignored.");
-            // Free all non-split cached blocks and retry alloc.
             {
                 UnlockGuard guard(lock);
                 // Make sure taskqueue is empty, then execute release_cached_blocks
@@ -1611,7 +1564,6 @@ public:
         }
     }
 
-    /* * set memory fraction to limit maximum allocated memory * */
     void setMemoryFraction(double fraction)
     {
         size_t device_free;
@@ -1621,7 +1573,6 @@ public:
         set_fraction = true;
     }
 
-    /* * returns cached blocks to the system allocator * */
     void emptyCache(int device, bool check_error, bool free_physical)
     {
         record_trace(TraceEntry::EMPTY_CACHE, 0, 0, 0, device, nullptr);
@@ -1660,7 +1611,6 @@ public:
         npu_events.clear();
     }
 
-    /* * Retrieves info (total size + largest block) of the memory cache * */
     void cacheInfo(size_t *total, size_t *largest)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -1672,14 +1622,12 @@ public:
         }
     }
 
-    /* * Returns a copy of the memory allocator stats * */
     DeviceStats getStats()
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         return stats;
     }
 
-    /* * Resets the historical accumulation stats for the device * */
     void resetAccumulatedStats()
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -1702,7 +1650,6 @@ public:
         reset_accumulated_stat(stats.oversize_segments);
     }
 
-    /* * Resets the historical peak stats for the device * */
     void resetPeakStats()
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -1790,7 +1737,6 @@ public:
         BlockPool &pool = *block->pool;
         const auto segment_len = segment.blocks.size();
 
-        // allocate all blocks in the segment
         for (size_t i = 0; i < segment_len; ++i) {
             // The last block in every expandable segment is the remaining amount of
             // available unmapped virtual address space. We shouldn't change it but
@@ -1839,7 +1785,6 @@ public:
             last_block = last_block->prev;
         }
 
-        // free blocks that are not allocated in the checkpoint
         curr_block = last_block;
 
         for (size_t i = 0; i < segment_len; ++i, curr_block = curr_block->next) {
@@ -1917,15 +1862,6 @@ public:
     */
     RestoreResult setCheckpointPoolState(PrivatePoolState &pps)
     {
-        // To reset the caching allocator state we will
-        // - Free all the blocks currently allocated to the pool (see [live tensors
-        // between iterations])
-        // - Allocate all the blocks in a checkpointed segment, whether they are
-        // live or not
-        // - Free the blocks in a checkpointed segment which are not live
-        // This could be optimized, but it nicely reuses exiting apis, and this
-        // is not on the hot path.
-
         // following `done outside the lock because we don't know what locks the
         // recorder needs to have...`
 
@@ -2060,8 +1996,6 @@ public:
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto it = graph_pools.find(mempool_id);
         if (it == graph_pools.end()) {
-            // mempool_id does not reference an existing pool. Make a new pool for
-            // this capture.
             graph_pools.emplace(mempool_id, std::make_unique<PrivatePool>());
         } else {
             // mempool_id references an existing pool, which the current capture will
@@ -2107,8 +2041,6 @@ public:
         auto uc = --(it->second->use_count);
         TORCH_INTERNAL_ASSERT(uc >= 0);
         if (uc == 0) {
-            // Allows free_cached_blocks to begin npuFreeing this pool's memory,
-            // and makes sure this pool wasn't somehow made freeable already.
             // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
             bool inserted = graph_pools_freeable.insert({mempool_id, it->second.get()}).second;
             TORCH_INTERNAL_ASSERT(inserted);
@@ -2208,7 +2140,6 @@ private:
         TORCH_INTERNAL_ASSERT(!to_map->context_when_allocated); // unmapped blocks should not keep
                                                                 // history
         auto mapped_range = to_map->expandable_segment_->map(SegmentRange{to_map->ptr, size}, map_pool);
-        // failed to map the memory
         if (mapped_range.size == 0) {
             return false;
         }
@@ -2235,7 +2166,6 @@ private:
 
         pool.blocks.insert(to_map);
 
-        // update statistics
         total_allocated_memory += mapped_range.size;
         StatTypes stat_types = get_stat_types_for_pool(*to_map->pool);
         for_each_selected_stat_type(
@@ -2280,7 +2210,6 @@ private:
         return candidate;
     }
 
-    /* * moves a block into a pool of cached free blocks * */
     void free_block(Block *block, const std::shared_ptr<c10::GatheredContext> &context, uint8_t allocator_type = 0)
     {
         (void)allocator_type;
@@ -2487,7 +2416,7 @@ private:
             return false;
         }
         p.block = *it;
-        (*it)->gc_count = 0; // Denote this block has been used
+        (*it)->gc_count = 0;
         pool.blocks.erase(it);
         return true;
     }
@@ -2542,12 +2471,9 @@ private:
             c10_npu::npuSynchronizeDevice(true);
         }
 
-        // Repeat GC until we reach reclaim > target size.
         bool block_freed = true;
         while (gc_reclaimed < target_size && block_freed && freeable_block_count > 0) {
-            // Free blocks exceeding this age threshold first.
             double age_threshold = total_age / freeable_block_count;
-            // Stop iteration if we can no longer free a block.
             block_freed = false;
 
             // Free blocks of > avg age. Don't stop upon reaching the target_size,
@@ -2559,8 +2485,8 @@ private:
                 if (!block->is_split() && block->gc_count >= age_threshold) {
                     block_freed = true;
                     gc_reclaimed += block->size;
-                    total_age -= block->gc_count; // Decrement the age
-                    freeable_block_count--;       // One less block that can be freed
+                    total_age -= block->gc_count;
+                    freeable_block_count--; // One less block that can be freed
                     release_block(block, ctx);
 
                     ASCEND_LOGD("PTA CachingAllocator gc: free = %zu, cached = %lu, allocated = %lu", block->size,
@@ -2703,7 +2629,6 @@ private:
         // outstanding events are returned to the pool.
         synchronize_and_free_events(check_error, context);
 
-        // Free all non-split cached blocks
         release_blocks(large_blocks, context, free_physical);
         release_blocks(small_blocks, context, free_physical);
 
@@ -2815,7 +2740,6 @@ private:
         try_merge_blocks(block, block->next, *block->pool);
         block->pool->unmapped.insert(block);
 
-        // update statistics
         total_allocated_memory -= unmapped.size;
         StatTypes stat_types = get_stat_types_for_pool(*block->pool);
         for_each_selected_stat_type(
@@ -2834,7 +2758,6 @@ private:
     void release_blocks(BlockPool &pool, const std::shared_ptr<c10::GatheredContext> &context, bool free_physical)
     {
         std::vector<Block *> to_unmap;
-        // Frees all non-split blocks
         auto it = pool.blocks.begin();
         while (it != pool.blocks.end()) {
             Block *block = *it;
@@ -2854,7 +2777,6 @@ private:
                 release_expandable_segment(block);
             }
         }
-        // free cached physical handles
         if (free_physical) {
             while (!pool.free_physical_handles_.empty()) {
                 aclrtDrvMemHandle handle = pool.free_physical_handles_.back();
@@ -2878,7 +2800,6 @@ private:
         TORCH_INTERNAL_ASSERT(captures_underway.empty());
         insert_events_deferred_until_no_capture(context);
 
-        // Synchronize on outstanding events and then free associated blocks.
         for (auto &st : npu_events) {
             for (auto &e : st.second) {
                 EventPool::Event event = std::move(e.first);
@@ -3007,7 +2928,6 @@ private:
         }
     }
 
-    // Accumulates sizes of all memory blocks for given device in given pool
     void cache_info_aux(BlockPool &blocks, size_t *total, size_t *largest)
     {
         for (auto it = blocks.blocks.begin(); it != blocks.blocks.end(); ++it) {
@@ -3057,7 +2977,6 @@ class DirectMemoryAllocator : public NPUAllocator {
 private:
     std::mutex mutex;
 
-    // allocated blocks by device pointer
     ska::flat_hash_map<void *, Block *> allocated_blocks;
 
     void add_allocated_block(Block *block)
@@ -3287,14 +3206,7 @@ public:
             return;
         }
 
-        // If a tensor is not allocated by this instance, simply skip
-        // This usually happens when NPU tensors are shared across processes,
-        // we have implemented reference counting based sharing mechanism to
-        // guarantee tensors won't be accidentally freed by one process while
-        // they are still being used in another
-
         Block *block = get_allocated_block(ptr);
-        // block must not be null reaching here
         TORCH_INTERNAL_ASSERT(block != nullptr, "No allocated block can be found", PTA_ERROR_MOCK(ErrCode::NOT_FOUND));
         device_allocator[block->device]->recordStream(block, stream);
     }
@@ -3304,12 +3216,6 @@ public:
         if (!ptr) {
             return;
         }
-
-        // If a tensor is not allocated by this instance, simply skip
-        // This usually happens when NPU tensors are shared across processes,
-        // we have implemented reference counting based sharing mechanism to
-        // guarantee tensors won't be accidentally freed by one process while
-        // they are still being used in another
 
         Block *block = get_allocated_block(ptr);
         if (!block) {
@@ -3366,7 +3272,6 @@ public:
 
         CheckpointDelta cpd;
         for (void *ptr : rr.allocations_freed) {
-            // remove block
             get_allocated_block(ptr, true);
             cpd.ptrs_freed.push_back(ptr);
         }
@@ -3558,8 +3463,6 @@ public:
         // free resources, because we only want this code running when
         // the shared pointer to this entry is destructed, not during
         // deinitialization when npu may already have been shutdown.
-        // This replicates the previous behavior of this map when it
-        // stored raw npu_ipc_ptr_ handles.
         void clear()
         {
             if (npu_ipc_ptr_) {

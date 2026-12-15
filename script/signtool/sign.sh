@@ -1,34 +1,6 @@
 #!/bin/bash
 # Related HCOMM signing tool: https://gitcode.com/cann/hcomm/blob/v9.0.0/scripts/sign/add_header_sign.py
 
-# build_and_pack_run.sh
-#         │
-#         ▼
-#      script/build.sh
-#         │
-#         ├─ 构建 MemFabric 主库
-#         │
-#         └─ script/kernel/hybm/build.sh
-#               │
-#               ├─ build HYBM AICPU kernel
-#               ├─ 生成原始算子 tar 包
-#               └─ 调用 sign.sh
-#                        │
-#                        ├─ 检查 SignaTrust client
-#                        ├─ 选择 CRL
-#                        └─ add_header_sign.py
-#                               ├─ 添加 ESBC 头
-#                               ├─ 生成 INI 摘要
-#                               ├─ CMS 签名 INI
-#                               ├─ CRL 转 DER
-#                               └─ 绑定 CMS/INI/CRL
-#         │
-#         ▼
-# make_run.sh
-#         │
-#         ├─ 收集主库和 wheel
-#         └─ 生成 run 包
-
 set -euo pipefail
 
 SIGN_TOOL="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"

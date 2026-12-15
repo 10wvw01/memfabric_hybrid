@@ -15,9 +15,6 @@
 
 #include <cstdint>
 
-/* ================================================================
- * Debug buffer layout constants
- * ================================================================ */
 constexpr uint32_t AICPU_DEBUG_MAGIC = 0xA1C0DEB0U;
 constexpr uint32_t AICPU_DEBUG_ENTRY_SIZE = 24;
 constexpr uint32_t AICPU_DEBUG_HEADER_SIZE = 16;
@@ -26,9 +23,9 @@ constexpr uint32_t AICPU_DEBUG_SEQ_SHIFT = 16; /* bit position for seq in info f
 constexpr uint32_t AICPU_DEBUG_MAX_ENTRIES =
     (ZBAL_AICPU_DEBUG_BUFFER_SIZE - AICPU_DEBUG_HEADER_SIZE) / AICPU_DEBUG_ENTRY_SIZE;
 
-/* ================================================================
+/*
  * Debug trace entry (24 bytes)
- * ================================================================ */
+ */
 struct AicpuDebugEntry {
     uint32_t tag;  /* what happened (AicpuDebugTag) */
     uint32_t info; /* packed: line_number | (extra << 16) */
@@ -36,9 +33,9 @@ struct AicpuDebugEntry {
     uint64_t val1; /* secondary value */
 };
 
-/* ================================================================
+/*
  * Debug buffer header (16 bytes, at offset 0 of debug area)
- * ================================================================ */
+ */
 struct AicpuDebugHeader {
     uint32_t magic; /* AICPU_DEBUG_MAGIC */
     uint32_t count; /* number of valid entries */
@@ -46,9 +43,6 @@ struct AicpuDebugHeader {
     uint32_t reserved;
 };
 
-/* ================================================================
- * Debug tags — each value identifies a specific checkpoint
- * ================================================================ */
 enum AicpuDebugTag : uint32_t {
     TAG_ENTRY = 0,           /* kernel entered: coreId, numCores */
     TAG_INIT_CTX_RANK = 10,  /* rankId, rankNum */
@@ -58,17 +52,11 @@ enum AicpuDebugTag : uint32_t {
     TAG_RETURN = 61,         /* return code, coreId */
 };
 
-/* ================================================================
- * Device-side write macro
- *
- * Usage:
- *   AICPU_DBG(TAG_ENTRY, 0, 0);
- *   AICPU_DBG(TAG_ALGO_ALLGATHER, sendBufGva, byteCount);
- *
+/*
  * The buffer pointer (g_debugBuf) is a volatile pointer into the
  * workspace at ZBAL_AICPU_DEBUG_BUFFER_OFFSET. It must be initialized
  * once in the kernel entry before any AICPU_DBG calls.
- * ================================================================ */
+ */
 extern volatile AicpuDebugHeader *g_debugBuf;
 
 inline void AicpuDebugWrite(uint32_t tag, uint32_t line, uint64_t val0, uint64_t val1)

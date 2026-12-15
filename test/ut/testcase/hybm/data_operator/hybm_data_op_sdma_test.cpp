@@ -48,7 +48,6 @@ static void CleanupMockAddresses()
     }
 }
 
-// 模拟 AclrtMallocHost 函数的实现
 int MockAclrtMallocHost(ock::mf::AscendApiImpl *, void **ptr, size_t size)
 {
     if (ptr == nullptr || size == 0) {
@@ -61,7 +60,6 @@ int MockAclrtMallocHost(ock::mf::AscendApiImpl *, void **ptr, size_t size)
     return 0;
 }
 
-// 模拟 AclrtFreeHost 函数的实现
 int MockAclrtFreeHost(ock::mf::AscendApiImpl *, void *ptr)
 {
     return 0;
@@ -79,7 +77,6 @@ int MockAclrtMalloc(ock::mf::AscendApiImpl *, void **ptr, size_t size, uint32_t 
     return 0;
 }
 
-// 模拟 HalHostRegister 函数的实现
 int MockHalHostRegister(void *addr, uint64_t size, uint32_t flags, uint32_t devId, void **output)
 {
     *output = g_mockOutput;
@@ -103,34 +100,28 @@ public:
 
     void InitMockEnv()
     {
-        // 模拟 AscendApiImpl::MallocHost 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::MallocHost, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t))
             .stubs()
             .will(invoke(MockAclrtMallocHost));
 
-        // 模拟 AscendApiImpl::FreeHost 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::FreeHost, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
             .stubs()
             .will(invoke(MockAclrtFreeHost));
 
-        // 模拟 AscendApiImpl::Malloc 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::Malloc,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void **, size_t, uint32_t))
             .stubs()
             .will(invoke(MockAclrtMalloc));
 
-        // 模拟 AscendApiImpl::Free 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::Free, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::Memcpy 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::Memcpy,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::MemcpyAsync 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
             .stubs()
@@ -143,42 +134,31 @@ public:
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::SynchronizeStream 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::MemcpyAsyncWithoutCheckKind 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsyncWithoutCheckKind,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::GetSocName 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::GetSocName, ock::mf::AscendSocType(*)(ock::mf::AscendApiImpl *))
             .stubs()
             .will(returnValue(ock::mf::AscendSocType::ASCEND_910B));
 
-        // 模拟 DlHalApi::HalHostRegister 方法
         MOCKER(&ock::mf::DlHalApi::HalHostRegister).stubs().will(returnValue(0));
 
-        // 模拟 DlHalApi::HalHostUnregisterEx 方法
         MOCKER(&ock::mf::DlHalApi::HalHostUnregisterEx).stubs().will(returnValue(0));
 
-        // 模拟 DlHybmExtendApi::HybmCopyExtend 方法
         MOCKER(&ock::mf::DlHybmExtendApi::HybmCopyExtend).stubs().will(returnValue(0));
 
-        // 模拟 DlHybmExtendApi::HybmBatchCopyExtend 方法
         MOCKER(&ock::mf::DlHybmExtendApi::HybmBatchCopyExtend).stubs().will(returnValue(0));
 
-        // 模拟全局函数
         MOCKER(HybmGetInitDeviceId).stubs().will(returnValue(0));
-        // 模拟 ock::mf 命名空间中的函数
         MOCKER(&ock::mf::HybmGetInitedLogicDeviceId).stubs().will(returnValue(0));
         MOCKER(&ock::mf::IsArmArch).stubs().will(returnValue(true));
 
-        // 模拟 HybmStreamManager 相关方法
-        // 创建一个空指针作为 GetThreadAclStream 的返回值
         void *mockAclStream = nullptr;
         MOCKER(&ock::mf::HybmStreamManager::GetThreadAclStream).stubs().will(returnValue(mockAclStream));
 
@@ -219,7 +199,6 @@ protected:
 TEST_F(HybmDataOpSdmaTest, initialize_success)
 {
     InitMockEnv();
-    // 测试 Initialize 成功场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 }
@@ -227,11 +206,9 @@ TEST_F(HybmDataOpSdmaTest, initialize_success)
 TEST_F(HybmDataOpSdmaTest, initialize_already_inited)
 {
     InitMockEnv();
-    // 测试重复初始化场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
-    // 再次调用 Initialize 应该返回 BM_OK
     ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 }
@@ -247,22 +224,16 @@ TEST_F(HybmDataOpSdmaTest, initialize_failed)
 TEST_F(HybmDataOpSdmaTest, uninitialize)
 {
     InitMockEnv();
-    // 测试 UnInitialize 场景
-    // 先初始化
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
-    // 调用 UnInitialize
     dataOp_->UnInitialize();
-    // 验证资源是否被释放
-    // 由于 UnInitialize 主要是释放内存，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
 TEST_F(HybmDataOpSdmaTest, data_copy_local_device_to_global_device)
 {
     InitMockEnv();
-    // 测试本地设备到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -276,7 +247,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_local_device_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_local_device)
 {
     InitMockEnv();
-    // 测试全局设备到本地设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -290,7 +260,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_local_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_local_host_to_global_device)
 {
     InitMockEnv();
-    // 测试本地主机到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -331,7 +300,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_local_host_to_global_device_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_local_host)
 {
     InitMockEnv();
-    // 测试全局设备到本地主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -376,7 +344,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_local_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_global_device)
 {
     InitMockEnv();
-    // 测试全局设备到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -390,7 +357,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_global_host)
 {
     InitMockEnv();
-    // 测试全局设备到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -404,7 +370,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_global_device)
 {
     InitMockEnv();
-    // 测试全局主机到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -418,7 +383,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_global_host)
 {
     InitMockEnv();
-    // 测试全局主机到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -432,7 +396,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_local_device_to_global_host)
 {
     InitMockEnv();
-    // 测试本地设备到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -446,7 +409,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_local_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_local_host_to_global_host)
 {
     InitMockEnv();
-    // 测试本地主机到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -487,7 +449,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_local_host_to_global_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_local_host)
 {
     InitMockEnv();
-    // 测试全局主机到本地主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -532,7 +493,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_local_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_local_device)
 {
     InitMockEnv();
-    // 测试全局主机到本地设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -546,14 +506,12 @@ TEST_F(HybmDataOpSdmaTest, data_copy_global_host_to_local_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_unsupported_direction)
 {
     InitMockEnv();
-    // 测试不支持的拷贝方向
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 使用一个无效的方向
     ret = dataOp_->DataCopy(params, static_cast<hybm_data_copy_direction>(HYBM_DATA_COPY_DIRECTION_BUTT), options);
     ASSERT_EQ(BM_INVALID_PARAM, ret);
 }
@@ -561,7 +519,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_unsupported_direction)
 TEST_F(HybmDataOpSdmaTest, data_copy_async)
 {
     InitMockEnv();
-    // 测试异步数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -576,7 +533,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_local_device_to_global_device)
 {
     InitMockEnv();
-    // 测试本地设备到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -590,7 +546,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_local_device_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_local_device)
 {
     InitMockEnv();
-    // 测试全局设备到本地设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -604,7 +559,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_local_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_local_host_to_global_device)
 {
     InitMockEnv();
-    // 测试本地主机到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -645,7 +599,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_local_host_to_global_device_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_local_host)
 {
     InitMockEnv();
-    // 测试全局设备到本地主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -690,7 +643,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_local_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_global_device)
 {
     InitMockEnv();
-    // 测试全局设备到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -704,7 +656,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_global_host)
 {
     InitMockEnv();
-    // 测试全局设备到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -718,7 +669,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_global_device)
 {
     InitMockEnv();
-    // 测试全局主机到全局设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -732,7 +682,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_global_device)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_global_host)
 {
     InitMockEnv();
-    // 测试全局主机到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -746,7 +695,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_local_device_to_global_host)
 {
     InitMockEnv();
-    // 测试本地设备到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -760,7 +708,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_local_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_local_host_to_global_host)
 {
     InitMockEnv();
-    // 测试本地主机到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -801,7 +748,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_local_host_to_global_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_local_host)
 {
     InitMockEnv();
-    // 测试全局主机到本地主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -846,7 +792,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_local_host_failed)
 TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_local_device)
 {
     InitMockEnv();
-    // 测试全局主机到本地设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -860,7 +805,6 @@ TEST_F(HybmDataOpSdmaTest, data_copy_async_global_host_to_local_device)
 TEST_F(HybmDataOpSdmaTest, wait)
 {
     InitMockEnv();
-    // 测试等待操作
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -871,35 +815,29 @@ TEST_F(HybmDataOpSdmaTest, wait)
 TEST_F(HybmDataOpSdmaTest, cleanup)
 {
     InitMockEnv();
-    // 测试 CleanUp 方法
     dataOp_->CleanUp();
-    // CleanUp 调用了 HybmStreamManager::DestroyAllThreadHybmStream，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
 TEST_F(HybmDataOpSdmaTest, transform_va)
 {
     InitMockEnv();
-    // 测试 VA 转换
     // TransformVa 方法不依赖于初始化状态，直接调用即可
     void *src = nullptr;
     void *dst = nullptr;
     dataOp_->TransformVa(src, dst, HYBM_LOCAL_HOST_TO_GLOBAL_HOST);
-    // TransformVa 调用了 HybmVaManager::GetInstance().TransformVa，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_host_to_global_device)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -915,14 +853,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_host_to_global_device)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_local_host)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -938,14 +874,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_local_host)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_device_to_global_host)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -961,14 +895,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_host_to_local_device)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -984,14 +916,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_host_to_local_device)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_device_to_global_device)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -1007,14 +937,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_device_to_global_device)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_local_device)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -1030,14 +958,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_local_device)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_host_to_global_host)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -1053,14 +979,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_local_host_to_global_host)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_host_to_local_host)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -1076,14 +1000,12 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_host_to_local_host)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_global_host)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -1099,7 +1021,6 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_global_device_to_global_host)
 TEST_F(HybmDataOpSdmaTest, batch_data_copy_extend)
 {
     InitMockEnv();
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -1108,7 +1029,6 @@ TEST_F(HybmDataOpSdmaTest, batch_data_copy_extend)
     options.flags |= COPY_EXTEND_FLAG;
     options.flags |= ASYNC_COPY_FLAG;
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};

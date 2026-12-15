@@ -194,7 +194,6 @@ public:
         return BM_OK;
     }
 
-    // 状态记录字段，方便 UT 验证
     bool initCalled{false};
     int32_t initRet{BM_OK};
 
@@ -270,8 +269,6 @@ public:
     hybm_data_op_type reachTypes{HYBM_DOP_TYPE_DEFAULT};
 };
 
-// ============= hybm_create_entity / hybm_destroy_entity =============
-
 TEST_F(HybmBigMemEntryTest, hybm_create_entity_not_inited)
 {
     MOCKER_CPP(HybmHasInited, bool (*)(void)).stubs().will(returnValue(false));
@@ -285,7 +282,6 @@ TEST_F(HybmBigMemEntryTest, hybm_create_entity_factory_returns_null)
 {
     MOCKER_CPP(HybmHasInited, bool (*)(void)).stubs().will(returnValue(true));
 
-    // mock MemEntityFactory::GetOrCreateEngine 返回空
     union {
         ock::mf::EngineImplPtr (ock::mf::MemEntityFactory::*method)(uint16_t, uint32_t);
         ock::mf::EngineImplPtr (*func)(ock::mf::MemEntityFactory *, uint16_t, uint32_t);
@@ -302,11 +298,9 @@ TEST_F(HybmBigMemEntryTest, hybm_create_entity_initialize_failed)
 {
     MOCKER_CPP(HybmHasInited, bool (*)(void)).stubs().will(returnValue(true));
 
-    // 准备 stub 对象
     auto stub = std::make_shared<MemEntityStub>(0);
     stub->initRet = BM_ERROR;
 
-    // GetOrCreateEngine 返回 stub
     union {
         ock::mf::EngineImplPtr (ock::mf::MemEntityFactory::*method)(uint16_t, uint32_t);
         ock::mf::EngineImplPtr (*func)(ock::mf::MemEntityFactory *, uint16_t, uint32_t);
@@ -364,8 +358,6 @@ TEST_F(HybmBigMemEntryTest, hybm_create_and_destroy_entity_success)
     hybm_destroy_entity(entity, 0);
     EXPECT_TRUE(stub->uninitCalled);
 }
-
-// ============= hybm_reserve_mem_space / hybm_unreserve_mem_space =============
 
 TEST_F(HybmBigMemEntryTest, hybm_reserve_mem_space_invalid_entity)
 {
@@ -425,8 +417,6 @@ TEST_F(HybmBigMemEntryTest, hybm_unreserve_mem_space_success)
     EXPECT_TRUE(stub->unreserveCalled);
 }
 
-// ============= hybm_get_memory_ptr =============
-
 TEST_F(HybmBigMemEntryTest, hybm_get_memory_ptr_null_entity)
 {
     auto ptr = hybm_get_memory_ptr(nullptr, HYBM_MEM_TYPE_HOST);
@@ -442,8 +432,6 @@ TEST_F(HybmBigMemEntryTest, hybm_get_memory_ptr_success)
     EXPECT_EQ(ptr, stub.reservedPtr);
     EXPECT_EQ(stub.lastMemType, HYBM_MEM_TYPE_DEVICE);
 }
-
-// ============= hybm_alloc_local_memory / hybm_free_local_memory / hybm_register_local_memory =============
 
 TEST_F(HybmBigMemEntryTest, hybm_alloc_local_memory_invalid_entity)
 {
@@ -634,8 +622,6 @@ TEST_F(HybmBigMemEntryTest, hybm_import_entity_success)
     }
 }
 
-// ============= hybm_mmap / hybm_unmap =============
-
 TEST_F(HybmBigMemEntryTest, hybm_mmap_success)
 {
     auto stub = std::make_shared<MemEntityStub>(0);
@@ -671,8 +657,6 @@ TEST_F(HybmBigMemEntryTest, hybm_unmap_success)
     hybm_unmap(fakeEntity, 0);
     EXPECT_TRUE(stub->unmapCalled);
 }
-
-// ============= hybm_entity_reach_types / hybm_remove_imported / hybm_set_extra_context =============
 
 TEST_F(HybmBigMemEntryTest, hybm_entity_reach_types_success)
 {

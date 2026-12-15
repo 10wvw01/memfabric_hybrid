@@ -128,7 +128,6 @@ void *HostDataOpRDMA::GetLocalMrAddr(hybm_copy_params &params, hybm_data_copy_di
             vaMgr.InferCopyDirection(reinterpret_cast<uint64_t>(params.src), reinterpret_cast<uint64_t>(params.dest));
     }
 
-    // tbm: 后续使用静态断言或抽函数保证下面的判断不失效
     if (realDirection <= HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE) {
         return params.src;
     } else {
@@ -567,7 +566,6 @@ Result HostDataOpRDMA::BatchWriteLD2RH(uint32_t rmtRankId, CopyDescriptor &rmtCo
             ++batchEnd;
         }
 
-        // 如果连一个都放不下，说明单个 count 太大
         if (currentBatchDataSize == 0) {
             BM_LOG_ERROR("Single count exceeds HBM_SWAP_SPACE_SIZE: " << rmtCopyDescriptor.counts[batchOffset] << " > "
                                                                       << rdmaSwapSpaceSize_);

@@ -50,7 +50,7 @@ def wait_for_sglang(base_url=SGLANG_URL, timeout=120):
             print("等待超时，服务未能启动。")
             return False
 
-        time.sleep(5)  # 每隔5秒重试一次
+        time.sleep(5)
 
 
 def send_query(base_url, prompt):
@@ -66,11 +66,9 @@ def send_query(base_url, prompt):
 
 if __name__ == "__main__":
     if wait_for_sglang(SGLANG_URL):
-        # test one curl
         result = send_query(SGLANG_URL, "你好，请自我介绍一下。")
         print("推理结果:", result)
 
-        # test gsm8k acc
         test_gsm8k()
     else:
         raise RuntimeError("sglang启动超时！")

@@ -604,7 +604,6 @@ Result TcpConfigStore::Remove(const std::string &key, bool printKeyNotExist) noe
     auto responseCode = response->Header().result;
     if (responseCode == StoreErrorCode::NOT_EXIST) {
         if (printKeyNotExist) {
-            // Do not need to print ERROR message when sending remove key which is already not exist.
             STORE_LOG_INFO("send remove for key: " << key << ", is already not exist");
         }
     } else if (responseCode != 0) {
@@ -748,7 +747,7 @@ Result TcpConfigStore::Cas(const std::string &key, const std::vector<uint8_t> &e
     }
 
     exists = std::move(responseBody.values[0]);
-    if (responseBody.values.size() > 1) { // cas failed
+    if (responseBody.values.size() > 1) {
         return StoreErrorCode::RESTORE;
     } else {
         return 0;
@@ -916,7 +915,7 @@ Result TcpConfigStore::ReConnectAfterBroken(int reconnectRetryTimes) noexcept
     }
     auto retryMaxTimes = reconnectRetryTimes < 0 ? CONNECT_RETRY_MAX_TIMES : reconnectRetryTimes;
     ock::acc::AccConnReq connReq;
-    connReq.reconnect = 1; // reconnection
+    connReq.reconnect = 1;
     connReq.userData = userData_.load(std::memory_order_acquire);
     connReq.rankId =
         rankId_ >= 0 ? ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | static_cast<uint64_t>(rankId_))

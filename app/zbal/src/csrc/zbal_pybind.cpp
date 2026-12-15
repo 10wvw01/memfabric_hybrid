@@ -21,7 +21,6 @@
 #include "zbal_bootstrap.h"
 #include "zbal.h"
 
-// for mem_allocator
 #include "zbal_mem_allocator.h"
 #include "zbal_pytorch_c10_dma.h"
 #include "zbal_pytorch_c10_dma_pybind.h"
@@ -157,7 +156,6 @@ void pybind11_functions(py::module_ &m)
     m.def("zbal_set_logger_level", &zbal_set_logger_level);
     m.def("zbal_version", &zbal_version);
 
-    // communicator
     m.def("zbal_comm_get_global", []() -> uintptr_t { return reinterpret_cast<uintptr_t>(zbal_comm_get_global()); });
     m.def("zbal_comm_get_by_name",
           [](const char *name) -> uintptr_t { return reinterpret_cast<uintptr_t>(zbal_comm_get_by_name(name)); });

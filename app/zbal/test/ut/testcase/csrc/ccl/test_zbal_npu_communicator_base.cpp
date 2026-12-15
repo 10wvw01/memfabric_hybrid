@@ -38,10 +38,6 @@ using namespace zbal::operators;
 using namespace zbal::bootstrap;
 using namespace zbal::underapi;
 
-/* ================================================================
- * Mock DlCannApi function pointers — global control variables
- * ================================================================ */
-
 static int g_mockAclrtMemcpyRet = 0;
 static int g_mockAclrtMallocHostRet = 0;
 static int g_mockAclrtMemsetProfRet = 0;
@@ -116,10 +112,6 @@ static int32_t MockAclrtHostUnregisterProf(void *)
     return 0;
 }
 
-/* ================================================================
- * Helper
- * ================================================================ */
-
 static void SetupDefaultOptions(CommGroupOptions &opt)
 {
     opt.name = "npu_test";
@@ -148,10 +140,6 @@ static void ClearEnvRebalance()
     ::unsetenv("DEEPEP_BALANCE_FACTOR_HIGH");
     ::unsetenv("DEEPEP_BALANCE_FACTOR_LOW");
 }
-
-/* ================================================================
- * Test fixture
- * ================================================================ */
 
 class TestZBALNpuCommunicatorBase : public testing::Test {
 public:
@@ -199,10 +187,6 @@ public:
     CommGroupOptions opt_;
 };
 
-/* ================================================================
- * 1. Constructor and basic accessors (world / non-world / with ref)
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, ConstructorAndBasicAccessors)
 {
     NpuCommunicatorAIV world(opt_, true, nullptr);
@@ -217,10 +201,6 @@ TEST_F(TestZBALNpuCommunicatorBase, ConstructorAndBasicAccessors)
     NpuCommunicatorAIV nonWorld(opt_, false, nullptr);
     EXPECT_FALSE(nonWorld.IsWorldGroup());
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_2. ConstructCommGroupInfo (all fields + waitSymbol)
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, ConstructCommGroupInfo)
 {
@@ -258,10 +238,6 @@ TEST_F(TestZBALNpuCommunicatorBase, ConstructCommGroupInfo)
     }
 }
 
-/* ================================================================
- * ZBAL_UT_NUM_3. Initialize
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, InitializeNoBootstrap)
 {
     NpuCommunicatorAIV comm(opt_, false, nullptr);
@@ -276,10 +252,6 @@ TEST_F(TestZBALNpuCommunicatorBase, InitializeDoubleInitReturnsOk)
     comm.initialized_ = true;
     EXPECT_EQ(comm.Initialize(), Z_OK);
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_4. AssignGatherGroupId
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, AssignGatherGroupIdNotInitialized)
 {
@@ -319,10 +291,6 @@ TEST_F(TestZBALNpuCommunicatorBase, AssignGatherGroupIdMemcpyFails)
     g_mockAclrtMemcpyRet = 1;
     EXPECT_EQ(comm.AssignGatherGroupId(groupId), Z_COMM_GROUP_H2D_FAILED);
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_5. SetupProfMemory
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, SetupProfMemoryDisabled)
 {
@@ -401,10 +369,6 @@ TEST_F(TestZBALNpuCommunicatorBase, SetupProfMemoryHostRegisterFails)
     EXPECT_EQ(comm.perfHostMemory_, nullptr);
 }
 
-/* ================================================================
- * ZBAL_UT_NUM_6. DestroyProfMemory
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, DestroyProfMemoryWhenNull)
 {
     NpuCommunicatorAIV comm(opt_, false, nullptr);
@@ -425,10 +389,6 @@ TEST_F(TestZBALNpuCommunicatorBase, DestroyProfMemoryWhenNonNull)
     comm.DestroyProfMemory();
     EXPECT_EQ(comm.perfHostMemory_, nullptr);
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_7. DumpProfilingTrace / SignalDumpTrace
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, DumpProfilingTraceNoProfMemory)
 {
@@ -482,10 +442,6 @@ TEST_F(TestZBALNpuCommunicatorBase, SignalDumpTrace)
     SUCCEED();
 }
 
-/* ================================================================
- * ZBAL_UT_NUM_8. UnInitialize
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, UnInitializeWhenNotInitialized)
 {
     NpuCommunicatorAIV comm(opt_, false, nullptr);
@@ -519,10 +475,6 @@ TEST_F(TestZBALNpuCommunicatorBase, UnInitializeWhenInitializedWithProf)
     EXPECT_FALSE(comm.initialized_);
     EXPECT_EQ(comm.perfHostMemory_, nullptr);
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_9. Collective ops delegate to stubs
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, CollectiveOpsDelegateToStubs)
 {
@@ -583,10 +535,6 @@ TEST_F(TestZBALNpuCommunicatorBase, AicpuGatherRejectsNullRootReceiveBuffer)
               Z_INVALID_PARAM);
 }
 
-/* ================================================================
- * ZBAL_UT_NUM_10. Dispatch/Combine ops delegate to stubs
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, DispatchCombineOpsDelegateToStubs)
 {
     NpuCommunicatorAIV comm(opt_, false, nullptr);
@@ -600,10 +548,6 @@ TEST_F(TestZBALNpuCommunicatorBase, DispatchCombineOpsDelegateToStubs)
               Z_OK);
     EXPECT_EQ(comm.CombineLowLatency(&info, &info, &info, &info, &info, &info, ZBAL_UT_NUM_16, nullptr, 0), Z_OK);
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_11. DispatchNormalNotify - factor validation
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, DispatchNormalNotifyFactorValidation)
 {
@@ -650,10 +594,6 @@ TEST_F(TestZBALNpuCommunicatorBase, DispatchNormalNotifyFactorValidation)
     EXPECT_EQ(comm.DispatchNormalNotify(nullptr, 0, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0), Z_OK);
 }
 
-/* ================================================================
- * ZBAL_UT_NUM_12. DispatchNormal / CombineNormal - rebalance env
- * ================================================================ */
-
 TEST_F(TestZBALNpuCommunicatorBase, DispatchNormalRebalanceEnv)
 {
     const char *envVals[] = {nullptr, "0", "1", "42"};
@@ -688,10 +628,6 @@ TEST_F(TestZBALNpuCommunicatorBase, DispatchNormalRebalanceEnv)
 
     ClearEnvRebalance();
 }
-
-/* ================================================================
- * ZBAL_UT_NUM_13. opRunTimes_ static counter
- * ================================================================ */
 
 TEST_F(TestZBALNpuCommunicatorBase, OpRunTimesStaticCounter)
 {

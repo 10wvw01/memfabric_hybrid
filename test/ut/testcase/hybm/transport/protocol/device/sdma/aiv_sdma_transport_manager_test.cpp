@@ -618,7 +618,6 @@ TEST_F(SdmaTransportManagerTest, CreateAclTensorSuccess)
     EXPECT_NE(deviceAddr, nullptr);
     EXPECT_NE(tensor, nullptr);
 
-    // Cleanup
     VendorApi::Api()->Free(deviceAddr);
     DlOpApi::AclDestroyTensor(tensor);
 }

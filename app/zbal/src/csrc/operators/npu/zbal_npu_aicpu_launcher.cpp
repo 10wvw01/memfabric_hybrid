@@ -35,13 +35,11 @@ ZResult NpuAicpuLauncher::Init(const std::string &jsonPath, uint64_t workspaceGv
         return Z_OK;
     }
 
-    /* Step 1: Write init context to workspace */
     ZResult ret = WriteInitContext(workspaceGva, groupInfo);
     if (ret != Z_OK) {
         return ret;
     }
 
-    /* Step 2: Load JSON descriptor, resolve kernel function */
     ret = LoadKernelJson(jsonPath);
     if (ret != Z_OK) {
         return ret;
@@ -127,10 +125,6 @@ int32_t NpuAicpuLauncher::SyncAndDumpDebug(void *stream)
     return DumpDebugBuffer();
 }
 
-/* ================================================================
- * Internal helpers
- * ================================================================ */
-
 ZResult NpuAicpuLauncher::WriteInitContext(uint64_t workspaceGva, const CommGroupInfo &groupInfo)
 {
     AicpuInitContext initCtx{};
@@ -154,9 +148,9 @@ ZResult NpuAicpuLauncher::WriteInitContext(uint64_t workspaceGva, const CommGrou
     return Z_OK;
 }
 
-/* ================================================================
+/*
  * Debug buffer host-side structs — must match device zbal_aicpu_debug.h
- * ================================================================ */
+ */
 constexpr uint32_t AICPU_DEBUG_MAGIC_HOST = 0xA1C0DEB0U;
 constexpr uint32_t AICPU_DEBUG_HEADER_SIZE_HOST = 16;
 constexpr uint32_t AICPU_DEBUG_ENTRY_SIZE_HOST = 24;
@@ -212,7 +206,6 @@ int32_t NpuAicpuLauncher::DumpDebugBuffer()
 
     uint64_t debugBufGva = workspaceGva_ + ZBAL_AICPU_DEBUG_BUF_OFFSET;
 
-    /* Read header first */
     AicpuDebugHeaderHost header;
     ZResult ret = DlCannApi::AclrtMemcpy(&header, sizeof(header), reinterpret_cast<void *>(debugBufGva), sizeof(header),
                                          ACL_MEMCPY_DEVICE_TO_HOST);
@@ -238,7 +231,6 @@ int32_t NpuAicpuLauncher::DumpDebugBuffer()
         header.count = maxEntries;
     }
 
-    /* Read entries */
     constexpr uint32_t kMaxEntries = 256;
     AicpuDebugEntryHost entries[kMaxEntries];
     uint32_t readCount = (header.count < kMaxEntries) ? header.count : kMaxEntries;
@@ -275,7 +267,6 @@ ZResult NpuAicpuLauncher::LoadKernelJson(const std::string &jsonPath)
         return Z_FILE_NOT_FOUND;
     }
 
-    /* Resolve canonical absolute path */
     char resolvedPath[PATH_MAX] = {0};
     if (::realpath(jsonPath.c_str(), resolvedPath) == nullptr) {
         ZBAL_LOG_ERROR("AICPU kernel JSON realpath failed: " << jsonPath << " errno=" << errno);

@@ -22,9 +22,6 @@
 
 using namespace ock::mf;
 
-// ============================ 测试常量定义 ============================
-
-// 内存大小常量
 constexpr uint64_t TEST_SIZE_ZERO = 0UL;
 constexpr uint64_t TEST_SIZE_ONE_BYTE = 1UL;
 constexpr uint64_t TEST_SIZE_ONE_MB = 0x100000UL;
@@ -32,26 +29,22 @@ constexpr uint64_t TEST_SIZE_FOUR_MB = 0x400000UL;
 constexpr uint64_t TEST_SIZE_SIXTEEN_MB = 0x1000000UL;
 constexpr uint64_t TEST_SIZE_SIXTY_FOUR_MB = 0x4000000UL;
 
-// 地址偏移常量
 constexpr uint64_t TEST_OFFSET_HALF_MB = 0x80000UL;
 constexpr uint64_t TEST_OFFSET_ONE_MB = 0x100000UL;
 constexpr uint64_t TEST_OFFSET_FOUR_MB = 0x400000UL;
 constexpr uint64_t TEST_OFFSET_SIXTEEN_MB = 0x1000000UL;
 
-// 地址基值常量
 constexpr uint64_t HYBM_HOST_CONN_ADDR_SIZE = 0x100000000000UL; // 16T
 constexpr uint64_t TEST_GVA_BASE_HOST = HYBM_GVM_START_ADDR + TEST_OFFSET_SIXTEEN_MB;
 constexpr uint64_t TEST_GVA_BASE_DEVICE = HYBM_GVM_START_ADDR + HYBM_HOST_CONN_ADDR_SIZE + TEST_OFFSET_SIXTEEN_MB;
 constexpr uint64_t TEST_LVA_BASE = 0x100000000UL;
 
-// Rank 常量
 constexpr uint32_t TEST_RANK_ZERO = 0;
 constexpr uint32_t TEST_RANK_ONE = 1;
 constexpr uint32_t TEST_RANK_TWO = 2;
 constexpr uint32_t TEST_RANK_THREE = 3;
 constexpr uint32_t TEST_RANK_INVALID = 999;
 
-// 计数常量
 constexpr size_t TEST_COUNT_ONE = 1;
 constexpr size_t TEST_COUNT_TWO = 2;
 constexpr size_t TEST_COUNT_THREE = 3;
@@ -59,21 +52,17 @@ constexpr size_t TEST_COUNT_FIVE = 5;
 constexpr size_t TEST_COUNT_TEN = 10;
 constexpr size_t TEST_COUNT_TWENTY = 20;
 
-// 测试索引常量
 constexpr uint64_t TEST_INDEX_ZERO = 0;
 constexpr uint64_t TEST_INDEX_ONE = 1;
 constexpr uint64_t TEST_INDEX_TWO = 2;
 
-// 内存类型枚举
 constexpr hybm_mem_type TEST_MEM_TYPE_HOST = HYBM_MEM_TYPE_HOST;
 constexpr hybm_mem_type TEST_MEM_TYPE_DEVICE = HYBM_MEM_TYPE_DEVICE;
 
-// SoC 类型枚举
 constexpr AscendSocType TEST_SOC_910B = AscendSocType::ASCEND_910B;
 constexpr AscendSocType TEST_SOC_910 = AscendSocType::ASCEND_910C;
 constexpr AscendSocType TEST_SOC_A5 = AscendSocType::ASCEND_950;
 
-// 并发测试常量
 constexpr int TEST_THREAD_COUNT_FOUR = 4;
 constexpr int TEST_THREAD_COUNT_EIGHT = 8;
 constexpr int TEST_OPERATIONS_PER_THREAD_TEN = 10;
@@ -126,8 +115,6 @@ BaseAllocatedGvaInfo MakeBase(uint64_t gva, uint64_t lva, uint64_t size, hybm_me
 {
     return {{gva, 0, lva}, size, memType};
 }
-
-// ============================ 测试用例 ============================
 
 TEST_F(HybmVaManagerTest, Initialize_ValidSocType_ReturnsSuccess)
 {
@@ -677,7 +664,6 @@ TEST_F(HybmVaManagerTest, GetLocalMemoryType_910C_AttrUnavailable_FallbackToAddr
     EXPECT_EQ(memType, HYBM_MEM_TYPE_HOST);
 }
 
-// 测试37: AllocReserveGva - 零大小
 TEST_F(HybmVaManagerTest, AllocReserveGva_ZeroSize)
 {
     ReservedGvaInfo reserved = manager.AllocReserveGva({TEST_SIZE_ZERO, TEST_SIZE_ZERO, TEST_MEM_TYPE_HOST});
@@ -831,8 +817,6 @@ TEST_F(HybmVaManagerTest, MixedOperations_AddRemoveQueryMixed)
     EXPECT_TRUE(manager.GetAllocCount() == TEST_COUNT_ONE);
 }
 
-// ======================== QueryAddr 测试 ========================
-
 TEST_F(HybmVaManagerTest, QueryAddr_AllocGvaLocal_ReturnsInAllocGva)
 {
     uint64_t gva = TEST_GVA_BASE_HOST;
@@ -883,8 +867,6 @@ TEST_F(HybmVaManagerTest, QueryAddr_GvaHit)
     auto r = manager.QueryAddr(gva);
     EXPECT_TRUE(r.inAllocGva);
 }
-
-// ======================== ClassifyAddress 测试 ========================
 
 TEST_F(HybmVaManagerTest, ClassifyAddress_LocalGva_ReturnsLocalHost)
 {
@@ -977,8 +959,6 @@ TEST_F(HybmVaManagerTest, ClassifyAddress_Unregistered_ReturnsLocalHost)
     EXPECT_EQ(manager.ClassifyAddress(0x12345678), LOCAL_HOST);
 }
 
-// ======================== InferCopyDirection 测试 ========================
-
 TEST_F(HybmVaManagerTest, InferCopyDirection_LocalHostToLocalHost_FallbackToH2GH)
 {
     uint64_t gvmAddr = HYBM_GVM_START_ADDR + 0x1000;
@@ -1054,8 +1034,6 @@ TEST_F(HybmVaManagerTest, InferCopyDirection_LocalDeviceToLocalDevice_ReturnsBUT
     EXPECT_EQ(dir, HYBM_DATA_COPY_DIRECTION_BUTT);
 }
 
-// ======================== IsValidAddr 测试 ========================
-
 TEST_F(HybmVaManagerTest, IsValidAddr_Registered_ReturnsTrue)
 {
     uint64_t gva = TEST_GVA_BASE_HOST;
@@ -1067,8 +1045,6 @@ TEST_F(HybmVaManagerTest, IsValidAddr_Unregistered_ReturnsFalse)
 {
     EXPECT_FALSE(manager.IsValidAddr(0x12345678));
 }
-
-// ======================== ClassifyAddressMask 测试 ========================
 
 TEST_F(HybmVaManagerTest, ClassifyAddressMask_UserAddr_ReturnsLocalHost)
 {
@@ -1191,8 +1167,6 @@ TEST_F(HybmVaManagerTest, ClassifyAddressMask_PairUsesStoredMemType)
     EXPECT_EQ(srcMask, HybmVaManager::BIT_LOCAL_HOST);
     EXPECT_EQ(destMask, HybmVaManager::BIT_GLOBAL_DEVICE);
 }
-
-// ======================== LUT 方向推断测试 ========================
 
 TEST_F(HybmVaManagerTest, DirectionLut_LocalToGlobal_ReturnsH2GH)
 {
@@ -1452,8 +1426,6 @@ TEST_F(HybmVaManagerTest, AddVaInfo_DiffMemTypes)
     EXPECT_EQ(manager.GetAllocCount(), 2U);
 }
 
-// ============================ alias registration tests ============================
-
 // physical memory and gva layout shared by the alias test cases
 constexpr uint64_t ALIAS_DVA = TEST_LVA_BASE + TEST_OFFSET_SIXTEEN_MB;
 constexpr uint64_t ALIAS_GVA_OWNER = TEST_GVA_BASE_DEVICE;
@@ -1557,8 +1529,6 @@ TEST_F(HybmVaManagerTest, RemoveOneVaInfo_MultipleAliases_KeepUntilLastShared)
     EXPECT_EQ(manager.TransformVa(ALIAS_DVA, HVM_DVA, HVM_HVA), HVM_INVALID_VA);
     EXPECT_EQ(manager.GetAllocCount(), TEST_SIZE_ZERO);
 }
-
-// ============================ imported coexistence tests ============================
 
 // 多 store 组拓扑下不同对端的窗口号可能相同（如各自 store 的 0 号 rank）：
 // 同 gva、不同 dva 的两条 imported 记录必须允许共存（d2rh 双实体导入场景）

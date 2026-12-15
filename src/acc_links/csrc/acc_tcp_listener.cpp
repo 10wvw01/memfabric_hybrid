@@ -25,7 +25,6 @@ constexpr int LISTEN_POLL_TIME = 10; // 10ms
 #endif
 
 namespace {
-// 依据 listener 自身配置的 ip:port 构造 URL，IPv6 需加方括号，保证解析出的地址就是本 listener 要 bind 的地址。
 std::string BuildListenUrl(const std::string &ip, uint16_t port)
 {
     if (ip.find(':') != std::string::npos && (ip.empty() || ip.front() != '[')) {
@@ -55,7 +54,6 @@ Result AccTcpListener::Start() noexcept
     const auto addrLen = ResolveListenAddress(listenIp_, listenPort_, address);
     VALIDATE_RETURN(addrLen != 0, "Failed to resolve listen address for " << NameAndPort(), ACC_ERROR);
 
-    /* create socket */
     auto tmpFD = ::socket(address.ss_family, SOCK_STREAM, 0);
     if (tmpFD < 0) {
         LOG_ERROR("Failed to create listen socket, error " << strerror(errno)
@@ -63,7 +61,6 @@ Result AccTcpListener::Start() noexcept
         return ACC_ERROR;
     }
 
-    /* set option, bind and listen */
     if (reusePort_) {
         int flags = 1;
         if (::setsockopt(tmpFD, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<void *>(&flags), sizeof(flags)) < 0) {
@@ -203,7 +200,6 @@ void AccTcpListener::ProcessNewConnection(int fd, struct sockaddr_in addressIn) 
     ipPort += ":";
     ipPort += std::to_string(ntohs(addressIn.sin_port));
 
-    /* receive header */
     AccConnReq req;
     auto received = ::recv(fd, &req, sizeof(req), 0);
     if (received != sizeof(req)) {
@@ -243,7 +239,6 @@ void AccTcpListener::ProcessNewConnection(int fd, struct sockaddr_in addressIn) 
         return;
     }
 
-    // newLink作为智能指针 异常分支返回时会自动析构释放资源
     auto result = connHandler_(req, newLink.Get());
     if (result != ACC_OK) {
         LOG_WARN("ProcessNewConnection: connHandler_ non-ok, send error resp result=" << result);

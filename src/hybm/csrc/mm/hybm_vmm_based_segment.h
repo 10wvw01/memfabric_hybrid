@@ -86,13 +86,13 @@ private:
 
     std::vector<HostSdmaExportInfo> imports_;
     uint8_t *localVirtualAddress_{nullptr}; // lva, the address in 910C pod for sdma
-    uint64_t totalVirtualSize_{0UL};        // total gva size
+    uint64_t totalVirtualSize_{0UL};
     uint64_t allocatedSize_{0UL};
 
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::pair<MemSliceStatus, uint64_t>> registerSlices_;
     std::map<uint32_t, std::string> exportMap_;
-    std::map<uint64_t, drv_mem_handle_t *> mappedGvaMem_;    // mapped gva
+    std::map<uint64_t, drv_mem_handle_t *> mappedGvaMem_;
     std::set<std::pair<uint32_t, uint64_t>> gvaOnlyImports_; // (rank, GVA)
     std::unordered_set<uint32_t> sdmaReachableRanks_;
     std::vector<void *> reservedLva_;

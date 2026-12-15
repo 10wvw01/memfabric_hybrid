@@ -104,7 +104,7 @@ bool RbtreeRangePool::Release(const AllocatedElement &element) noexcept
     auto prevAddrPos = addressTree.lower_bound(offset);
     if (prevAddrPos != addressTree.begin()) {
         --prevAddrPos;
-        if (prevAddrPos != addressTree.end() && prevAddrPos->first + prevAddrPos->second == offset) { // 合并前一个range
+        if (prevAddrPos != addressTree.end() && prevAddrPos->first + prevAddrPos->second == offset) {
             finalOffset = prevAddrPos->first;
             finalSize += prevAddrPos->second;
             sizeTree.erase(SpaceRange{prevAddrPos->first, prevAddrPos->second});
@@ -113,7 +113,7 @@ bool RbtreeRangePool::Release(const AllocatedElement &element) noexcept
     }
 
     auto nextAddrPos = addressTree.find(offset + alignedSize);
-    if (nextAddrPos != addressTree.end()) { // 合并后一个range
+    if (nextAddrPos != addressTree.end()) {
         finalSize += nextAddrPos->second;
         sizeTree.erase(SpaceRange{nextAddrPos->first, nextAddrPos->second});
         addressTree.erase(nextAddrPos);

@@ -124,8 +124,8 @@ public:
     }
 
 private:
-    int64_t blockIdx_; // Index of the current aicore
-    int64_t blockNum_; // Total number of aicores for the current epRankId_
+    int64_t blockIdx_;
+    int64_t blockNum_;
     uint32_t rankNumPerBlock;
     uint32_t curBlockStartRankId;
     uint32_t curBlockEndRankId;
@@ -223,7 +223,7 @@ private:
             return;
         }
         uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-        pipe_->InitBuffer(waitStatusBuf_, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+        pipe_->InitBuffer(waitStatusBuf_, waitStatusBufSize);
 
         GlobalTensor<float> statusFp32TensorGT;
         auto ptr = GetMetaAddrByRankId(epRankId_, STATE);
@@ -272,7 +272,7 @@ private:
             return;
         }
         uint32_t waitStatusBufSize = (((rankNumPerBlock * UB_ALIGN) > 256) ? (rankNumPerBlock * UB_ALIGN) : 256);
-        pipe_->InitBuffer(waitStatusBuf_, waitStatusBufSize); // ranks/48 * 32B = 1 * 32B
+        pipe_->InitBuffer(waitStatusBuf_, waitStatusBufSize);
         uint32_t maskAlign = Ceil(epWorldSize_ * sizeof(float), UB_ALIGN) * UB_ALIGN;
         pipe_->InitBuffer(gatherMaskOutBuf_, maskAlign); // rankSize * 4B
         pipe_->InitBuffer(statusSumBuf_, UB_ALIGN);      // 32B
@@ -306,7 +306,6 @@ private:
             }
         }
 
-        // 清标记位
         SyncFunc<AscendC::HardEvent::MTE3_S>();
         DataCopyParams intriOutParams{static_cast<uint16_t>(rankNumPerBlock), 1, 0, 0};
         uint64_t duplicateMask[2] = {0x101010101010101, 0};
@@ -365,7 +364,6 @@ private:
 
         SyncFunc<AscendC::HardEvent::V_S>();
         SyncFunc<AscendC::HardEvent::MTE2_S>();
-        // 对recv_data进行转置
         int32_t prefixSum = 0; // 每卡求前缀和，调整为偏移，起始偏移从0开始
         for (uint32_t expId = startExpId; expId < endExpId; ++expId) {
             for (uint32_t srcRank = 0; srcRank < epWorldSize_; ++srcRank) {
@@ -373,7 +371,7 @@ private:
                 uint32_t pairIdx = srcRank * numExperts + expId;
 
                 int32_t curRecvCount = recvDataTensor_(pairIdx);
-                transLt(index) = isCumSum ? prefixSum : curRecvCount; // 根据是否需要前缀和进行填充
+                transLt(index) = isCumSum ? prefixSum : curRecvCount;
                 prefixSum += curRecvCount;
             }
         }
@@ -386,7 +384,6 @@ private:
         if (blockIdx_ != (blockNum_ - ZBAL_NUM3)) {
             return;
         }
-        // 需要recvData
         pipe_->InitBuffer(localRecvDataBuf_, Ceil(numExperts * sizeof(int32_t), UB_ALIGN) * UB_ALIGN);
         pipe_->InitBuffer(tmpBuf_, Ceil(numExperts * sizeof(int32_t), UB_ALIGN) * UB_ALIGN);
         pipe_->InitBuffer(tmpBuf2_, Ceil(numExperts * sizeof(float), UB_ALIGN) * UB_ALIGN);
@@ -442,7 +439,7 @@ private:
 
         // 每个rank先处理自己的token
         bool isNeedBalance = avgTokens > REBALANCE_MIN_TOKEN_NUM;
-        int32_t offset = epWorldSize_ * ZBAL_NUM2; // 一行的个数
+        int32_t offset = epWorldSize_ * ZBAL_NUM2;
         int32_t processCount = 0;
         for (uint32_t i = 0; i < epWorldSize_; ++i) {
             if (bsPerRank[i] > 0) {
@@ -523,7 +520,6 @@ private:
         LocalTensor<int32_t> recvTokenLt = sendCountBuf_.Get<int32_t>();
 
         for (uint32_t rank = startRankId; rank < endRankId; ++rank) {
-            // 每卡求前缀和
             ReorderRecvDataOutput(rank, recvTokenLt, true); // localExpNum * ranks
 
             SyncFunc<AscendC::HardEvent::MTE2_MTE3>();
@@ -560,7 +556,6 @@ private:
         int32_t recvCnt = static_cast<int32_t>(floatExpTokenSumCntLt.GetValue(0));
         PipeBarrier<PIPE_ALL>();
 
-        // 拷贝到outputGT
         GlobalTensor<int32_t> totalCntGt;
         totalCntGt.SetGlobalBuffer((__gm__ int32_t *)totalRecvTokens_);
         totalCntGt.SetValue(0, recvCnt);
@@ -623,7 +618,6 @@ private:
         DataCopyExtParams copyParams = {1U, static_cast<uint32_t>(addrUint64AlignLen_), 0, 0, 0};
         DataCopyPadExtParams<uint64_t> copyExtParams{false, 0U, 0U, 0U};
 
-        // 将共享地址保存
         for (uint32_t i = 0; i < epWorldSize_; i++) {
             GM_ADDR meta_addr = GetMetaAddrByRankId(i, ADDR);
             AscendC::GlobalTensor<uint64_t> shareAddrGt;

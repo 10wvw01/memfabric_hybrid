@@ -35,14 +35,12 @@ Result DlOpApi::LoadLibrary()
         return BM_OK;
     }
 
-    /* dlopen library */
     opapiHandle = dlopen(gOpapiLibName, RTLD_NOW);
     if (opapiHandle == nullptr) {
         BM_LOG_ERROR("Failed to open library [" << gOpapiLibName << "], error: " << dlerror());
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM(pAclnnShmemSdmaStarsQueryGetWorkspaceSize, aclnnShmemSdmaStarsQueryGetWorkspaceSizeFunc, opapiHandle,
                 "aclnnShmemSdmaStarsQueryGetWorkspaceSize");
     DL_LOAD_SYM(pAclnnShmemSdmaStarsQuery, aclnnShmemSdmaStarsQueryFunc, opapiHandle, "aclnnShmemSdmaStarsQuery");
@@ -55,7 +53,6 @@ Result DlOpApi::LoadLibrary()
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM(pAclCreateTensor, aclCreateTensorFunc, opbaseHandle, "aclCreateTensor");
     DL_LOAD_SYM(pAclDestroyTensor, aclDestroyTensorFunc, opbaseHandle, "aclDestroyTensor");
 

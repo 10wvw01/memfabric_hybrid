@@ -63,7 +63,6 @@ ZResult AutoReleaseGroupId::Acquire()
     ZBAL_LOG_DEBUG(*this);
 
     CommGroupExchangeInfo exchangeInfo;
-    /* only rank 0 need to acquire id by bootstrap */
     if (rankId_ == 0) {
         ZBAL_LOG_DEBUG("Try to acquire id by bootstrap for rank " << rankId_);
         result = AcquireUniqueGroupId(maxGroupCount_, tmpGroupId);
@@ -75,17 +74,14 @@ ZResult AutoReleaseGroupId::Acquire()
         exchangeInfo.groupId = tmpGroupId;
     }
 
-    /* set exchange info */
     exchangeInfo.myWorldRankId = workRankId_;
     exchangeInfo.myGroupRankId = rankId_;
 
-    /* clean */
     std::vector<CommGroupExchangeInfo> tmpGatherGroupInfo;
     tmpGatherGroupInfo.clear();
     tmpGatherGroupInfo.reserve(rankSize_);
 
     ZBAL_LOG_DEBUG("Exchange id by bootstrap for rank " << rankId_);
-    /* do all gather to exchange id and rank info */
     result = AllGatherExchangeInfo(groupName_, exchangeInfo, tmpGatherGroupInfo, rankSize_);
     if (result != Z_OK) {
         ZBAL_LOG_ERROR("Exchange info with bootstrap failed, result: " << result);
@@ -94,7 +90,6 @@ ZResult AutoReleaseGroupId::Acquire()
         tmpGroupId = tmpGatherGroupInfo[0].groupId;
     }
 
-    /* copy tmpGatherGroupInfo */
     gatheredGroupInfo_.clear();
     gatheredGroupInfo_.reserve(rankSize_);
     for (auto i = 0; i < rankSize_; i++) {

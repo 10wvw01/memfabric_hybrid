@@ -8,12 +8,8 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-# read version content from file
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" VERSION_CONTENT)
 
-# verify version format which should be x.x.x
-# i.e. {major_version}.{minor_version}.{fix}
-# all of them should be a digital
 string(STRIP "${VERSION_CONTENT}" PROJECT_VERSION_RAW)
 if (NOT PROJECT_VERSION_RAW MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
     message(FATAL_ERROR "Invalid version format in VERSION file: '${PROJECT_VERSION_RAW}'")
@@ -22,7 +18,6 @@ endif ()
 add_compile_definitions(PROJECT_VERSION_RAW=${PROJECT_VERSION_RAW})
 message(STATUS "in memfabric cmakefile BUILD_FROM_MEMCACHE: ${BUILD_FROM_MEMCACHE}, version: ${PROJECT_VERSION_RAW}.")
 
-# split it version string into single field
 list(GET PROJECT_VERSION_RAW 0 DUMMY)
 string(REPLACE "." ";" VERSION_LIST "${PROJECT_VERSION_RAW}")
 list(LENGTH VERSION_LIST VERSION_LIST_LEN)
@@ -34,7 +29,6 @@ list(GET VERSION_LIST 0 VERSION_MAJOR)
 list(GET VERSION_LIST 1 VERSION_MINOR)
 list(GET VERSION_LIST 2 VERSION_FIX)
 
-# add MACRO with single field
 add_compile_definitions(VERSION_MAJOR=${VERSION_MAJOR}
         VERSION_MINOR=${VERSION_MINOR}
         VERSION_FIX=${VERSION_FIX})
@@ -42,11 +36,9 @@ add_compile_definitions(VERSION_MAJOR=${VERSION_MAJOR}
 message(STATUS "VERSION_MAJOR = ${VERSION_MAJOR}, VERSION_MINOR = ${VERSION_MINOR}, VERSION_FIX = ${VERSION_FIX}")
 
 
-# set log commit into compile definition for full library version as well
 if (BUILD_GIT_COMMIT STREQUAL "ON")
     find_program(GIT_EXECUTABLE NAMES git)
     if (EXISTS ${GIT_EXECUTABLE})
-        # get commit id from file
         execute_process(
                 COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
                 RESULT_VARIABLE GIT_COMMIT_RESULT

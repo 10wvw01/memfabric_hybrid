@@ -34,7 +34,6 @@
 #include "gemm/kernel/grouped_matmul_slice_m_per_token_dequant_multistage_workspace.h"
 #include "gemm/kernel/grouped_matmul_slice_m_per_token_dequant_swiglu_quant_multistage_workspace.h"
 
-// RESTORED from umdk: Include dispatch header for shallow dispatch path
 #include "raw_distributed/zbal_moe_distribute_dispatch.h"
 
 #include "zbal_kernel_fused_deep_moe_tiling.h"
@@ -113,10 +112,8 @@ CATLASS_DEVICE void GmmDeqSwigluQuant(
 
     using BlockScheduler = BlockScheduler_;
 
-    // kernel level
     using ElementGroupList = int64_t;
 
-    // RESTORED from umdk: Use conditional kernel type based on EXEC_FLAG_DEEP_FUSE
     using GemmKernel = typename std::conditional<
         (EXEC_FLAG & EXEC_FLAG_DEEP_FUSE),
         Gemm::Kernel::GroupedMatmulSliceMPerTokenDequantSwigluQuantMultiStageWorkspace<
@@ -165,7 +162,6 @@ CATLASS_DEVICE void GmmDeqSwigluQuant(
                                            tpMetaGM,
                                            disGmmDeqSwigluQuantGmmDeqComInfo};
         params.gmQuantWorkspace = gmQuantWorkspace;
-        // call a kernel
         GemmKernel gemm;
         gemm(params);
     } else {
@@ -177,7 +173,6 @@ CATLASS_DEVICE void GmmDeqSwigluQuant(
             layoutD,      gmDequantScale,  layoutDequantScale,  gmWorkspace,
             gmShareX1,    gmShareX1Scale,  gmShareSwigluOut,    gmShareX2,
             layoutShareD, gmShareX2Scale,  gmSwigluOut,         disGmmDeqSwigluQuantGmmDeqComInfo};
-        // call a kernel
         GemmKernel gemm;
         gemm(params);
     }
@@ -230,7 +225,6 @@ GmmDeq(GemmCoord problemShape, uint32_t groupCount, GM_ADDR gmGroupList, GM_ADDR
 
     using BlockScheduler = BlockScheduler_;
 
-    // kernel level
     using ElementGroupList = int64_t;
     using GemmKernel = Gemm::Kernel::GroupedMatmulSliceMPerTokenDequantMultiStageWorkspace<
         TemplateMC2TypeFunc, BlockMmad, BlockEpilogue, BlockScheduler, WORKSPACE_STAGES, ElementGroupList>;
@@ -263,7 +257,6 @@ GmmDeq(GemmCoord problemShape, uint32_t groupCount, GM_ADDR gmGroupList, GM_ADDR
                                        epMetaGM,
                                        combiner};
 
-    // call a kernel
     GemmKernel gemm{epRankId};
     gemm(params);
 }
@@ -272,17 +265,14 @@ template<TemplateMC2TypeClass>
 class FusedDeepMoe {
 public:
     __aicore__ inline FusedDeepMoe(){};
-    __aicore__ inline void Init(
-        // input
-        GM_ADDR x, GM_ADDR expert_ids, GM_ADDR gmm1_weight, GM_ADDR gmm1_weight_scale, GM_ADDR gmm2_weight,
-        GM_ADDR gmm2_weight_scale, GM_ADDR expert_scales, GM_ADDR share_gmm1_weight, GM_ADDR share_gmm1_weight_scale,
-        GM_ADDR share_gmm2_weight, GM_ADDR share_gmm2_weight_scale, GM_ADDR expert_smooth_scales,
-        GM_ADDR share_smooth_scales, GM_ADDR x_active_mask,
-        // output
-        GM_ADDR output, GM_ADDR share_output, GM_ADDR expertTokenNums,
-        // system
-        GM_ADDR workspaceGM, GM_ADDR epMetaGM, GM_ADDR tpMetaGM, AscendC::TPipe *pipe,
-        __gm__ const FusedDeepMoeTilingData *tilingData);
+    __aicore__ inline void Init(GM_ADDR x, GM_ADDR expert_ids, GM_ADDR gmm1_weight, GM_ADDR gmm1_weight_scale,
+                                GM_ADDR gmm2_weight, GM_ADDR gmm2_weight_scale, GM_ADDR expert_scales,
+                                GM_ADDR share_gmm1_weight, GM_ADDR share_gmm1_weight_scale, GM_ADDR share_gmm2_weight,
+                                GM_ADDR share_gmm2_weight_scale, GM_ADDR expert_smooth_scales,
+                                GM_ADDR share_smooth_scales, GM_ADDR x_active_mask, GM_ADDR output,
+                                GM_ADDR share_output, GM_ADDR expertTokenNums, GM_ADDR workspaceGM, GM_ADDR epMetaGM,
+                                GM_ADDR tpMetaGM, AscendC::TPipe *pipe,
+                                __gm__ const FusedDeepMoeTilingData *tilingData);
     __aicore__ inline void Process();
 
 private:
@@ -335,25 +325,19 @@ private:
 
 template<TemplateMC2TypeClass>
 __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Init(
-    // input
     GM_ADDR x, GM_ADDR expert_ids, GM_ADDR gmm1_weight, GM_ADDR gmm1_weight_scale, GM_ADDR gmm2_weight,
     GM_ADDR gmm2_weight_scale, GM_ADDR expert_scales, GM_ADDR share_gmm1_weight, GM_ADDR share_gmm1_weight_scale,
     GM_ADDR share_gmm2_weight, GM_ADDR share_gmm2_weight_scale, GM_ADDR expert_smooth_scales,
-    GM_ADDR share_smooth_scales, GM_ADDR x_active_mask,
-    // output
-    GM_ADDR output, GM_ADDR share_output, GM_ADDR expertTokenNums,
-    // system
+    GM_ADDR share_smooth_scales, GM_ADDR x_active_mask, GM_ADDR output, GM_ADDR share_output, GM_ADDR expertTokenNums,
     GM_ADDR workspaceGM, GM_ADDR epMetaGM, GM_ADDR tpMetaGM, AscendC::TPipe *pipe,
     __gm__ const FusedDeepMoeTilingData *tilingData)
 {
     tpipe_ = pipe;
     blockDim_ = AscendC::GetBlockNum();
 
-    // Store meta GMs
     epMetaGM_ = epMetaGM;
     tpMetaGM_ = tpMetaGM;
 
-    // Setup EP zbal context
     auto epComm = reinterpret_cast<__gm__ CommGroupInfo *>(epMetaGM);
     epZbalContext_.comm = epComm;
     epZbalContext_.dataWindowBase = reinterpret_cast<__gm__ uint8_t *>(epComm->myAddressExchangeGva);
@@ -393,7 +377,7 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Init(
     tpZbalContext_.stateWindowBase = tpZbalContext_.dataWindowBase + tpZbalContext_.dataWindowSize;
 
     gmSmoothScales_ = expert_smooth_scales; // not used now
-    gmX_ = x;                               // input token
+    gmX_ = x;
     gmexpertIds_ = expert_ids;
     gmWeight1_ = gmm1_weight;
     gmScale1_ = gmm1_weight_scale;
@@ -523,7 +507,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
     GM_ADDR gmCombineWs = workspaceGM_ + workspaceOffset;
     workspaceOffset += RoundUp<GM_ALIGN_BYTE>(static_cast<int64_t>(combineWsSize));
 
-    // Run dispatch phase when EXEC_FLAG_DEEP_FUSE is NOT set
     if constexpr ((EXEC_FLAG & EXEC_FLAG_DEEP_FUSE) == 0) {
         if constexpr (g_coreType == AscendC::AIV) {
             AscendC::TPipe tpipe;
@@ -566,7 +549,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
     }
 
 #ifdef DEBUG_DUMP_EXPANDIDX_EPSENDCOUNT
-    // =====================================================================
     // DEBUG: dump intermediate data to gmOutput_ for push-vs-pull comparison.
     //
     // Build: -DDEBUG_DUMP_EXPANDIDX_EPSENDCOUNT
@@ -592,7 +574,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
     //   [gl_start..gl_start+glEntries*2-1]: gmGroupList int64 (as 2 int32 each)
     //   [lq_start..lq_start+lqDumpSz-1]: local quant buffer (uint8 as int32)
     //   [rq_start..rq_start+rqDumpSz-1]: rank1 remote quant buffer (uint8 as int32)
-    // =====================================================================
     if constexpr (g_coreType == AscendC::AIV) {
         if (AscendC::GetBlockIdx() == 0) {
             uint32_t expandIdxCnt = static_cast<uint32_t>(bs_) * topK_;
@@ -611,7 +592,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
             AscendC::GlobalTensor<int32_t> srcEpSend;
             srcEpSend.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(gmEpSendCount));
 
-            // ---- header (scalar writes) ----
             dbgOut.SetValue(0, 0xDB60E1D0);
             dbgOut.SetValue(1, static_cast<int32_t>(expandIdxCnt));
             dbgOut.SetValue(2, static_cast<int32_t>(epSendCnt));
@@ -625,18 +605,15 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
             dbgOut.SetValue(10, static_cast<int32_t>(kLqSz));
             dbgOut.SetValue(11, static_cast<int32_t>(kRqSz));
 
-            // ---- gmExpandIdx (scalar copy) ----
             for (uint32_t i = 0; i < expandIdxCnt; i++) {
                 dbgOut.SetValue(kHdrWords + i, srcExpand.GetValue(i));
             }
 
-            // ---- gmEpSendCount (scalar copy) ----
             uint32_t epsOff = kHdrWords + expandIdxCnt;
             for (uint32_t i = 0; i < epSendCnt; i++) {
                 dbgOut.SetValue(epsOff + i, srcEpSend.GetValue(i));
             }
 
-            // ---- X1 int8: first kX1Sz=7168 bytes (one full token as int32) ----
             uint32_t x1Off = epsOff + epSendCnt;
             {
                 AscendC::GlobalTensor<int8_t> x1Gm;
@@ -646,7 +623,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
                 }
             }
 
-            // ---- X1Scale: first 64 scales (raw uint32 bits) ----
             uint32_t scOff = x1Off + kX1Sz;
             {
                 AscendC::GlobalTensor<uint32_t> scGm32;
@@ -656,7 +632,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
                 }
             }
 
-            // ---- X2 int8: first kX2Sz bytes (GMM1 output = GMM2 input) ----
             uint32_t x2Off = scOff + kScSz;
             {
                 AscendC::GlobalTensor<int8_t> x2Gm;
@@ -666,7 +641,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
                 }
             }
 
-            // ---- gmGroupList: int64 entries (2 int32 per entry) ----
             uint32_t glOff = x2Off + kX2Sz;
             {
                 AscendC::GlobalTensor<int64_t> glGm;
@@ -678,7 +652,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
                 }
             }
 
-            // ---- Local quant dump: first 256 bytes from quant workspace ----
             uint32_t lqOff = glOff + groupCount_ * 2;
             {
                 AscendC::GlobalTensor<uint8_t> lqGm;
@@ -696,7 +669,6 @@ __aicore__ inline void FusedDeepMoe<TemplateMC2TypeFunc>::Process()
     }
     AscendC::PipeBarrier<PIPE_ALL>();
 #else
-    // ---- Original GmmDeq + combine ----
     MoeDistributeCombineImpl::CamMoeDistributeCombine<TemplateMC2TypeFunc> combiner;
     if (g_coreType == AscendC::AIV) {
         combiner.Init(gmGmm2DepOut, gmexpertIds_, gmExpandIdx, gmEpSendCount, nullptr, gmexpertScales_, xActiveMask_,

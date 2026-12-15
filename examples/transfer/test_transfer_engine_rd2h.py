@@ -318,9 +318,6 @@ def register_decode_destinations(engine, cpu_bases, hbm_segments, args):
     logger.info(f"[D{args.tp_rank}] registered {len(cpu_bases) * 2} cpu pool + {len(hbm_segments)} hbm segment regions")
 
 
-# ---------------------------- Prefill (producer) ----------------------------
-
-
 def alloc_aligned_npu(num_bytes):
     """对齐生产 _allocate_int8_cache_tensor：多要 2MiB 再把基址对齐到 2MiB，返回内容视图。"""
     raw = torch.zeros(num_bytes + CPU_BUFFER_ALIGNMENT, dtype=torch.uint8, device="npu")
@@ -571,9 +568,6 @@ def run_prefill_role(args):
         f"enable_hbm={args.enable_hbm}, indexer_c8={args.indexer_c8}, "
         f"d2h_demo_ok={final['d2h_demo_ok']}"
     )
-
-
-# ---------------------------- Decode (consumer) ----------------------------
 
 
 def probe_free_port(host="127.0.0.1"):

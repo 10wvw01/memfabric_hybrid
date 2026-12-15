@@ -146,7 +146,6 @@ Result AccHttpLinkDefault::AppendRecvData()
     return gotAny ? ACC_OK : ACC_LINK_EAGAIN;
 }
 
-/* parse "METHOD /path HTTP/1.1\r\n" into method_, uri_, httpVersion_ */
 Result AccHttpLinkDefault::ParseRequestLine()
 {
     int lineEnd = FindLineEnd();
@@ -191,7 +190,6 @@ Result AccHttpLinkDefault::ParseRequestLine()
     return ACC_OK;
 }
 
-/* validate httpVersion_ format and reject unsupported versions */
 Result AccHttpLinkDefault::ValidateHttpVersion()
 {
     if (httpVersion_.size() < HTTP_PREFIX_LEN || httpVersion_.compare(0, HTTP_PREFIX_LEN, "HTTP/") != 0) {
@@ -207,7 +205,6 @@ Result AccHttpLinkDefault::ValidateHttpVersion()
     return ACC_OK;
 }
 
-/* parse header lines into headers_ map, stop at empty line, detect Content-Length */
 Result AccHttpLinkDefault::ParseHeaders()
 {
     while (true) {
@@ -222,7 +219,6 @@ Result AccHttpLinkDefault::ParseHeaders()
             return ACC_LINK_EAGAIN;
         }
 
-        /* empty line marks end of headers */
         if (lineEnd == 0) {
             recvBuf_.erase(0, CRLF_LEN);
             return FinalizeHeaders();
@@ -237,10 +233,8 @@ Result AccHttpLinkDefault::ParseHeaders()
     }
 }
 
-/* finalize headers after the empty-line terminator */
 Result AccHttpLinkDefault::FinalizeHeaders()
 {
-    /* flush any leftover folded value */
     if (!prevHeaderKey_.empty()) {
         headers_.emplace(prevHeaderKey_, prevHeaderVal_);
         prevHeaderKey_.clear();
@@ -252,7 +246,6 @@ Result AccHttpLinkDefault::FinalizeHeaders()
         return ret;
     }
 
-    /* check Connection: close from client */
     auto connIt = headers_.find("connection");
     if (connIt != headers_.end()) {
         std::string connVal = ToLower(connIt->second);
@@ -269,7 +262,6 @@ Result AccHttpLinkDefault::FinalizeHeaders()
         return ACC_LINK_MSG_INVALID;
     }
 
-    /* handle Expect: 100-continue after all header validations passed */
     auto expectIt = headers_.find("expect");
     if (expectIt != headers_.end() && expectIt->second == "100-continue") {
         char continueResp[] = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -290,7 +282,6 @@ Result AccHttpLinkDefault::FinalizeHeaders()
     return ACC_OK;
 }
 
-/* parse Content-Length header, reject duplicates with different values or overflow */
 Result AccHttpLinkDefault::ParseContentLength()
 {
     auto clRange = headers_.equal_range("content-length");
@@ -324,13 +315,11 @@ Result AccHttpLinkDefault::ParseContentLength()
     return ACC_OK;
 }
 
-/* parse a single header line (folding, colon split, OWS trim, store) */
 Result AccHttpLinkDefault::ParseHeaderLine(const std::string &line)
 {
     /* obsolete line folding: line starting with space/tab continues previous header */
     if (!line.empty() && (line[0] == ' ' || line[0] == '\t')) {
         if (!prevHeaderKey_.empty()) {
-            /* strip leading whitespace, append to previous value with single space */
             size_t firstNonSpace = line.find_first_not_of(" \t");
             if (firstNonSpace != std::string::npos) {
                 prevHeaderVal_ += ' ' + line.substr(firstNonSpace);
@@ -343,7 +332,6 @@ Result AccHttpLinkDefault::ParseHeaderLine(const std::string &line)
         return ACC_LINK_MSG_INVALID;
     }
 
-    /* flush previous folded header */
     if (!prevHeaderKey_.empty()) {
         headers_.emplace(prevHeaderKey_, prevHeaderVal_);
         prevHeaderKey_.clear();
@@ -361,7 +349,6 @@ Result AccHttpLinkDefault::ParseHeaderLine(const std::string &line)
     std::string val;
     if (colon + 1 < line.size()) {
         val = line.substr(colon + 1);
-        /* trim leading OWS (spaces and tabs) */
         size_t first = val.find_first_not_of(" \t");
         if (first != std::string::npos) {
             val = val.substr(first);
@@ -370,13 +357,11 @@ Result AccHttpLinkDefault::ParseHeaderLine(const std::string &line)
         }
     }
 
-    /* store with lowercase key */
     prevHeaderKey_ = ToLower(key);
     prevHeaderVal_ = val;
     return ACC_OK;
 }
 
-/* wait for recvBuf_ to accumulate contentLength_ bytes */
 Result AccHttpLinkDefault::ParseBody()
 {
     if (recvBuf_.size() >= contentLength_) {
@@ -386,10 +371,6 @@ Result AccHttpLinkDefault::ParseBody()
     return ACC_LINK_EAGAIN;
 }
 
-/*
- * Drive the HTTP state machine on each readable event.
- * Once COMPLETE, copy the body into data_ and return ACC_LINK_MSG_READY.
- */
 Result AccHttpLinkDefault::HandlePollIn() noexcept
 {
     if (needClose_) {
@@ -413,7 +394,6 @@ Result AccHttpLinkDefault::HandlePollIn() noexcept
     return ParseHttpMessage();
 }
 
-/* reset parse state for the next keep-alive request */
 void AccHttpLinkDefault::ResetForNextRequest()
 {
     httpState_ = AccHttpParseState::READ_REQUEST_LINE;
@@ -430,7 +410,6 @@ void AccHttpLinkDefault::ResetForNextRequest()
     pendingCleanup_.store(false);
 }
 
-/* parse HTTP message through request-line/headers/body states */
 Result AccHttpLinkDefault::ParseHttpMessage()
 {
     while (true) {
@@ -508,7 +487,6 @@ Result AccHttpLinkDefault::HandlePollOut(AccMsgHeader &header, AccDataBufferPtr 
     return WritePayload(oneMsg);
 }
 
-/* write the remaining payload (data) of a dequeued send node */
 Result AccHttpLinkDefault::WritePayload(AccLinkedMessageNode *oneMsg)
 {
     if (oneMsg->DataSent()) {
@@ -558,7 +536,6 @@ void AccHttpLinkDefault::SendErrorResponse(int16_t statusCode, const std::string
 {
     std::string resp = "HTTP/1.1 " + std::to_string(statusCode) + " " + statusText +
                        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    /* try to send error response directly; close regardless */
     PollOutWrite(resp.data(), static_cast<uint32_t>(resp.size()));
     needClose_ = true;
     pendingCleanup_.store(true);
@@ -574,17 +551,6 @@ static std::string FormatHttpDate()
     return buf;
 }
 
-/*
- * Build the full HTTP response (status line + headers + extra headers + blank line)
- * and enqueue it as AccLinkedMessageNodes with headerRemain = 0 so the binary
- * AccMsgHeader is not written to the wire.
- *
- * Enqueue order: header node first via EnqueueFront, then body node appended to
- * the tail via the queue's EnqueueBackNode, so the on-wire order is header then
- * body. If the body enqueue fails the header node stays (a header-only response
- * is sent and the connection is closed); if the header enqueue fails nothing is
- * queued, avoiding orphan body nodes.
- */
 Result AccHttpLinkDefault::SendHttpResponse(int16_t statusCode, const std::string &statusText,
                                             const std::string &contentType, const AccDataBufferPtr &body,
                                             const std::map<std::string, std::string> &extraHeaders, bool noBody)
@@ -632,7 +598,6 @@ Result AccHttpLinkDefault::SendHttpResponse(int16_t statusCode, const std::strin
     return worker_->ModifyLink(this, POLLIN | POLLOUT | EPOLLET);
 }
 
-/* build the HTTP response header string (status line + headers + CRLF) */
 std::string AccHttpLinkDefault::BuildResponseHeader(int16_t statusCode, const std::string &statusText,
                                                     const std::string &contentType, const AccDataBufferPtr &body,
                                                     const std::map<std::string, std::string> &extraHeaders,

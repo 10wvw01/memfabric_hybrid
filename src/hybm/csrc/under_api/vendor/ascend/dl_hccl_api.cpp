@@ -45,7 +45,6 @@ Result DlHcclApi::LoadLibrary()
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM(gHcclCommInitClusterInfo, hcclCommInitClusterInfoFunc, hcclHandle, "HcclCommInitClusterInfoMemConfig");
     DL_LOAD_SYM(gHcclCommDestroy, hcclCommDestroyFunc, hcclHandle, "HcclCommDestroy");
 

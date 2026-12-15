@@ -112,7 +112,6 @@ int32_t ZBALOpDispatchLowLatency(const zbal_tensor_info_t *x, const zbal_tensor_
     }
     uint32_t rank = static_cast<uint32_t>(groupInfo.myGroupRank);
     uint32_t numExperts = static_cast<uint32_t>(moeExpertNum);
-    // uint32_t magicNum = static_cast<uint32_t>(magicVal);
     uint32_t bs = static_cast<uint32_t>(x->shape[0]);
     uint32_t hidden = static_cast<uint32_t>(x->shape[1]);
     uint32_t topK = static_cast<uint32_t>(expertIds->shape[1]);
@@ -129,11 +128,9 @@ int32_t ZBALOpDispatchLowLatency(const zbal_tensor_info_t *x, const zbal_tensor_
     GM_ADDR expandIdxOutAddr = reinterpret_cast<uint8_t *>(expandIdxOut->data);
     GM_ADDR expertTokenNumsOutAddr = reinterpret_cast<uint8_t *>(expertTokenNumsOut->data);
     GM_ADDR epSendCountsOutAddr = reinterpret_cast<uint8_t *>(epRecvCountsOut->data);
-    // temp tensors
     GM_ADDR putOffsetAddr = reinterpret_cast<uint8_t *>(putOffset->data);
     GM_ADDR putOffsetStatusAddr = reinterpret_cast<uint8_t *>(putOffsetStatus->data);
 
-    // launch kernel
     dispatch_low_latency<<<blockDim, nullptr, stream>>>(
         fftsAddr, metaAddr, xAddr, expertIdsAddr, expandXOutAddr, dynamicScalesOutAddr, expandIdxOutAddr,
         expertTokenNumsOutAddr, epSendCountsOutAddr, putOffsetAddr, putOffsetStatusAddr, rank, numExperts, bs, hidden,

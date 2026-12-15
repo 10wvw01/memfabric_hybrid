@@ -40,10 +40,6 @@ protected:
     DeviceBlockPool pool_;
 };
 
-/* ================================================================
-* EventController::get
-* ================================================================ */
-
 TEST_F(TestEventController, Get_BasicAndCache)
 {
     auto e0 = controller_.get(0);
@@ -74,10 +70,6 @@ TEST_F(TestEventController, Get_InvalidDevice)
     int deviceCount = static_cast<int>(controller_.pools_.size());
     EXPECT_THROW(controller_.get(deviceCount), std::runtime_error);
 }
-
-/* ================================================================
-* EventController::emptyCache
-* ================================================================ */
 
 TEST_F(TestEventController, EmptyCache)
 {

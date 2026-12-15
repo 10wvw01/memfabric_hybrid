@@ -31,7 +31,6 @@ public:
     static inline uint64_t TimeNs();
 
 private:
-    /* only ENABLE_CPU_MONOTONIC */
     template<int32_t FAILURE_RET>
     static int32_t InitTickUs();
 };
@@ -42,29 +41,14 @@ public:
 
     ~MonoPerfTrace() = default;
 
-    /**
-     * @brief Record start time
-     */
     void RecordStart() noexcept;
 
-    /**
-     * @brief Record end time
-     */
     void RecordEnd() noexcept;
 
-    /**
-     * @brief Get period in ns
-     */
     uint64_t PeriodNs() const noexcept;
 
-    /**
-     * @brief Get period in us
-     */
     uint64_t PeriodUs() const noexcept;
 
-    /**
-     * @brief Get period in ms
-     */
     uint64_t PeriodMs() const noexcept;
 
 public:
@@ -77,12 +61,10 @@ public:
 template<int32_t FAILURE_RET>
 inline int32_t MonotonicTime::InitTickUs()
 {
-    /* get frequ */
     uint64_t tmpFreq = 0;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(tmpFreq));
     auto freq = static_cast<uint32_t>(tmpFreq);
 
-    /* calculate */
     freq = freq / 1000L / 1000L;
     if (freq == 0) {
         printf("Failed to get tick as freq is %d\n", freq);
@@ -108,7 +90,7 @@ inline uint64_t MonotonicTime::TimeNs()
     return (timeValue / TICK_PER_US) * 1000 + (timeValue % TICK_PER_US) * 1000 / TICK_PER_US;
 }
 
-#else  /* defined(ENABLE_CPU_MONOTONIC) && defined(__aarch64__) */
+#else
 
 template<int32_t FAILURE_RET>
 int32_t MonotonicTime::InitTickUs()
@@ -131,7 +113,6 @@ inline uint64_t MonotonicTime::TimeNs()
 }
 #endif /* ENABLE_CPU_MONOTONIC */
 
-/* functions of MonoPerfTrace */
 inline MonoPerfTrace::MonoPerfTrace()
 {
     RecordStart();

@@ -72,8 +72,8 @@ static const char *DirectionToStr(hybm_data_copy_direction d)
 
 static std::string MaskToCategoryStr(uint8_t mask)
 {
-    const uint8_t srcMask = mask & 0x0FU;        // 取低4位
-    const uint8_t dstMask = (mask >> 4) & 0x0FU; // 取高4位
+    const uint8_t srcMask = mask & 0x0FU;
+    const uint8_t dstMask = (mask >> 4) & 0x0FU;
     std::string src;
     std::string dst;
 

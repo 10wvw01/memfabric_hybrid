@@ -298,9 +298,6 @@ def init_transfer_engine(role, local_ip, args):
     return engine, session
 
 
-# ---------------------------- Prefill (producer, push) ----------------------------
-
-
 def alloc_aligned_npu(num_bytes):
     """对齐生产 _allocate_int8_cache_tensor：多要 2MiB 再把基址对齐到 2MiB，返回内容视图。"""
     raw = torch.zeros(num_bytes + CPU_BUFFER_ALIGNMENT, dtype=torch.uint8, device="npu")
@@ -662,9 +659,6 @@ def serve_decode_ranks(server, args, engine):
         torch.npu.empty_cache()
         for conn in conns:
             conn.close()
-
-
-# ---------------------------- Decode (consumer, receives) ----------------------------
 
 
 def probe_free_port(host="127.0.0.1"):

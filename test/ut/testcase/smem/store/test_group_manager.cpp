@@ -39,9 +39,6 @@ constexpr uint32_t K_WAIT_EXTRA_MS = 500;
 constexpr uint32_t K_WAIT_SLOW_MS = 1500;
 constexpr uint32_t K_QUERY_REQUEST_ID = 42;
 
-/* ================================================================== */
-/*  Test fixture — uses a configurable sender lambda                  */
-/* ================================================================== */
 class GmGroupManagerTest : public ::testing::Test {
 protected:
     SmRef<SmemGroupManagerServer> gm_;
@@ -102,10 +99,6 @@ protected:
     }
 };
 
-/* ================================================================== */
-/*  1. CONTROLLER FAILURES — send worker retry/degrade                 */
-/* ================================================================== */
-
 TEST_F(GmGroupManagerTest, CheckIn_ThenSendWorker_AddToWhitelistFails_AndDegrades)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
@@ -136,7 +129,6 @@ TEST_F(GmGroupManagerTest, CheckIn_AddAndEstConBothSucceed_LinksReachConnected)
 
     EXPECT_EQ(GetLink(K_RANK_TWO, 0), LINK_EXCHANGING);
 
-    /* Advance via ACK chain */
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, K_RANK_TWO, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 0, std::map<uint32_t, int32_t>{{K_RANK_TWO, 0}});
     EXPECT_EQ(GetLink(K_RANK_TWO, 0), LINK_EXCHANGED);
@@ -163,7 +155,6 @@ TEST_F(GmGroupManagerTest, DrivePendingScansAndEnqueues_EstConFailsThenDegrades)
     gm_->Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
     gm_->Stop();
-    /* Inject ADD ACK to advance to EXCHANGED so DrivePending enqueues ESTABLISH */
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, K_RANK_TWO, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 0, std::map<uint32_t, int32_t>{{K_RANK_TWO, 0}});
     EXPECT_EQ(GetLink(K_RANK_TWO, 0), LINK_EXCHANGED);
@@ -179,9 +170,6 @@ TEST_F(GmGroupManagerTest, DrivePendingScansAndEnqueues_EstConFailsThenDegrades)
     EXPECT_EQ(GetLink(K_RANK_TWO, 0), LINK_IDLE);
 }
 
-/* ================================================================== */
-/*  Original tests — keep for regression                              */
-/* ================================================================== */
 class GroupManagerTest : public ::testing::Test {
 protected:
     SmRef<SmemGroupManagerServer> gm_;
@@ -407,37 +395,28 @@ TEST_F(GmGroupManagerTest, OnLinkBroken_LeavingRankBecomesIdle)
     EXPECT_EQ(GetRank(1), RANK_IDLE);
 }
 
-/* ================================================================== */
-/*  Additional coverage tests for uncovered functions                 */
-/* ================================================================== */
-
 TEST_F(GmGroupManagerTest, CheckInReconnected_PromotesToActiveAndQueriesLinkState)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
 
-    /* Advance ADD ACKs → EXCHANGED */
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 1, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 0, std::map<uint32_t, int32_t>{{1, 0}});
 
-    /* Start driver + send worker so ESTABLISH is enqueued and processed */
     gm_->Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_EXTRA_MS));
     /* Now links should be LINK_CONNECTING (send worker processed ESTABLISH) */
     gm_->Stop();
 
-    /* Send ESTABLISH ACK → CONNECTED */
     gm_->OnControlAck(CONTROL_ESTABLISH_CONNECTION_ACK, 1, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ESTABLISH_CONNECTION_ACK, 0, std::map<uint32_t, int32_t>{{1, 0}});
     EXPECT_EQ(GetLink(1, 0), LINK_CONNECTED);
 
-    /* Run driver to promote ranks */
     gm_->Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
     gm_->Stop();
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 
-    /* CheckIn again on ACTIVE rank → MarkRankReconnected sees non-idle → fails */
     EXPECT_EQ(gm_->CheckIn(MakeInfo(0)), -1);
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 }
@@ -445,9 +424,7 @@ TEST_F(GmGroupManagerTest, CheckInReconnected_PromotesToActiveAndQueriesLinkStat
 TEST_F(GmGroupManagerTest, MarkRankReconnected_NonIdleStateSkips)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
-    /* Promote to ACTIVE via the reconnect path */
     gm_->MarkRankReconnected(0);
-    /* CheckIn again: MarkRankReconnected sees RANK_ACTIVE → warn and return */
     EXPECT_EQ(gm_->CheckIn(MakeInfo(0)), -1);
 }
 
@@ -576,20 +553,16 @@ TEST_F(GmGroupManagerTest, QueryLinkStates_WithAliveRanks)
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
 
-    /* Advance ADD ACKs → EXCHANGED */
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 1, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ADD_TO_WHITELIST_ACK, 0, std::map<uint32_t, int32_t>{{1, 0}});
 
-    /* Start to process ESTABLISH tasks */
     gm_->Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_EXTRA_MS));
     gm_->Stop();
 
-    /* Send ESTABLISH ACKs → CONNECTED */
     gm_->OnControlAck(CONTROL_ESTABLISH_CONNECTION_ACK, 1, std::map<uint32_t, int32_t>{{0, 0}});
     gm_->OnControlAck(CONTROL_ESTABLISH_CONNECTION_ACK, 0, std::map<uint32_t, int32_t>{{1, 0}});
 
-    /* Run driver to promote ranks to ACTIVE */
     gm_->Start();
     std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
     gm_->Stop();
@@ -603,7 +576,6 @@ TEST_F(GroupManagerTest, MultipleCheckoutAndCheckin_ResetRankStateClearsLinks)
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
     ASSERT_EQ(gm_->CheckIn(MakeInfo(K_RANK_TWO)), 0);
 
-    /* Checkout rank 1 → should clear links to 0 and K_RANK_TWO */
     ASSERT_EQ(gm_->Checkout(1), 0);
     EXPECT_EQ(GetRank(1), RANK_IDLE);
     EXPECT_EQ(GetLink(1, 0), LINK_IDLE);
@@ -611,27 +583,19 @@ TEST_F(GroupManagerTest, MultipleCheckoutAndCheckin_ResetRankStateClearsLinks)
     EXPECT_EQ(GetLink(1, K_RANK_TWO), LINK_IDLE);
     EXPECT_EQ(GetLink(K_RANK_TWO, 1), LINK_IDLE);
 
-    /* Re-checkin rank 1 */
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
     EXPECT_EQ(GetRank(1), RANK_CHECKED_IN);
     EXPECT_EQ(GetLink(1, 0), LINK_EXCHANGING);
     EXPECT_EQ(GetLink(0, 1), LINK_EXCHANGING);
 }
 
-/* ================================================================== */
-/*  Coverage for MarkRankReconnected, QueryLinkStates, OnLinkStateResp */
-/* ================================================================== */
-
 TEST_F(GmGroupManagerTest, MarkRankReconnected_RankIdle_SetsActiveAndEnqueuesQuery)
 {
-    /* Set rank 0 to IDLE (its initial state) */
     EXPECT_EQ(GetRank(0), RANK_IDLE);
 
-    /* MarkReconnected on IDLE rank → becomes ACTIVE */
     gm_->MarkRankReconnected(0);
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 
-    /* Second call on ACTIVE rank → warn and return (no crash) */
     gm_->MarkRankReconnected(0);
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 }
@@ -641,11 +605,9 @@ TEST_F(GmGroupManagerTest, MarkRankReconnected_WithPeers_StaysActive)
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
 
-    /* Reset rank 0 to IDLE via Checkout */
     ASSERT_EQ(gm_->Checkout(0), 0);
     EXPECT_EQ(GetRank(0), RANK_IDLE);
 
-    /* MarkReconnected → ACTIVE, creates QUERY_LINK_STATE task */
     gm_->MarkRankReconnected(0);
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 }
@@ -667,7 +629,6 @@ TEST_F(GmGroupManagerTest, QueryLinkStates_CallsControllerForAliveRanks)
     /* Sender returns success by default */
     sendResult_ = 0;
 
-    /* Call should not crash */
     gm_->QueryLinkStates();
 }
 
@@ -677,7 +638,6 @@ TEST_F(GmGroupManagerTest, OnLinkStateResponse_OutOfRangeIgnored)
     info.rankId = K_INVALID_RANK;
     std::vector<LinkStateEntry> entries;
     gm_->OnLinkStateResponse(info, entries, 0);
-    /* No crash */
     SUCCEED();
 }
 
@@ -718,9 +678,6 @@ TEST_F(GmGroupManagerTest, OnLinkStateResponse_UnknownDstIgnored)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  Rank base/external accessors                                       */
-/* ================================================================== */
 TEST_F(GroupManagerTest, SetRankBase_OutOfRangeNoOp)
 {
     gm_->SetRankBase(K_INVALID_RANK, Bytes{0x01});
@@ -733,9 +690,6 @@ TEST_F(GroupManagerTest, SetRankExternal_OutOfRangeNoOp)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  RestoreState / RebuildActiveLinks                                  */
-/* ================================================================== */
 TEST_F(GroupManagerTest, RestoreState_WithLinksAndAlive)
 {
     std::vector<RankState> states(K_RANK_COUNT, RANK_ACTIVE);
@@ -788,9 +742,7 @@ TEST_F(GroupManagerTest, RebuildActiveLinks_NoCrash)
     SUCCEED();
 }
 
-/* ================================================================== */
-/*  分离部署链路剪枝：PROXY<->PROXY 不建链，其余角色组合保持全互联      */
-/* ================================================================== */
+/* 分离部署链路剪枝：PROXY<->PROXY 不建链，其余角色组合保持全互联 */
 
 TEST_F(GmGroupManagerTest, ProxyProxyPair_NoLinkEstablished)
 {

@@ -552,7 +552,6 @@ void HybmConnBasedSegment::FreeMemory() noexcept
     }
     Unmap();
 
-    // provider 自身映射的解除：
     if (clusterRole_ == HYBM_CLUSTER_ROLE_PROVIDER && localShmBase_ != nullptr) {
         const uint64_t base = reinterpret_cast<uint64_t>(localShmBase_);
         const uint64_t reservedBase = reinterpret_cast<uint64_t>(globalVirtualAddress_);

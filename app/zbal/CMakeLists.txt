@@ -17,7 +17,6 @@ option(BUILD_ZBAL_MODULE_UT "build unit test for zbal library" OFF)
 set(ZBAL_OP_BUILD_FILTER "" CACHE STRING
         "Comma-separated operator groups to build (classic, dispatch_combine_normal, \
 dispatch_combine_low_latency, fused_deep_moe). Empty builds all groups.")
-# Canonical group names, used for validation.
 set(ZBAL_OP_GROUPS classic dispatch_combine_normal dispatch_combine_low_latency fused_deep_moe)
 
 # Accepts both short aliases (classic, dcn, dcll, fmoe) and canonical group names,
@@ -84,7 +83,6 @@ message(STATUS "zbal: operator build filter='${ZBAL_OP_BUILD_FILTER}' "
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-#set(CMAKE_VERBOSE_MAKEFILE ON)
 
 if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RELEASE)
@@ -105,7 +103,6 @@ include(cmake/config_git_last_commit.cmake)
 set(ZBAL_BASE_DIR ${PROJECT_SOURCE_DIR})
 set(ZBAL_SRC_DIR ${ZBAL_BASE_DIR}/src)
 
-# set the library output dir to the python dir for wheel package build
 # ZBAL_LIB_OUTPUT_SUBDIR keeps artifacts of multi-variant builds (e.g. a3/a5 in one wheel) separate
 set(ZBAL_LIB_OUTPUT_SUBDIR "" CACHE STRING "Subdirectory under output/ for library artifacts (e.g. a3, a5)")
 if (ZBAL_LIB_OUTPUT_SUBDIR STREQUAL "")
@@ -133,7 +130,6 @@ if (BUILD_ZBAL_MODULE_UT)
     message(STATUS "test: unit test build is required")
 endif ()
 
-# forward chip type macro from setup.py / build.sh to C++ preprocessor
 # Guard: abort configure when chip type is ambiguous (both set) or missing for NPU build, otherwise
 # kernel-side #if defined(A3)||defined(A5) compiles to empty shells without any error
 if (ZBAL_ASCEND_NPU_A3 AND ZBAL_ASCEND_NPU_A5)

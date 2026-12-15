@@ -287,7 +287,6 @@ uint64_t HybmVaManager::TransformVa(uint64_t va, uint32_t inputType, uint32_t ou
             if (it->second.base.va[outputType] == 0) {
                 return 0;
             }
-            // Calculate the corresponding GVA
             uint64_t offset = va - it->second.base.va[inputType];
             uint64_t outputVa = it->second.base.va[outputType] + offset;
             BM_LOG_DEBUG("GetGvaByVa range mapping: input_va=" << VaToStr(va) << " -> output_va=" << VaToStr(outputVa)
@@ -445,7 +444,7 @@ uint8_t HybmVaManager::ClassifyAddressMask(const uint64_t va)
     hybm_mem_type memType;
     auto ret = GetLocalMemoryType(va, memType);
     if (ret != BM_OK) {
-        return 0; // 无效
+        return 0;
     }
     return (memType == HYBM_MEM_TYPE_DEVICE) ? BIT_LOCAL_DEVICE : BIT_LOCAL_HOST;
 }
@@ -575,7 +574,6 @@ ReservedGvaInfo HybmVaManager::AllocReserveGva(const GvaReserveOptions &options)
         }
 
         BM_LOG_DEBUG("enable56BitsGva searching in GVA range " << VaToStr(startAddr) << "-" << VaToStr(endAddr));
-        // Find free space
         auto [freeAddr, found] = FindFreeSpace(startAddr, endAddr, options.size, HVM_GVA);
         if (!found) {
             BM_LOG_ERROR("AllocReserveGva failed: no free space found for size=" << VaToStr(options.size));
@@ -639,7 +637,6 @@ uint64_t HybmVaManager::AllocReserveLvaInner(uint64_t size, uint32_t type, hybm_
         return 0;
     }
 
-    // hybm_reserve_mem_space_at
     if (requestAddr != 0) {
         if (requestAddr < startAddr || requestAddr >= endAddr || requestAddr % HYBM_LARGE_PAGE_SIZE != 0 ||
             size > endAddr - requestAddr) {
@@ -660,7 +657,6 @@ uint64_t HybmVaManager::AllocReserveLvaInner(uint64_t size, uint32_t type, hybm_
 
     BM_LOG_DEBUG("AllocReserveLva, searching in range " << VaToStr(startAddr) << "-" << VaToStr(endAddr)
                                                         << ", scene=" << scene);
-    // Find free space
     auto [freeAddr, found] = FindFreeSpace(startAddr, endAddr, size, type);
     if (!found) {
         BM_LOG_ERROR("AllocReserveLva failed: no free space found for size=" << VaToStr(size));

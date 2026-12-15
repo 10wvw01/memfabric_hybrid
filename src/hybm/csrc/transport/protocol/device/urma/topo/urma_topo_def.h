@@ -40,13 +40,13 @@ namespace transport {
 #define MAX_PORT_LEN        (16)
 #define MAX_PORT_NUM        (32)
 #define MAX_NET_TYPE_LEN    (16)
-#define MAX_NET_LEVEL_NUM   (8) // 最大网络层级数
+#define MAX_NET_LEVEL_NUM   (8)
 
 #define MAX_ADDR_TYPE_LEN (8) // 网络地址类型最大长度，例如：EID, IPV4
 #define MAX_RANK_NUM      (8)
 #define MAX_VERSION_LEN   (32)
 #define MAX_STATUS_LEN    (32)
-#define MAX_ADDR_NUM      (32) // 最大地址个数
+#define MAX_ADDR_NUM      (32)
 #define MAX_NET_ADDR_LEN  (33) // 保留结束符
 
 #define MAIN_BOARD_INVALID                    (0)
@@ -66,9 +66,9 @@ namespace transport {
 #define MAIN_BOARD_ID_POD_FLEX                (0x2D)
 #define MAIN_BOARD_ID_POD_FLEX_RTP            (0x2F)
 
-#define TOPO_TYPE_IGNORE      (99) // 忽略该拓扑类型
-#define TOPO_TYPE_SERVER_8P   (0)  // 普通服务
-#define TOPO_TYPE_SERVER_16FM (3)  // 两个服务器组16p fullmesh
+#define TOPO_TYPE_IGNORE      (99)
+#define TOPO_TYPE_SERVER_8P   (0) // 普通服务
+#define TOPO_TYPE_SERVER_16FM (3) // 两个服务器组16p fullmesh
 
 #define NET_TYPE_TOPO_FILE_DESC "TOPO_FILE_DESC"
 #define NET_TYPE_MESH           "TOPO_FILE_DESC"

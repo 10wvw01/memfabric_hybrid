@@ -137,11 +137,9 @@ def get_args():
 
 def check_image_headered(file_path):
     with open(file_path, "rb") as f:
-        # 读取前4个字节
         data = f.read(4)
         if len(data) < 4:
             return False
-        # 将字节转换为小端序的32位整数
         word = int.from_bytes(data, byteorder="little")
         return word == 0x55AA55AA
 
@@ -168,7 +166,7 @@ if __name__ == "__main__":
 
     if check_image_headered(args.raw):
         logging.info("Detected 8K header magic number, No need to add head again")
-        sys.exit()  # 退出程序
+        sys.exit()
 
     import hi_platform.platform as platforms
 

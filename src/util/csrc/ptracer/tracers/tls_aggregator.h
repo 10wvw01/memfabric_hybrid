@@ -13,13 +13,6 @@
 #ifndef LATENCY_STATS_TLS_AGGREGATOR_H
 #define LATENCY_STATS_TLS_AGGREGATOR_H
 
-/*
- * tls_aggregator.h - TLS aggregators (avg/max/percentile) for lock-free write paths.
- * Each thread gets a TLS-local accumulator via thread_local map; GetTlsPtr() returns a
- * per-thread pointer with zero overhead on subsequent calls. The sampler thread
- * collects all TLS data under mutex. Thread exit merges TLS data into global residuals.
- */
-
 #include <mutex>
 #include <cstdint>
 #include <vector>
@@ -30,7 +23,6 @@
 namespace ock {
 namespace mf {
 
-/* AvgSample: sum/count pair; Average() = sum/count, Diff() = delta between snapshots. */
 struct AvgSample {
     int64_t sum;
     int64_t count;
@@ -53,7 +45,6 @@ struct AvgSample {
     }
 };
 
-/* MaxSample: max-value sample data, only records the maximum value seen. */
 struct MaxSample {
     int64_t maxVal;
     MaxSample() : maxVal(0) {}
@@ -65,7 +56,6 @@ struct MaxSample {
     }
 };
 
-/* TLS average aggregator: lock-free write via per-thread AvgSample, snapshot under mutex. */
 class TlsAvgAggregator {
 public:
     TlsAvgAggregator() : globalSum_(0), globalCount_(0) {}
@@ -77,7 +67,6 @@ public:
         }
     }
 
-    /* Return per-thread AvgSample pointer (lazy allocation on first call). */
     AvgSample *GetTlsPtr()
     {
         struct Entry {
@@ -107,7 +96,6 @@ public:
         return data;
     }
 
-    /* SnapshotAll: read global residual + all TLS sums, return aggregate AvgSample. */
     AvgSample SnapshotAll()
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -121,7 +109,6 @@ public:
         return total;
     }
 
-    /* SnapshotAndReset: read all data and reset every accumulator to zero. */
     AvgSample SnapshotAndReset()
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -139,7 +126,6 @@ public:
         return total;
     }
 
-    /* Reclaim: merge a dying thread's TLS data into global residuals and free memory. */
     void Reclaim(AvgSample *ptr)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -153,13 +139,12 @@ public:
     }
 
 private:
-    std::mutex mutex_;                 /* protects tlsPtrs_ and global residuals */
-    std::vector<AvgSample *> tlsPtrs_; /* all active TLS data pointers */
-    int64_t globalSum_;                /* residual sum from exited threads */
-    int64_t globalCount_;              /* residual count from exited threads */
+    std::mutex mutex_; /* protects tlsPtrs_ and global residuals */
+    std::vector<AvgSample *> tlsPtrs_;
+    int64_t globalSum_;   /* residual sum from exited threads */
+    int64_t globalCount_; /* residual count from exited threads */
 };
 
-/* TLS max aggregator: same structure as TlsAvgAggregator, data is per-thread int64_t max. */
 class TlsMaxAggregator {
 public:
     TlsMaxAggregator() : globalMax_(0) {}
@@ -245,7 +230,6 @@ private:
     int64_t globalMax_; /* residual max from exited threads */
 };
 
-/* TLS percentile aggregator: lock-free write, flush to global when TLS buckets are full. */
 class TlsPercentileAggregator {
 public:
     TlsPercentileAggregator() {}
@@ -257,7 +241,6 @@ public:
         }
     }
 
-    /* GetTlsPtr: obtain the current thread's TlsPercentile pointer. */
     TlsPercentile *GetTlsPtr()
     {
         struct Entry {
@@ -287,7 +270,6 @@ public:
         return data;
     }
 
-    /* Merge TLS percentile data into global bucket and clear TLS (write path). */
     void FlushTlsToGlobal(TlsPercentile *tls)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -304,7 +286,6 @@ public:
         return result;
     }
 
-    /* Flush all TLS percentile data into global and return merged snapshot. */
     GlobalPercentile FlushAllToGlobal()
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -318,7 +299,6 @@ public:
         return result;
     }
 
-    /* Reclaim: merge a dying thread's TLS percentile data into global bucket. */
     void Reclaim(TlsPercentile *ptr)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -332,8 +312,8 @@ public:
 
 private:
     std::mutex mutex_;
-    std::vector<TlsPercentile *> tlsPtrs_; /* active TLS percentile pointer list */
-    GlobalPercentile global_;              /* global merged bucket (background aggregation result) */
+    std::vector<TlsPercentile *> tlsPtrs_;
+    GlobalPercentile global_;
 };
 
 } /* namespace mf */

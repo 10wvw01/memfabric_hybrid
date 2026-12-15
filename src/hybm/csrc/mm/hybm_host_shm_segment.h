@@ -22,7 +22,6 @@
 namespace ock {
 namespace mf {
 
-// Export info structure for HOST_SHM segment, independent from HybmConnBasedSegment
 struct ShmExportInfo {
     uint64_t magic{DRAM_SLICE_EXPORT_INFO_MAGIC};
     uint64_t version{EXPORT_INFO_VERSION};

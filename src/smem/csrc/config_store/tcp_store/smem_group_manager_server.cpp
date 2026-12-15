@@ -132,17 +132,6 @@ SmemGroupManagerServer::SmemGroupManagerServer(SmemGroupCommandSender sender, co
     : sender_(std::move(sender)), maxRanks_(maxRanks > SMEM_RANK_MAX ? SMEM_RANK_MAX : maxRanks),
       linkRetryTimeoutS_(linkRetryTimeoutS == 0U ? kDefaultLinkRetryTimeoutS : linkRetryTimeoutS)
 {
-    /*
-     * Vectors are sized once on construction and never resized.
-     * Using vector instead of raw array or std::array so that
-     * when maxRanks is small (e.g. 4 on a single-node test),
-     * we don't pay for 1024 entries.
-     *
-     * links_ is a flat adjacency matrix: index = src * maxRanks_ + dst.
-     * For 1024 ranks this is ~1 MiB (1024 * 1024 * 1 byte).
-     * transitions_ parallels links_, each cell tracks the timestamp
-     * and retry count for the corresponding link state.
-     */
     states_.assign(maxRanks_, RANK_IDLE);
     links_.assign(maxRanks_ * maxRanks_, LINK_IDLE);
     transitions_.assign(maxRanks_ * maxRanks_, LinkTransition{});
@@ -181,12 +170,6 @@ std::vector<uint32_t> SmemGroupManagerServer::GetAliveRanks() const noexcept
     return alive;
 }
 
-/*
- * Register a rank into the group. Transitions IDLE → CHECKED_IN.
- * Stores rank metadata in-memory and enqueues AddToWhitelist tasks
- * for all existing active ranks.
- * Returns 0 on success, -1 on invalid rankId or duplicate CheckIn.
- */
 int SmemGroupManagerServer::CheckIn(const RankFullInfo &info, uint64_t reqId) noexcept
 {
     STORE_LOG_INFO("[GM][Server][Recv] RCV rank=" << info.rankId << " type=JOINREQ reqId=" << reqId
@@ -289,7 +272,6 @@ int SmemGroupManagerServer::ProcessExtendMemory(uint32_t rankId, const MultiByte
     UpdateProviderRankLocked(rankId);
     STORE_LOG_INFO("[GM][Server][Recv] RCV rank=" << rankId << " type=EXTMEM slices=" << additionalSlices.size());
 
-    // Broadcast ADD_SLICES to all active peers via sender callback
     if (sender_) {
         SmemMessage addMsg = SmemMessage::PackAddSlices(rankId, additionalSlices);
         auto packed = SmemMessagePacker::Pack(addMsg);
@@ -328,11 +310,6 @@ void SmemGroupManagerServer::MarkRankReconnected(uint32_t rankId) noexcept
     }
 }
 
-/*
- * Deregister a rank from the group.
- * Immediately transitions all links to IDLE, broadcasts RemoveFromWhitelist to peers,
- * and clears in-memory rank metadata.
- */
 void SmemGroupManagerServer::ResetRankState(uint32_t rankId, std::vector<uint32_t> &connectedPeers) noexcept
 {
     pendingLinkQueries_.erase(rankId);
@@ -395,9 +372,6 @@ int SmemGroupManagerServer::Checkout(uint32_t rankId, uint64_t reqId, const std:
     return 0;
 }
 
-/*
- * Compute the row-major index for the directional link src→dst.
- */
 uint32_t SmemGroupManagerServer::LinkIndex(uint32_t src, uint32_t dst) const noexcept
 {
     return src * maxRanks_ + dst;
@@ -531,8 +505,6 @@ void SmemGroupManagerServer::OnLinkStateResponse(const RankFullInfo &rankInfo,
     const uint8_t previousRole = rankRole_[rankId];
     rankRole_[rankId] = rankInfo.role;
     UpdateRankLinkInfoLocked(rankId, rankInfo);
-    // 角色被覆盖是排查剪枝失效的关键节点：PROXY 被改写成非 PROXY 会让该 rank 的剪枝静默
-    // 失效，必须 WARN 留痕；其余角色的覆盖只记 INFO。
     if (previousRole != rankInfo.role) {
         if (previousRole == SMEM_GROUP_RANK_ROLE_PROXY && rankInfo.role != SMEM_GROUP_RANK_ROLE_PROXY) {
             STORE_LOG_WARN("[GM][Server] rank role downgraded from proxy to "
@@ -641,11 +613,6 @@ void SmemGroupManagerServer::ScanLinkStates(LinkScanContext &ctx, LinkState st, 
     }
 }
 
-/*
- * Promote CHECKED_IN ranks to ACTIVE once their links are stable and both directions
- * to every joined, non-pruned peer are CONNECTED.
- * Populates promotedToActive for caller to persist state changes.
- */
 void SmemGroupManagerServer::PromoteCheckedInRanks(std::vector<uint32_t> &promotedToActive) noexcept
 {
     TP_TRACE_BEGIN(TP_SMEM_GROUP_SERVER_PROMOTE);
@@ -738,9 +705,6 @@ void SmemGroupManagerServer::RetryIdleLinks() noexcept
     }
 }
 
-/*
- * Convert ScanLinkStates results into EnqueueSend calls for the send worker.
- */
 void SmemGroupManagerServer::EnqueueLinkJobs(const LinkScanJobs &jobs) noexcept
 {
     auto count = jobs.addJobs.size() + jobs.establishJobs.size();
@@ -801,11 +765,6 @@ void SmemGroupManagerServer::AddActiveLink(size_t idx) noexcept
     activeLinks_.push_back(idx);
 }
 
-/*
- * Main driver: scan all non-stable links and enqueue actions for expired
- * states, promote CHECKED_IN ranks.
- * Called periodically by TransitionDriverTask.
- */
 void SmemGroupManagerServer::DrivePendingTransitions() noexcept
 {
     TP_TRACE_BEGIN(TP_SMEM_GROUP_SERVER_DRIVE_TRANSITIONS);
@@ -987,10 +946,6 @@ void SmemGroupManagerServer::OnLinkBroken(uint32_t rankId) noexcept
     }
 }
 
-/*
- * Execute a batch of send tasks grouped by (srcRank, op).
- * Groups tasks and delegates to SendBatchGroup + UpdateLinksAfterBatch.
- */
 void SmemGroupManagerServer::ProcessBatch(const std::vector<SendTask> &tasks) noexcept
 {
     if (!sender_) {
@@ -1190,9 +1145,6 @@ void SmemGroupManagerServer::UpdateLinksAfterBatch(const std::vector<const SendT
     }
 }
 
-/*
- * Push a send task to the queue and wake up the send worker thread.
- */
 void SmemGroupManagerServer::EnqueueSend(const SendTask &task) noexcept
 {
     SendTask t = task;
@@ -1245,11 +1197,6 @@ int SmemGroupManagerServer::SendPackedMessage(uint32_t srcRank, const SmemMessag
     return sender_(srcRank, packed);
 }
 
-/*
- * Background thread: dequeue ALL pending send tasks, batch them by
- * (srcRank, op), and send each group as a single packed message.
- * Wakes on new tasks or every 100 ms (poll timeout).
- */
 void SmemGroupManagerServer::SendWorkerTask() noexcept
 {
     pthread_setname_np(pthread_self(), "group_send");
@@ -1272,10 +1219,6 @@ void SmemGroupManagerServer::SendWorkerTask() noexcept
     }
 }
 
-/*
- * Start the driver and send worker background threads.
- * Safe to call multiple times (no-op if already running).
- */
 void SmemGroupManagerServer::Start() noexcept
 {
     if (running_) {
@@ -1306,10 +1249,6 @@ void SmemGroupManagerServer::Stop() noexcept
     }
 }
 
-/*
- * Background thread: periodically call DrivePendingTransitions to
- * scan and advance the link state machine.
- */
 void SmemGroupManagerServer::TransitionDriverTask() noexcept
 {
     pthread_setname_np(pthread_self(), "group_mgr_drv");
@@ -1325,8 +1264,6 @@ void SmemGroupManagerServer::TransitionDriverTask() noexcept
                              [this] { return !running_; });
     }
 }
-
-// ── 状态恢复 ──
 
 void SmemGroupManagerServer::RestoreState(const std::vector<RankState> &states, const std::vector<LinkState> &links,
                                           const std::unordered_set<uint32_t> &alive) noexcept

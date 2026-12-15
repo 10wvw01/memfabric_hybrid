@@ -27,7 +27,6 @@ bool RangeSizeFirstComparator::operator()(const MemoryRange &mr1, const MemoryRa
     return mr1.offset_ < mr2.offset_;
 }
 
-// MemoryHeap
 MemoryHeap::MemoryHeap(void *base, uint64_t size) noexcept
     : base_{reinterpret_cast<uint8_t *>(base)}, size_{size}, used_size_{0}
 {
@@ -164,13 +163,11 @@ bool MemoryHeap::changeSize(void *address, uint64_t size) noexcept
         return false;
     }
 
-    // size不变
     if (pos->second == size) {
         pthread_spin_unlock(&spinlock_);
         return true;
     }
 
-    // 缩小size
     if (pos->second > size) {
         reduce_size_in_lock(pos, size);
         used_size_ -= pos->second - size;
@@ -178,7 +175,6 @@ bool MemoryHeap::changeSize(void *address, uint64_t size) noexcept
         return true;
     }
 
-    // 扩大size
     auto success = expend_size_in_lock(pos, size);
     used_size_ += size - pos->second;
     pthread_spin_unlock(&spinlock_);
@@ -213,7 +209,6 @@ int32_t MemoryHeap::release(void *address) noexcept
         --prev_addr_pos;
         if (prev_addr_pos != address_idle_tree_.end() &&
             prev_addr_pos->first + prev_addr_pos->second == static_cast<uint64_t>(offset)) {
-            // 合并前一个range
             final_offset = prev_addr_pos->first;
             final_size += prev_addr_pos->second;
 
@@ -224,7 +219,7 @@ int32_t MemoryHeap::release(void *address) noexcept
     }
 
     auto next_addr_pos = address_idle_tree_.find(offset + size);
-    if (next_addr_pos != address_idle_tree_.end()) { // 合并后一个range
+    if (next_addr_pos != address_idle_tree_.end()) {
         uint64_t next_addr = next_addr_pos->first;
         uint64_t next_size = next_addr_pos->second;
         final_size += next_size;

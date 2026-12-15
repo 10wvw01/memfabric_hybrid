@@ -138,7 +138,6 @@ void AccLinksTest::SetUp()
     };
     mServer->RegisterRequestSentHandler(TEST_OP_RESP_MSG, respMethod);
 
-    // add link handle
     auto linkMethod = [this](const AccConnReq &req, const AccTcpLinkComplexPtr &link) {
         return HandleNewConnection(req, link);
     };
@@ -196,8 +195,6 @@ AccTcpServerPtr AccLinksTest::AccClientInit()
     }
     return client;
 }
-
-// *********************************TEST_F*************************
 
 int32_t LinkClose(AccTcpLinkDefault *link, void *data, uint32_t len)
 {
@@ -513,10 +510,6 @@ TEST_F(AccLinksTest, test_server_connect_to_peer_server_2_should_return_error)
     std::cout << "finish" << std::endl;
 }
 
-// When the server is stopped (started_ == false), ConnectToPeerServer must abort
-// at the new loop-top check immediately, without retrying ::connect or sleeping
-// through maxRetryTimes. Regression guard for "fix exit problem when link is broken":
-// before the fix the retry loop would sleep ~1s per retry and block shutdown.
 TEST_F(AccLinksTest, test_server_connect_to_peer_server_aborts_fast_when_stopped)
 {
     const std::string nextIp = "127.0.0.1";
@@ -535,8 +528,6 @@ TEST_F(AccLinksTest, test_server_connect_to_peer_server_aborts_fast_when_stopped
 
     ASSERT_EQ(ACC_ERROR, ret);
     EXPECT_EQ(nextLink, nullptr);
-    // Without the fix this takes ~maxRetryTimes seconds (~10s); with the fix the loop
-    // aborts at the first loop-top check before any connect/sleep, so it is near-instant.
     ASSERT_LT(elapsedSec, 5);
 }
 
@@ -911,7 +902,6 @@ TEST_F(AccLinksTest, test_AccTcpLinkComplex_EnqueueAndModifyEpoll_mock_should_re
     std::cout << "finish" << std::endl;
 }
 
-// assert_return nullptr
 TEST_F(AccLinksTest, test_AccLinkedMessageQueue_EnqueueBack_nullptr_should_return_error)
 {
     mServer->Stop();

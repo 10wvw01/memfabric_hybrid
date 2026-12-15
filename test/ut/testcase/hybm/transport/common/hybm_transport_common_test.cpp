@@ -33,9 +33,6 @@ struct TestPayload {
 };
 } // namespace
 
-// ============================================================
-// WriteStructToKey / ReadStructFromKey
-// ============================================================
 TEST_F(HybmTransportCommonTest, WriteStructToKey_RoundTrip)
 {
     TestPayload payload{0x1122334455667788UL, 0xAABBCCDDUL, 0x01020304UL};
@@ -58,9 +55,6 @@ TEST_F(HybmTransportCommonTest, ReadStructFromKey_TooSmallFails)
     EXPECT_FALSE(ReadStructFromKey(key, parsed));
 }
 
-// ============================================================
-// WriteDeviceMemoryKey / WriteHostMemoryKey / ReadDeviceMemoryKey / ReadHostMemoryKey
-// ============================================================
 TEST_F(HybmTransportCommonTest, Envelope_RoundTripBothSides)
 {
     TransportMemoryKey deviceKey{};
@@ -121,9 +115,6 @@ TEST_F(HybmTransportCommonTest, ReadHostMemoryKey_InconsistentLengthsReturnsEmpt
     EXPECT_TRUE(hostOut.keys.empty());
 }
 
-// ============================================================
-// TransportMemoryKey::operator</operator==
-// ============================================================
 TEST_F(HybmTransportCommonTest, TransportMemoryKey_LessThanAndEquality)
 {
     TransportMemoryKey a{};
@@ -150,9 +141,6 @@ TEST_F(HybmTransportCommonTest, TransportMemoryKey_LessThanAndEquality)
     EXPECT_FALSE(e < a);
 }
 
-// ============================================================
-// ostream operators
-// ============================================================
 TEST_F(HybmTransportCommonTest, TransportOptions_Ostream)
 {
     TransportOptions opts{};

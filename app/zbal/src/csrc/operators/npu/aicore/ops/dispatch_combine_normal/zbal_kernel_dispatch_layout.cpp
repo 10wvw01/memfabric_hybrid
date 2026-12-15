@@ -56,7 +56,6 @@ int32_t ZBALOpDispatchLayout(const zbal_tensor_info_t *topkIndex, int64_t tokens
     GM_ADDR sendTokensIndexAddr = reinterpret_cast<uint8_t *>(sendTokensIndex->data);
     GM_ADDR notifySendDataAddr = reinterpret_cast<uint8_t *>(notifySendData->data);
 
-    // launch kernel
     dispatch_layout<<<blockDim, nullptr, stream>>>(fftsAddr, topkIndexAddr, numTokens, numExperts, numTopk, numRanks,
                                                    rank, tokensPerRankAddr, tokensPerExpertAddr, sendTokensIndexAddr,
                                                    notifySendDataAddr);

@@ -113,7 +113,6 @@ public:
             return BUILD_ERROR;
         }
 
-        /* Step 2: batched progressive poll — pull each peer as soon as its flag arrives */
         const uint32_t strideBytes = ZBAL_AICPU_EXCHANGE_STRIDE * static_cast<uint32_t>(sizeof(uint64_t));
         volatile uint64_t *flagBase =
             reinterpret_cast<volatile uint64_t *>(op.exchangeGva + static_cast<uint64_t>(rankNum) * strideBytes);

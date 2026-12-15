@@ -33,7 +33,6 @@ def main():
 
         assert handle.join() == 0, "join failed"
 
-        # Get HOST GVA in the pool (for H2G/G2H)
         host_gva = handle.peer_rank_ptr(0, bm.BmMemType.HOST)
         assert host_gva != 0, "peer_rank_ptr(HOST) returned 0"
 
@@ -50,7 +49,6 @@ def main():
             total_rounds = TOTAL_BYTES // bytes_per_round
             assert TOTAL_BYTES % bytes_per_round == 0
 
-            # ===== H2G =====
             h2g_start = time.time()
             for round_idx in range(total_rounds):
                 base_offset = round_idx * bytes_per_round
@@ -62,7 +60,6 @@ def main():
                 assert ret == 0, f"H2G failed at batch={batch_size}, ret={ret}"
             h2g_time = time.time() - h2g_start
 
-            # ===== G2H =====
             g2h_start = time.time()
             for round_idx in range(total_rounds):
                 base_offset = round_idx * bytes_per_round

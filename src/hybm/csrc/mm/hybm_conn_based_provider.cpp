@@ -267,8 +267,6 @@ Result HybmConnBasedSegment::MapProviderShmAt(const std::string &shmPath, int fd
     return BM_OK;
 }
 
-// Restore this rank at localVirtualBase_, rather than the global rank-zero base.
-// Reserve only the formerly mapped range; leave the rest of the rank window intact.
 std::optional<Result> HybmConnBasedSegment::TryLocalUrmaBatch(hybm_batch_copy_params &params,
                                                               hybm_data_copy_direction direction, void *stream) noexcept
 {

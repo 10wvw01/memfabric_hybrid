@@ -56,10 +56,6 @@ constexpr int HEALTH_CHECK_FAIL_THRESHOLD_LEADER = 1;
 constexpr int kLeaderProbeTimeoutMs = 2000;
 } // namespace
 
-// ============================================================================
-// HaConfigStore - Construction / Destruction
-// ============================================================================
-
 HaConfigStore::HaConfigStore(StoreBackendPtr backend, TcpConfigStorePtr clientDelegate, const std::string &endpoints,
                              uint32_t worldSize, uint16_t model)
     : endpoints_(endpoints), worldSize_(worldSize), backendLockName_(BACKEND_LOCK_NAME), model_(model),
@@ -75,7 +71,6 @@ void HaConfigStore::Uninitialize() noexcept
 {
     stopFlag_.store(true, std::memory_order_release);
 
-    // Join health check thread
     if (healthCheckThread_.joinable()) {
         healthCheckThread_.join();
     }
@@ -118,10 +113,6 @@ HaConfigStore::~HaConfigStore()
     Uninitialize();
     SM_LOG_DEBUG("HaConfigStore destroyed");
 }
-
-// ============================================================================
-// Startup / Election
-// ============================================================================
 
 Result HaConfigStore::Startup(const smem_tls_config &tlsConfig) noexcept
 {
@@ -225,7 +216,6 @@ Result HaConfigStore::TryBecomeLeader() noexcept
     SM_ASSERT_RETURN(NetworkEndpointUtil::FindAvailablePort(leaderAddressBindPort_, isIpv6, leaderBindPort_), SM_ERROR);
     SM_LOG_INFO("Leader address port selected: " << leaderAddressBindPort_);
 
-    // Start server
     StartServer();
     if (!isLeader_.load(std::memory_order_acquire)) {
         SM_LOG_ERROR("StartServer failed");
@@ -233,7 +223,6 @@ Result HaConfigStore::TryBecomeLeader() noexcept
     }
     SM_LOG_TRACE("AccStoreServer started successfully");
 
-    // Register as leader in backend
     const std::string myEndpoint = NetworkEndpointUtil::BuildEndpoint("tcp", leaderBindIp_, leaderBindPort_);
     SM_ASSERT_RETURN(!myEndpoint.empty(), SM_ERROR);
     std::string myAddr = myEndpoint.substr(kTcpSchemeLen);
@@ -255,7 +244,6 @@ Result HaConfigStore::TryBecomeLeader() noexcept
 
     NotifyLeaderChange();
 
-    // Connect client delegate to self
     auto clientRet = ConnectClient(leaderBindIp_, leaderBindPort_, -1, kUserDataSelfConnect);
     if (clientRet != SM_OK) {
         StopServer();
@@ -359,9 +347,6 @@ void HaConfigStore::RunElectionLoop() noexcept
             SM_LOG_INFO("Stop flag detected, exiting election loop");
             break;
         }
-        // 注意：这里不再整段持有 backendMutex_。抢分布式锁最长可阻塞 LockAcquireTimeout，
-        // 若与健康检查共用同一把锁，会让旧主在租约失效后仍无法及时降级，造成双主。
-        // backendMutex_ 仅在 InitBackendConnection / IsLeaderAlive 的短临界区内持有。
         if (!InitBackendConnection()) {
             SM_LOG_ERROR("Backend connection failed, will retry");
             continue;
@@ -385,10 +370,6 @@ void HaConfigStore::RunElectionLoop() noexcept
     SM_LOG_TRACE("Election loop exiting: stop flag set after " << electionAttempt << " attempts");
 }
 
-// ============================================================================
-// Server Management
-// ============================================================================
-
 void HaConfigStore::StartServer() noexcept
 {
     SM_LOG_DEBUG("Starting AccStoreServer");
@@ -401,7 +382,6 @@ void HaConfigStore::StartServer() noexcept
 
     SM_LOG_TRACE("ip: " << leaderBindIp_ << ", port: " << leaderBindPort_ << ", worldSize: " << worldSize_);
 
-    // Recover world size from backend
     std::string worldSizeStr;
     uint32_t recoveredWorldSize = worldSize_;
     int backendRet = backend_->Get(KEY_WORLD_SIZE, worldSizeStr);
@@ -428,13 +408,10 @@ void HaConfigStore::StartServer() noexcept
     SM_ASSERT_RET_VOID(serverDelegate_ != nullptr);
     SM_LOG_INFO("AccStoreServer created, ip: " << leaderBindIp_ << ", port: " << leaderBindPort_
                                                << ", worldSize: " << recoveredWorldSize);
-    // Update status in backend to not-ready
     backendRet = serverDelegate_->UpdateStatus(false);
     SM_ASSERT_RET_VOID(backendRet == 0);
     SM_LOG_INFO("Backend status set to not-ready");
-    // Restore metadata from backend
     SM_ASSERT_RET_VOID(serverDelegate_->RestoreFromBackend() == SM_OK);
-    // Re-register cached handlers
     {
         std::unique_lock<std::mutex> stateLock(stateMutex_);
         if (cachedServerBrokenHandler_ != nullptr) {
@@ -443,12 +420,10 @@ void HaConfigStore::StartServer() noexcept
         }
     }
 
-    // Validate server address
     const std::string serverEndpoint = NetworkEndpointUtil::BuildEndpoint("tcp", leaderBindIp_, leaderBindPort_);
     SM_ASSERT_RET_VOID(!serverEndpoint.empty());
     auto parser = SocketAddressParserMgr::getInstance().CreateParser(serverEndpoint);
     SM_ASSERT_RET_VOID(parser);
-    // Start the server
     Result startRet = serverDelegate_->Startup(tlsConfig_);
     if (startRet != SM_OK) {
         SM_LOG_ERROR("Startup failed at " << leaderBindIp_ << ":" << leaderBindPort_ << ", ret: " << startRet);
@@ -478,10 +453,6 @@ void HaConfigStore::StopServer() noexcept
     NotifyLeaderChange();
 }
 
-// ============================================================================
-// Leader change notification
-// ============================================================================
-
 void HaConfigStore::NotifyLeaderChange() noexcept
 {
     if (!leaderChangeCallback_) {
@@ -495,9 +466,6 @@ void HaConfigStore::NotifyLeaderChange() noexcept
     leaderChangeCallback_(addrs);
 }
 
-// ============================================================================
-// Re-election
-// ============================================================================
 void HaConfigStore::ReElectionThreadFunc()
 {
     SM_LOG_INFO("Re-election thread started");
@@ -542,10 +510,6 @@ void HaConfigStore::TriggerReElectionAsync() noexcept
         ReElectionThreadFunc();
     });
 }
-
-// ============================================================================
-// Client Connection
-// ============================================================================
 
 // CSM_CLIENT 专用：作为 follower 连接当前 leader，leader 未就绪时周期性重试。
 void HaConfigStore::ConnectToLeaderAsFollower() noexcept
@@ -605,7 +569,6 @@ Result HaConfigStore::ConnectClient(const std::string &ip, uint16_t port, int re
         return SM_ERROR;
     }
 
-    // Check if already started
     if (clientDelegate_->SetServerInfo(ip, port)) {
         // 重连前先探活：旧链路仍健康时不需要 rec:1 重连（服务端会以 already-active 拒绝），
         // 直接复用现有链路。探活失败再走重连。
@@ -622,7 +585,6 @@ Result HaConfigStore::ConnectClient(const std::string &ip, uint16_t port, int re
         }
         return reconnectRet;
     }
-    // First time connection
     SM_LOG_TRACE("First time connection to: " << ip << ":" << port);
     Result clientStartRet = clientDelegate_->ClientStart(tlsConfig_);
     if (clientStartRet != SM_OK) {
@@ -631,7 +593,6 @@ Result HaConfigStore::ConnectClient(const std::string &ip, uint16_t port, int re
     }
     SM_LOG_INFO("ClientStart succeeded");
     clientDelegate_->SetConnectStatus(true);
-    // Register broken link handler only once
     if (!brokenHandlerRegistered_.exchange(true, std::memory_order_acq_rel)) {
         SM_LOG_DEBUG("Registering broken link handler");
         clientDelegate_->RegisterClientBrokenHandler([this]() -> int {
@@ -688,7 +649,6 @@ void HaConfigStore::CheckLeaderConsistency(const std::string &backendLeader) noe
         lastLeader = lastConnectedLeader_;
     }
 
-    // 未连接|一致，均无需动作
     if (lastLeader.empty()) {
         // 尚未建立过连接（Startup 的同步连接循环仍在重试中）由连接循环自身负责，避免并发触发重复连接。
         SM_LOG_DEBUG("Leader not connected yet, skip consistency check");
@@ -699,7 +659,6 @@ void HaConfigStore::CheckLeaderConsistency(const std::string &backendLeader) noe
         return;
     }
 
-    // 复核对比值
     std::string recheckLeader;
     int recheckRet;
     {
@@ -819,9 +778,6 @@ void HaConfigStore::StartHealthCheckThread() noexcept
     healthCheckThread_ = std::thread(&HaConfigStore::HealthCheckThreadFunc, this);
 }
 
-// ============================================================================
-// ConfigStore Interface Forwarding (moved from header)
-// ============================================================================
 Result HaConfigStore::PrefixGet(const std::string &key, std::unordered_map<std::string, std::string> &value) noexcept
 {
     SM_ASSERT_RETURN(clientDelegate_ != nullptr, SM_ERROR);

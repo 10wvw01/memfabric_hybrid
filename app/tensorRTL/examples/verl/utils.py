@@ -159,14 +159,11 @@ def bind_actor_cpu(visible_offset: Optional[int] = None):
     if os.getenv("TENSOR_RTL") != "1":
         return
 
-    # 1. 获取可见设备列表
     visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
 
     die_list = [int(x) for x in visible.split(",") if x.strip()]
 
-    # 2. 确定 visible_offset
     if visible_offset is None:
-        # 自动推断：尝试 LOCAL_RANK，然后是 RAY_LOCAL_RANK
         offset = int(os.environ.get("LOCAL_RANK", -1))
         if offset == -1:
             offset = int(os.environ.get("RAY_LOCAL_RANK", -1))
@@ -176,11 +173,9 @@ def bind_actor_cpu(visible_offset: Optional[int] = None):
     else:
         offset = visible_offset
 
-    # 3. 获取物理 die ID
     phys_die = die_list[offset]
 
     cpus_str = DIE_TO_CPUS[phys_die]
     cpu_list = parse_cpu_range(cpus_str)
 
-    # 5. 执行绑核
     os.sched_setaffinity(0, cpu_list)

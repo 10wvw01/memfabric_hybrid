@@ -162,10 +162,6 @@ protected:
     std::unique_ptr<EtcdStateStore> store_;
 };
 
-/* ================================================================== */
-/*  Disabled backend (non-distributed) — methods short-circuit        */
-/* ================================================================== */
-
 TEST_F(EtcdStateStoreTest, DisabledBackendShortCircuitsPersistAndLoad)
 {
     backend_->isDistributed = false;
@@ -197,10 +193,6 @@ TEST_F(EtcdStateStoreTest, DisabledBackendShortCircuitsPersistAndLoad)
     EXPECT_TRUE(backend_->putKeys.empty());
     EXPECT_TRUE(backend_->deletedKeys.empty());
 }
-
-/* ================================================================== */
-/*  Persist paths                                                     */
-/* ================================================================== */
 
 TEST_F(EtcdStateStoreTest, PersistStatesWritesSerializedData)
 {
@@ -318,10 +310,6 @@ TEST_F(EtcdStateStoreTest, DeleteRankDeletesBothKeys)
     EXPECT_EQ(backend_->deletedKeys[1], "/memfabric_hybrid/group_manager/ranks/3/ext");
 }
 
-/* ================================================================== */
-/*  Deserialize error paths                                           */
-/* ================================================================== */
-
 TEST_F(EtcdStateStoreTest, LoadStatesFailsOnTruncatedData)
 {
     backend_->kv["/memfabric_hybrid/group_manager/states"] = {0x01};
@@ -368,10 +356,6 @@ TEST_F(EtcdStateStoreTest, LoadRankExternalFailsOnTruncatedData)
     EXPECT_EQ(store_->LoadRankExternal(1U, ext), ERROR);
 }
 
-/* ================================================================== */
-/*  Flush thread lifecycle                                            */
-/* ================================================================== */
-
 TEST_F(EtcdStateStoreTest, FlushThreadWritesOnlyWhenDirty)
 {
     store_->StartFlushThread();
@@ -394,10 +378,6 @@ TEST_F(EtcdStateStoreTest, FlushThreadDisabledBackendDoesNotStart)
     EXPECT_FALSE(store_->IsEnabled());
     store_->StopFlushThread();
 }
-
-/* ================================================================== */
-/*  Recover paths                                                     */
-/* ================================================================== */
 
 TEST_F(EtcdStateStoreTest, RecoverSkipsWhenNotDistributed)
 {

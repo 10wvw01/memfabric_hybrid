@@ -238,7 +238,6 @@ SMEM_API int32_t smem_bm_register_leader_change_callback(smem_bm_leader_change_c
     return SmemBmEntryManager::Instance().RegisterLeaderChangeCallback(callback, userData);
 }
 
-/* return 1 means check ok */
 static inline int32_t SmemBmDataOpCheck(smem_bm_data_op_type dataOpType)
 {
     constexpr uint32_t dataOpTypeMask = SMEMB_DATA_OP_SDMA | SMEMB_DATA_OP_HOST_RDMA | SMEMB_DATA_OP_HOST_URMA |
@@ -681,9 +680,7 @@ SMEM_API int32_t smem_bm_gva_to_va(smem_bm_t handle, void *gva, smem_bm_mem_type
                        SM_INVALID_PARAM);
 
     uint64_t convertedVa = 0;
-    // Convert vaMemType to hybm_mem_type
     hybm_mem_type hybmMemType = vaMemType == SMEM_MEM_TYPE_LOCAL_DEVICE ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
-    // Convert GVA to VA using hybm_gva_to_va
     auto ret = hybm_gva_to_va(reinterpret_cast<uint64_t>(gva), hybmMemType, &convertedVa);
     if (ret != 0) {
         SM_LOG_AND_SET_LAST_ERROR("hybm_gva_to_va failed, result: " << ret);

@@ -18,11 +18,7 @@
 namespace ock {
 namespace mf {
 
-// Memory allocation method enumeration
-enum class MemAllocMethod : uint8_t {
-    MMAP = 0,         // Allocated via mmap
-    HAL_MEM_ALLOC = 1 // Allocated via HalMemAlloc
-};
+enum class MemAllocMethod : uint8_t { MMAP = 0, HAL_MEM_ALLOC = 1 };
 
 struct MemSlice {
     MemSlice(uint32_t index, hybm_mem_type mType, MemPageTblType tbType, uint64_t gva, uint64_t lva, uint64_t size,
@@ -40,14 +36,14 @@ struct MemSlice {
         return static_cast<hybm_mem_type>(memType_);
     }
 
-    const uint64_t magic_ : 24;         /* to verify hybm_mem_slice_t ptr */
-    const uint64_t index_ : 32;         /* id of mem slice  */
+    const uint64_t magic_ : 24; /* to verify hybm_mem_slice_t ptr */
+    const uint64_t index_ : 32;
     const uint64_t memType_ : 4;        /* device or host memory */
     const uint64_t memPageTblType_ : 2; /* use CANN SVM page table or HyBM page table */
-    const uint64_t gva_;                /* global virtual address of memory */
-    const uint64_t vAddress_;           /* local address of memory: hostVa or deviceVa */
+    const uint64_t gva_;
+    const uint64_t vAddress_; /* local address of memory: hostVa or deviceVa */
     const uint64_t size_;
-    const MemAllocMethod allocMethod_; /* memory allocation method: mmap or halMemAlloc */
+    const MemAllocMethod allocMethod_;
     bool transportRegistered_{false};
 };
 } // namespace mf

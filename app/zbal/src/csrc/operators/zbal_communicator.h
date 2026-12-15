@@ -326,13 +326,13 @@ public:
     uint16_t GroupId() const noexcept;
 
 protected:
-    bool isWorldGroup_ = false;           /* if it is world group */
-    AutoReleaseGroupId uniqueGroupId_;    /* unique group id */
-    CommGroupOptions options_{};          /* options */
-    CommGroupInfo groupInfo_{};           /* meta info, which will be H2D to device, keep it simple */
-    CommunicatorPtr worldGroup_{nullptr}; /* world group */
-    std::mutex mutex_;                    /* object mutex */
-    bool initialized_{false};             /* flag for initialization */
+    bool isWorldGroup_ = false;
+    AutoReleaseGroupId uniqueGroupId_;
+    CommGroupOptions options_{};
+    CommGroupInfo groupInfo_{}; /* meta info, which will be H2D to device, keep it simple */
+    CommunicatorPtr worldGroup_{nullptr};
+    std::mutex mutex_; /* object mutex */
+    bool initialized_{false};
 
 private:
     static CommunicatorPtr CreateInner(zbal_backend_t backendType, const CommGroupOptions &options, bool isWorldGroup);
@@ -340,10 +340,10 @@ private:
     static void DestroyAllInner();
     static ZResult LookupInner(const std::string &name, CommunicatorPtr &comm);
 
-    static CommunicatorPtr gWorldCommunicator;                          /* the world comm, i.e. the first one */
-    static std::mutex gMutex;                                           /* mutex for world comm */
-    static std::map<uintptr_t, CommunicatorPtr> gCommLookupMap;         /* all comm object except the world comm */
-    static std::map<std::string, CommunicatorPtr> gCommLookupMapByName; /* all comm object */
+    static CommunicatorPtr gWorldCommunicator;                  /* the world comm, i.e. the first one */
+    static std::mutex gMutex;                                   /* mutex for world comm */
+    static std::map<uintptr_t, CommunicatorPtr> gCommLookupMap; /* all comm object except the world comm */
+    static std::map<std::string, CommunicatorPtr> gCommLookupMapByName;
 };
 
 inline bool Communicator::IsWorldGroup() const noexcept

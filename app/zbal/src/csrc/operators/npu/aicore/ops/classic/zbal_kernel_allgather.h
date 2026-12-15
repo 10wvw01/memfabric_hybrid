@@ -59,7 +59,7 @@ public:
     ZBAL_KERNEL void Init(GM_ADDR input, GM_ADDR output, GM_ADDR metaGM, uint64_t elements, uint64_t waitSymbol);
 
     template<typename T>
-    ZBAL_KERNEL void Process(); // ring allgather
+    ZBAL_KERNEL void Process();
 
 private:
     ZBAL_KERNEL void ExchangeOutputAddr(int64_t coreIndex, __gm__ uint64_t *statAddr, int64_t statUpdateRank);
@@ -140,9 +140,7 @@ ZBAL_KERNEL void ZBALAllGatherSmallKernel::ExchangeInputAddrFlag()
         auto flagPtr = ZbalPtr(flagAddr, aivIndex);
         uint64_t dataAddr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(input));
 
-        // write addr
         ZBALSetFlag(dataPtr, dataAddr, myGroupRank);
-        // write exchangeFlag
         ZBALSetFlag(flagPtr, waitSymbol, myGroupRank);
     }
     ZBAL_PROF_STOP(comm, ZBAL_PROF_EXCHANGE_ADDR);
@@ -167,7 +165,6 @@ ZBAL_KERNEL void ZBALAllGatherSmallKernel::WriteStat(int64_t targetDataRank)
 template<typename T>
 ZBAL_KERNEL void ZBALAllGatherSmallKernel::InnerProcessLargeGroupSize()
 {
-    // tiling parameters
     const int64_t aivIndex = AscendC::GetBlockIdx();
     int64_t ranksPerCore = groupSize / aivNum;
     int64_t remainder = groupSize % aivNum;
@@ -210,7 +207,6 @@ ZBAL_KERNEL void ZBALAllGatherSmallKernel::InnerProcessLargeGroupSize()
 template<typename T>
 ZBAL_KERNEL void ZBALAllGatherSmallKernel::InnerProcess()
 {
-    // tiling parameters
     int64_t offset;
     int64_t corePerRank;
     int64_t coreRankIdx;
@@ -381,7 +377,7 @@ ZBAL_KERNEL void ZBALAllGatherBigKernel::WriteStat(__gm__ uint64_t *statAddr, co
 }
 
 template<typename T>
-ZBAL_KERNEL void ZBALAllGatherBigKernel::Process() // ring allgather
+ZBAL_KERNEL void ZBALAllGatherBigKernel::Process()
 {
 #if defined(ZBAL_ASCEND_NPU_A3) || defined(ZBAL_ASCEND_NPU_A5)
     ZBAL_PROF_START(comm, ZBAL_PROF_ALLGATHER_KERNEL_ALL);
@@ -402,7 +398,7 @@ ZBAL_KERNEL void ZBALAllGatherBigKernel::Process() // ring allgather
     }
     BarrierAll(true, true, waitSymbol);
 
-    CopyLocal2Output((__gm__ T *)input, (__gm__ T *)output); // copy self input to output buffer
+    CopyLocal2Output((__gm__ T *)input, (__gm__ T *)output);
 
     // notify the corresponding rank that the data is ready according to the forward or backward ring.
     ExchangeOutputAddr(coreIndex, statAddr, statUpdateRank);

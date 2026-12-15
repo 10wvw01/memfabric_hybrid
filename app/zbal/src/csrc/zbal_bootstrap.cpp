@@ -76,11 +76,9 @@ ZBAL_API int32_t zbal_bootstrap(zbal_bootstrap_options_t *options, zbal_bootstra
         state.ext_.pendingLoggerLevel = -1;
     }
 
-    /* get and set output */
     auto &out = bootstrap->GetOutput();
     memcpy(output, &out, sizeof(zbal_bootstrap_output_t));
 
-    /* set init state */
     state.Bootstrapped(true);
     state.ext_.btType = options->btType;
     state.ext_.worldSize = options->worldSize;
@@ -97,7 +95,6 @@ ZBAL_API int32_t zbal_bootstrap(zbal_bootstrap_options_t *options, zbal_bootstra
     state.ext_.symmetricMemSpace = output->createdDeviceMemorySpaceSize;
     state.ext_.dataOperationType = options->dataOperationType;
 
-    /* set allocator state */
     zbal_allocator_options_t alloc_state;
     alloc_state.gva = output->deviceGva;
     alloc_state.myGva = output->mySMAGva;
@@ -111,7 +108,6 @@ ZBAL_API int32_t zbal_bootstrap(zbal_bootstrap_options_t *options, zbal_bootstra
 
 ZBAL_API int32_t zbal_unbootstrap(uint32_t flags)
 {
-    /* check if sma and comm still there */
     if (ZBALInitState::Instance().HasCommunicator()) {
         ZBAL_LOG_AND_SET_LAST_ERROR(
             "Cannot un-bootstrap as there are still communicators existed, destroy all communicators firstly");

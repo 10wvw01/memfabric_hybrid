@@ -23,8 +23,6 @@ namespace mf {
 namespace transport {
 namespace device {
 
-// ── Library lifecycle ──
-
 Result HcommApiWrapper::LoadHcomm()
 {
     return DlHcommApi::LoadLibrary();
@@ -34,8 +32,6 @@ void HcommApiWrapper::UnloadHcomm()
 {
     DlHcommApi::CleanupLibrary();
 }
-
-// ── Endpoint ──
 
 Result HcommApiWrapper::CreateEndpoint(const EndpointDesc &desc, HcommEndpointHandle &handle) const
 {
@@ -61,8 +57,6 @@ Result HcommApiWrapper::DestroyEndpoint(HcommEndpointHandle handle) const
     }
     return BM_OK;
 }
-
-// ── Memory helpers ──
 
 bool HcommApiWrapper::GetRangeEnd(uint64_t addr, uint64_t size, uint64_t &end)
 {
@@ -100,8 +94,6 @@ bool HcommApiWrapper::Overlaps(const HcommMemEntry &entry, const HcommCommMem &m
            entry.addr < memEnd && memAddr < entryEnd;
 }
 
-// ── Memory registration (cached) ──
-
 Result HcommApiWrapper::RegisterMemory(HcommEndpointHandle endpoint, MemTag memTag, const HcommCommMem &mem,
                                        HcommMemHandleType &handle)
 {
@@ -118,7 +110,6 @@ Result HcommApiWrapper::RegisterMemory(HcommEndpointHandle endpoint, MemTag memT
 
     const EndpointMemTagKey tagKey{endpoint, memTag};
 
-    // Check if tag already registered on this endpoint
     auto tagIt = tagIndex_.find(tagKey);
     if (tagIt != tagIndex_.end()) {
         auto &entry = tagIt->second;
@@ -136,7 +127,6 @@ Result HcommApiWrapper::RegisterMemory(HcommEndpointHandle endpoint, MemTag memT
         return BM_OK;
     }
 
-    // Check overlap with existing registrations on the same endpoint
     for (const auto &item : memEntries_) {
         if (item.second != nullptr && item.second->endpoint == endpoint && Overlaps(*item.second, mem)) {
             BM_LOG_ERROR("RegisterMemory: memory range overlaps existing MR, endpoint: "
@@ -145,7 +135,6 @@ Result HcommApiWrapper::RegisterMemory(HcommEndpointHandle endpoint, MemTag memT
         }
     }
 
-    // Register with HCOMM
     HcommMemHandleType hcommHandle = nullptr;
     const std::string tag = std::to_string(memTag);
     int ret = DlHcommApi::HcommMemReg(endpoint, tag.c_str(), &mem, &hcommHandle);
@@ -295,8 +284,6 @@ Result HcommApiWrapper::UnimportMemory(HcommEndpointHandle endpoint, const uint8
     return BM_OK;
 }
 
-// ── Thread ──
-
 Result HcommApiWrapper::AllocThread(CommEngine engine, uint32_t notifyNum, ThreadHandle &thread)
 {
     ThreadHandle t = 0;
@@ -322,8 +309,6 @@ Result HcommApiWrapper::FreeThread(ThreadHandle &thread)
     thread = 0;
     return BM_OK;
 }
-
-// ── Channel ──
 
 Result HcommApiWrapper::CreateChannel(HcommEndpointHandle endpoint, CommEngine engine, HcommChannelDesc &desc,
                                       ChannelHandle &channel)
@@ -452,8 +437,6 @@ Result HcommApiWrapper::WaitForChannelsReady(const std::vector<HcommChannelReady
     }
     return pendingPeerRanks.empty() ? BM_OK : BM_TIMEOUT;
 }
-
-// ── Raw (bypass cache) ──
 
 Result HcommApiWrapper::RawMemReg(HcommEndpointHandle endpoint, const char *tag, const HcommCommMem &mem,
                                   HcommMemHandleType &handle)

@@ -29,7 +29,6 @@
 #define ADAPTER_LOG_ERROR(ARGS) MF_OUT_LOG("[ADAPTER ", ock::mf::ERROR_LEVEL, ARGS)
 #define ADAPTER_LOG_TRACE(ARGS) MF_OUT_LOG("[ADAPTER ", ock::mf::TRACE_LEVEL, ARGS)
 
-// if ARGS is false, print error
 #define ADAPTER_ASSERT_RETURN(ARGS, msg, RET)    \
     do {                                         \
         if (__builtin_expect(!(ARGS), 0) != 0) { \

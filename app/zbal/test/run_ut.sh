@@ -13,9 +13,6 @@ COVERAGE_PATH="$OUTPUT_DIR/coverage"
 
 rm -rf $COVERAGE_PATH
 
-# =============================================
-# Environment setup
-# =============================================
 if [ -n "$ASCEND_HOME_PATH" ]; then
     _ASCEND_INSTALL_PATH=$ASCEND_HOME_PATH
 else
@@ -33,10 +30,8 @@ if [ ! -x "${TEST_BIN}" ]; then
     exit 1
 fi
 
-# Set MOCK LD_LIBRARY_PATH for runtime
 export LD_LIBRARY_PATH=${MOCK_LIB_DIR}:${ASCEND_HOME_PATH}/runtime/lib64:${ASCEND_HOME_PATH}/lib64:${LD_LIBRARY_PATH}
 
-# Run unit tests
 echo "[INFO] Running unit tests..."
 ${TEST_BIN} "$@"
 

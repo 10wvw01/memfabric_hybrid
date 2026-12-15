@@ -66,14 +66,12 @@ Result DlHybmExtendApi::TryLoadLibrary()
         return BM_ERROR;
     }
 
-    /* dlopen library */
     libHandle = dlopen(realPath.c_str(), RTLD_NOW | RTLD_NODELETE);
     if (libHandle == nullptr) {
         BM_LOG_WARN("Unable to open library [" << realPath << "], " << dlerror());
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM_OPTIONAL(pHybmCopyExtend, hybmCopyExtendFunc, libHandle, "hybm_copy_extend");
     DL_LOAD_SYM_OPTIONAL(pHybmBatchCopyExtend, hybmBatchCopyExtendFunc, libHandle, "hybm_batch_copy_extend");
     DL_LOAD_SYM_OPTIONAL(pHybmBatchCopyExtendBypassScalar, hybmBatchCopyExtendBypassScalarFunc, libHandle,

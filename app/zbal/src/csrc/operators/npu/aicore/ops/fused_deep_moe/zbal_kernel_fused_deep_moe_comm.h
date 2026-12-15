@@ -38,7 +38,6 @@ __aicore__ inline __gm__ void *zbal_ptr(__gm__ void *ptr, int curPe, int dstPe, 
     return reinterpret_cast<__gm__ void *>(dstPtr);
 }
 
-// Get data window address for a specific rank (replaces GetWindAddrByRankId)
 // This function uses zbal_ptr to calculate remote addresses via GVA
 __aicore__ inline GM_ADDR GetZbalDataAddr(ZbalCommContext *ctx, int32_t rankId, uint64_t offset)
 {
@@ -52,7 +51,6 @@ __aicore__ inline GM_ADDR GetZbalDataAddr(ZbalCommContext *ctx, int32_t rankId, 
     return (GM_ADDR)((__gm__ uint8_t *)remoteBase + offset);
 }
 
-// Get state window address for a specific rank (replaces GetWindStateAddrByRankId)
 // This function uses zbal_ptr to calculate remote addresses via GVA
 __aicore__ inline GM_ADDR GetZbalStateAddr(ZbalCommContext *ctx, int32_t rankId, uint64_t offset)
 {

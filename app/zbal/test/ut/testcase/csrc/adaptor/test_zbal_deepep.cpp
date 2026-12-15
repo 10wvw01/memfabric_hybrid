@@ -36,7 +36,6 @@ using namespace zbal;
 using namespace zbal::adaptor::deep_ep;
 using namespace zbal::operators;
 
-// ====== Test-only: CommunicatorDummy variant that zero-fills output tensors ======
 // CommunicatorDummy::DispatchNormalNotify / DispatchNormalLayout return Z_OK
 // without writing to output tensors, leaving them uninitialised.  intranode_dispatch
 // reads total_recv_token.item<int>() and recv_tokens_per_expert.data_ptr<int64_t>()
@@ -136,7 +135,6 @@ public:
         return Z_OK;
     }
 };
-// ====== End test-only bridge ======
 
 class TestDeepEPBuffer : public testing::Test {
 protected:
@@ -144,7 +142,6 @@ protected:
     {
         CleanupStaticState();
         RegisterDummyComm();
-        // Mock DlCannApi function pointers to use acl stub implementations
         zbal::underapi::DlCannApi::pAclrtGetDevice = aclrtGetDevice;
     }
 

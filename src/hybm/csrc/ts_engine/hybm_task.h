@@ -40,12 +40,11 @@ constexpr uint32_t MASK_17_BIT = 0x0001FFFFU;
 constexpr uint32_t MASK_32_BIT = 0xFFFFFFFFU;
 constexpr uint32_t HYBM_SQCQ_DEPTH = 2048U;
 
-/* stars send interrupt direction */
 enum RtStarsSqeIntDirType {
-    RT_STARS_SQE_INT_DIR_NO = 0,         // send no interrupt
-    RT_STARS_SQE_INT_DIR_TO_TSCPU = 1,   // to tscpu
-    RT_STARS_SQE_INT_DIR_TO_CTRLCPU = 2, // to ctrlcpu
-    RT_STARS_SQE_INT_DIR_TO_HOST = 3,    // to host
+    RT_STARS_SQE_INT_DIR_NO = 0,
+    RT_STARS_SQE_INT_DIR_TO_TSCPU = 1,
+    RT_STARS_SQE_INT_DIR_TO_CTRLCPU = 2,
+    RT_STARS_SQE_INT_DIR_TO_HOST = 3,
     RT_STARS_SQE_INT_DIR_END = 4
 };
 

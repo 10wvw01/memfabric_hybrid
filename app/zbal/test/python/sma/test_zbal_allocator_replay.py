@@ -10,7 +10,6 @@ from zbal import record_memory_history, dump_snapshot, simulate_init
 
 
 def init(use_sim=False):
-    # This will allocate memory in the device using the new allocator
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
     world_size = int(os.environ.get("WORLD_SIZE", 1))
     device_id = local_rank
@@ -55,7 +54,7 @@ if __name__ == '__main__':
     ori_snapshot = load_pickle_snapshot(ori_pickle_path.resolve())
     device_traces = next((traces for traces in ori_snapshot['device_traces'] if len(traces) > 2000), None)
 
-    init(use_sim=True)  # init zbal(including switch to dma/sma)
+    init(use_sim=True)
 
     record_memory_history("all", sys.maxsize)
 

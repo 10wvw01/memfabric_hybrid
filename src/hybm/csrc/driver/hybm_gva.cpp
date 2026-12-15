@@ -25,7 +25,7 @@ int32_t initedLogicDeviceId = -1;
 
 int32_t HybmGetInitedLogicDeviceId()
 {
-    return initedLogicDeviceId; // logicDeviceId
+    return initedLogicDeviceId;
 }
 
 int32_t HybmModernInitMetaGva(void **globalMemoryBase, size_t allocSize, void **allocHandle)
@@ -97,7 +97,7 @@ int32_t hybm_init_hbm_gva(uint16_t deviceId, uint64_t flags, uint64_t &baseAddre
     }
 
     void *globalMemoryBase = nullptr;
-    size_t allocSize = HYBM_DEVICE_INFO_SIZE; // 申请meta空间
+    size_t allocSize = HYBM_DEVICE_INFO_SIZE;
     ret = HybmModernInitMetaGva(&globalMemoryBase, allocSize, allocHandle);
     if (ret != BM_OK) {
         BM_LOG_ERROR("hybm init meta gva failed: " << ret);

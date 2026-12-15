@@ -39,7 +39,6 @@ public:
             return iter->second;
         }
 
-        /* create new engine */
         auto engine = std::make_shared<T>(id);
         engines_.emplace(id, engine);
         enginesFromAddress_.emplace(engine.get(), id);

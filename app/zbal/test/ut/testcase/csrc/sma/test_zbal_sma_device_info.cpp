@@ -46,8 +46,6 @@ protected:
     DeviceInfoObserver *observer_;
 };
 
-/* ==================== recordTrace ==================== */
-
 TEST_F(TestDeviceInfoObserver, RecordTraceHistoryDisabledEarlyReturn)
 {
     observer_->record_history_ = false;
@@ -116,8 +114,6 @@ TEST_F(TestDeviceInfoObserver, RecordTraceAllActionTypes)
     ASSERT_EQ(observer_->snapshots_.size(), 1u);
     EXPECT_EQ(observer_->snapshots_[0].trace_infos_.size(), 7u);
 }
-
-/* ==================== takeSnapshot ==================== */
 
 TEST_F(TestDeviceInfoObserver, TakeSnapshotSingleBlockChain)
 {
@@ -226,8 +222,6 @@ TEST_F(TestDeviceInfoObserver, TakeSnapshotAddsTraceRecord)
     EXPECT_TRUE(hasSnapshotTrace);
 }
 
-/* ==================== dumpSnapshot / dumpSnapshotJson ==================== */
-
 TEST_F(TestDeviceInfoObserver, DumpSnapshotReturnsEmptyForNoData)
 {
     observer_->snapshots_.clear();
@@ -299,8 +293,6 @@ TEST_F(TestDeviceInfoObserver, DumpSnapshotJsonEmptySnapshots)
     observer_->dumpSnapshotJson(0, "/tmp/test_zbal_snapshot_");
     SUCCEED();
 }
-
-/* ==================== recordHistory ==================== */
 
 TEST_F(TestDeviceInfoObserver, RecordHistoryEnableDisable)
 {

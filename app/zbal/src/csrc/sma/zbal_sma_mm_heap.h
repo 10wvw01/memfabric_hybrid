@@ -64,16 +64,11 @@ protected:
     const uint64_t size_;
 };
 
-// =========================================================
-// SplitMemoryHeap Class Declaration
-// Features: O(log N) Search, Bi-directional Allocation, POSIX Spinlock
-// =========================================================
 class SplitMemoryHeap : public CustomMemoryHeap {
 public:
     SplitMemoryHeap(void *base, uint64_t size, uint64_t threshold = SMAConfig::small_heap_threshold());
     ~SplitMemoryHeap() override;
 
-    // Core Interface Implementation
     void *alignedAllocate(uint64_t alignment, uint64_t size) noexcept override;
     int32_t release(void *address) noexcept override;
     bool allocatedSize(void *address, uint64_t &size) const noexcept override;
@@ -81,15 +76,11 @@ public:
     size_t getInUsedSize() noexcept override;
 
 private:
-    // Configuration
     uint64_t split_threshold_;
     size_t used_bytes_{0};
 
-    // Locking: POSIX Spinlock
     mutable pthread_spinlock_t spinlock_{};
 
-    // --- RAII Helper for Spinlock ---
-    // Defined inline for performance (compiler optimization)
     struct SpinGuard {
         pthread_spinlock_t &lock_ref;
 
@@ -108,20 +99,12 @@ private:
         SpinGuard &operator=(const SpinGuard &) = delete;
     };
 
-    // --- Data Structures ---
-
-    // 1. Global Address View: Key=Address, Value=Size
-    // Used for O(log N) Coalescing (Merging)
     std::map<uintptr_t, size_t> global_free_map_;
 
-    // 2. Segregated Size View: buckets[k] contains addresses of blocks with size in [2^k, 2^(k+1))
-    // The internal std::set is sorted by Address.
+    // Segregated Size View: buckets[k] contains addresses of blocks with size in [2^k, 2^(k+1))
     std::vector<std::set<uintptr_t>> size_buckets_;
 
-    // 3. Metadata for allocated blocks
     std::unordered_map<void *, uint64_t> allocated_records_;
-
-    // --- Internal Helper Methods ---
 
     static int get_bucket_index(uint64_t size);
 
@@ -136,13 +119,11 @@ private:
 
 } // namespace heap
 
-// Helper: Bit manipulation for bucket indexing
 inline int get_bucket_index(uint64_t size)
 {
     if (size == 0) {
         return 0;
     }
-    // Uses GCC/Clang built-in for O(1) calculation.
     return ALIGN_64 - __builtin_clzll(size) - 1;
 }
 

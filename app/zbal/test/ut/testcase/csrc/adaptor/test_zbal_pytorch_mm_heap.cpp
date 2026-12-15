@@ -45,8 +45,6 @@ protected:
     std::shared_ptr<MemoryHeap> heap_{nullptr};
 };
 
-/* ==================== Constructor ==================== */
-
 TEST_F(TestMemoryHeap, Constructor)
 {
     EXPECT_EQ(heap_->getTotalSize(), kHeapSize);
@@ -56,8 +54,6 @@ TEST_F(TestMemoryHeap, Constructor)
     auto heapZero = std::make_shared<MemoryHeap>(buf, 0);
     EXPECT_EQ(heapZero->getTotalSize(), 0u);
 }
-
-/* ==================== allocate() ==================== */
 
 TEST_F(TestMemoryHeap, Allocate)
 {
@@ -105,8 +101,6 @@ TEST_F(TestMemoryHeap, AllocateExactSize)
     EXPECT_GE(heap_->getInUsedSize(), kHeapSize);
 }
 
-/* ==================== alignedAllocate() ==================== */
-
 TEST_F(TestMemoryHeap, AlignedAllocate)
 {
     void *ptr = heap_->alignedAllocate(ZBAL_UT_NUM_256, kSmallAlloc);
@@ -150,8 +144,6 @@ TEST_F(TestMemoryHeap, AlignedAllocateExhausted)
     EXPECT_EQ(heap_->alignedAllocate(1, 1), nullptr);
 }
 
-/* ==================== release() ==================== */
-
 TEST_F(TestMemoryHeap, Release)
 {
     void *ptr = heap_->allocate(kSmallAlloc);
@@ -189,8 +181,6 @@ TEST_F(TestMemoryHeap, ReleaseCoalesceAdjacentBlocks)
     void *ptr5 = heap_->allocate(kSmallAlloc);
     EXPECT_EQ(ptr5, ptr1);
 }
-
-/* ==================== changeSize() ==================== */
 
 TEST_F(TestMemoryHeap, ChangeSize)
 {
@@ -235,8 +225,6 @@ TEST_F(TestMemoryHeap, ChangeSizeGrowFailsWhenAdjacentOccupied)
     EXPECT_FALSE(heap_->changeSize(ptr1, kSmallAlloc * ZBAL_UT_NUM_2));
 }
 
-/* ==================== allocatedSize() ==================== */
-
 TEST_F(TestMemoryHeap, AllocatedSize)
 {
     void *ptr = heap_->allocate(kMediumAlloc);
@@ -251,8 +239,6 @@ TEST_F(TestMemoryHeap, AllocatedSize)
     EXPECT_FALSE(heap_->allocatedSize(ptr, size));
 }
 
-/* ==================== RangeSizeFirstComparator ==================== */
-
 TEST_F(TestMemoryHeap, RangeSizeFirstComparator)
 {
     RangeSizeFirstComparator comp;
@@ -265,8 +251,6 @@ TEST_F(TestMemoryHeap, RangeSizeFirstComparator)
     EXPECT_TRUE(comp(mr1, mr3));
     EXPECT_FALSE(comp(mr3, mr1));
 }
-
-/* ==================== Wrapper API ==================== */
 
 TEST_F(TestMemoryHeap, HeapWrapperAPI)
 {
@@ -295,8 +279,6 @@ TEST_F(TestMemoryHeap, HeapWrapperAPI)
     GetInUsedSize(usedAfter, heap_);
     EXPECT_GT(usedAfter, used);
 }
-
-/* ==================== Stress ==================== */
 
 TEST_F(TestMemoryHeap, MultipleAllocFreeCycles)
 {

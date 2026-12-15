@@ -61,7 +61,6 @@ public:
             return false;
         }
 
-        /* check port value which should be 0~63535 */
         long tmp = 0;
         if (!StrUtil::String2Uint<long>(ipPortVec[DG_1], tmp)) {
             errMsg_ = "Invalid value for <" + name_ + ">, port should be number";
@@ -75,7 +74,6 @@ public:
         }
         covertedPort_ = static_cast<uint16_t>(tmp);
 
-        /* split ip and check each seg */
         std::vector<std::string> ip = StrUtil::Split(ipPortVec[0], '.');
         if (ip.size() != DG_4 || Ip2UInt(ipPortVec[0]) == 0) { // 禁止全0 ip
             errMsg_ = "Invalid value for <" + name_ + ">, ip segments are not correct, or all ip segments are zero";
@@ -83,7 +81,6 @@ public:
         }
 
         for (auto &item : ip) {
-            /* check mask value which should be 0~32 */
             tmp = 0;
             if (!StrUtil::String2Uint<long>(item, tmp)) {
                 errMsg_ = "Invalid value for <" + name_ + ">, ip segment is not number";
@@ -300,7 +297,6 @@ private:
         }
         std::string host = host_port.substr(0, colon_pos);
         std::string port_str = host_port.substr(colon_pos + 1);
-        // 解析端口
         try {
             int port = std::stoi(port_str);
             if (port < 0 || port > std::numeric_limits<uint16_t>::max()) {
@@ -311,13 +307,11 @@ private:
             return false;
         }
 
-        // 处理IPv6地址（包含在方括号中）
         if (!host.empty() && host.front() == '[' && host.back() == ']') {
             ip_ = host.substr(1, host.length() - 2);
             is_ipv6_ = true;
         } else {
             ip_ = host;
-            // 检查是否是IPv6地址（包含冒号）
             is_ipv6_ = (host.find(':') != std::string::npos);
         }
 
@@ -327,7 +321,6 @@ private:
         return true;
     }
 
-    // 解析地址信息
     [[nodiscard]] bool ResolveAddress()
     {
         std::fill_n(reinterpret_cast<uint8_t *>(&storage_), sizeof(storage_), 0);
@@ -435,10 +428,6 @@ private:
     SocketAddressParserMgr() = default;
 };
 
-// --------------------------------------------------------------------------
-// NetValidator: static utility class for deterministic validation.
-// Replaces std::regex-based validation with pure string/numeric checks.
-// --------------------------------------------------------------------------
 class NetValidator {
 public:
     NetValidator() = delete;
@@ -446,15 +435,14 @@ public:
     NetValidator(const NetValidator &) = delete;
     NetValidator &operator=(const NetValidator &) = delete;
 
-    // --- domain-specific constants ---
-    static constexpr uint32_t MAX_IPV4_STR_LEN = 15; // max dotted-decimal length
+    static constexpr uint32_t MAX_IPV4_STR_LEN = 15;
     static constexpr uint32_t EID_SEGMENTS = 8;
     static constexpr uint32_t EID_SEG_HEX_LEN = 4;
     static constexpr uint32_t MAX_TAG_LEN = 30;
     static constexpr uint32_t MIN_OP_TYPE_LEN = 8;
     static constexpr uint32_t MAX_OP_TYPE_LEN = 12;
-    static constexpr uint32_t MAX_PORT_STR_LEN = 5; // "65535"
-    static constexpr uint32_t PROTOCOL_SEP_LEN = 3; // "://"
+    static constexpr uint32_t MAX_PORT_STR_LEN = 5;
+    static constexpr uint32_t PROTOCOL_SEP_LEN = 3;
 
     // Strict IPv4 validation: 4 decimal segments, each 0-255, no extra chars.
     static bool IsValidIpV4Strict(const std::string &ip)
@@ -489,7 +477,6 @@ public:
         return true;
     }
 
-    // Validate all-zero IPv4 variants
     static bool IsZeroIpV4(const std::string &ip)
     {
         if (ip.empty() || ip.front() == '.' || ip.back() == '.') {
@@ -550,7 +537,6 @@ public:
     }
 
     // Parse and validate tagOpInfo: tag:OP_TYPE:tag
-    // Returns false if format doesn't match or tags/opType are invalid.
     static bool ParseTagOpInfo(const std::string &tagOpInfo, std::string &tag1, std::string &opTypeStr,
                                std::string &tag2)
     {
@@ -576,7 +562,6 @@ public:
         return true;
     }
 
-    // Validate a port string is a valid number in [minPort, maxPort]
     static bool IsValidPort(const std::string &portStr, uint32_t minPort, uint32_t maxPort)
     {
         if (portStr.empty() || portStr.size() > MAX_PORT_STR_LEN) {

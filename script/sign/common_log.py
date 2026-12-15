@@ -12,20 +12,6 @@
 # Related HCOMM: https://gitcode.com/cann/hcomm/blob/v9.0.0/scripts/sign/common_log.py
 # Compared with HCOMM: Adjusted logging setup; omitted cilog_print_element.
 # CANN license text: Open_Source_Software_Notice.md
-#
-#
-# 文件名    : ci_log.py
-# 版本号    : 初稿
-# 生成日期  : 2012年7月25日
-# 功能描述  : 持续集成LOG模块
-# 使用方法  : import ci_log as cilog
-#            cilog.method
-# 输入参数  : 参数1:41位change-id
-#          : 参数2: 组件名称
-# 返回值    : 0:提交都通过；1:提交未都通过
-# 修改历史  :
-# 1.日期    : 2012年7月25日
-#  修改内容: 创建文件
 
 import time
 import inspect

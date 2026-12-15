@@ -25,24 +25,24 @@ class GroupInfoExchanger;
 using CommunicatorPtr = ZRef<Communicator>;
 
 struct CommGroupOptions {
-    std::string name;                    /* name of group */
-    uint16_t worldSize = 0;              /* the ranks in the world */
-    uint16_t groupSize = 0;              /* the ranks in the group */
-    uint16_t myWorldRank = 0;            /* rank id in the world */
-    uint16_t myGroupRank = 0;            /* rank id in the group */
-    uint32_t dataOpType = 0;             /* data operation type, see zbal_data_op_type_t */
-    void *gva = nullptr;                 /* gva of the world */
-    uint64_t metaSize = 0;               /* size of meta */
-    uintptr_t myMetaGva = 0;             /* gva of mine */
-    uintptr_t myParamDataGva = 0;        /* gva of for param exchange of operation */
-    uintptr_t myAddressExchangeGva = 0;  /* gva of for param exchange of operation */
-    uint64_t sizeForCommGroupInfo = 0;   /* max memory size of passing param from host to device */
-    uint64_t sizeForParam = 0;           /* max memory size of passing param from host to device */
-    uint64_t sizeForExchangeAddress = 0; /* max memory size for exchange operation data addresses */
-    uint16_t deviceId = 0;               /* device Id */
-    uint32_t groupIndex = 0;             /* group index */
-    uint64_t fftsConfig = 0;             /* ffts config for operator in inner option*/
-    uint64_t localDeviceMemSize = 0;     /* local device memory size */
+    std::string name;
+    uint16_t worldSize = 0;
+    uint16_t groupSize = 0;
+    uint16_t myWorldRank = 0;
+    uint16_t myGroupRank = 0;
+    uint32_t dataOpType = 0; /* data operation type, see zbal_data_op_type_t */
+    void *gva = nullptr;     /* gva of the world */
+    uint64_t metaSize = 0;
+    uintptr_t myMetaGva = 0;
+    uintptr_t myParamDataGva = 0;
+    uintptr_t myAddressExchangeGva = 0;
+    uint64_t sizeForCommGroupInfo = 0;
+    uint64_t sizeForParam = 0;
+    uint64_t sizeForExchangeAddress = 0;
+    uint16_t deviceId = 0;
+    uint32_t groupIndex = 0;
+    uint64_t fftsConfig = 0; /* ffts config for operator in inner option*/
+    uint64_t localDeviceMemSize = 0;
 
     friend std::ostream &operator<<(std::ostream &os, const CommGroupOptions &options)
     {
@@ -62,9 +62,9 @@ struct CommGroupOptions {
 };
 
 struct CommGroupExchangeInfo {
-    uint16_t groupId = UINT16_MAX; /* group id */
-    uint16_t myWorldRankId = 0;    /* rank id in the world */
-    uint16_t myGroupRankId = 0;    /* rank id in the group */
+    uint16_t groupId = UINT16_MAX;
+    uint16_t myWorldRankId = 0;
+    uint16_t myGroupRankId = 0;
 
     friend std::ostream &operator<<(std::ostream &os, const CommGroupExchangeInfo &info)
     {

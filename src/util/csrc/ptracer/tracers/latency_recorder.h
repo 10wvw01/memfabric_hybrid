@@ -13,12 +13,6 @@
 #ifndef LATENCY_STATS_LATENCY_RECORDER_H
 #define LATENCY_STATS_LATENCY_RECORDER_H
 
-/*
- * latency_recorder.h - Top-level facade orchestrating TLS aggregators (avg/max/percentile),
- * window samplers, and a background sampling thread. Write path is lock-free via per-thread
- * TLS slots; read path runs on the sampler thread under mutex.
- */
-
 #include <mutex>
 #include <cstdint>
 #include <string>
@@ -28,7 +22,6 @@
 namespace ock {
 namespace mf {
 
-/* Percentile query ratios for common statistical thresholds. */
 constexpr double PERCENTILE_50 = 0.50;
 constexpr double PERCENTILE_80 = 0.80;
 constexpr double PERCENTILE_90 = 0.90;
@@ -36,7 +29,6 @@ constexpr double PERCENTILE_99 = 0.99;
 constexpr double PERCENTILE_999 = 0.999;
 constexpr double PERCENTILE_9999 = 0.9999;
 
-/* Top-level class for recording and querying latency statistics with a sliding time window. */
 class LatencyRecorder {
 public:
     /*
@@ -70,7 +62,6 @@ public:
         tlsPct->AddValue64(latencyUs);
     }
 
-    /* operator<<: stream-style interface for recording latency values. */
     LatencyRecorder &operator<<(int64_t latencyUs)
     {
         Record(latencyUs);
@@ -135,23 +126,16 @@ public:
         return 0.0;
     }
 
-    /*
-     * Count: return the cumulative total number of recorded values.
-     *   This is a cumulative count (not windowed), representing all values
-     *   ever recorded since the LatencyRecorder was created.
-     */
     int64_t Count()
     {
         return avgAgg_.SnapshotAll().count;
     }
 
-    /* Windowed percentile at the given ratio (merges in-window snapshots). */
     int64_t Percentile(double ratio)
     {
         return pctWindow_.GetPercentile(ratio);
     }
 
-    /* Convenience percentile accessors for common ratios. */
     int64_t P50()
     {
         return Percentile(PERCENTILE_50);
@@ -182,7 +166,6 @@ public:
         return windowSec_;
     }
 
-    /* Human-readable summary: latency, max, p50-p999, qps, count. */
     std::string DebugString()
     {
         std::string s;
@@ -199,19 +182,17 @@ public:
     }
 
 private:
-    time_t windowSec_; /* window duration in seconds */
+    time_t windowSec_;
 
-    /* Three TLS aggregators: avg, max, percentile */
-    TlsAvgAggregator avgAgg_;        /* sum/count per thread, merged for average */
-    TlsMaxAggregator maxAgg_;        /* per-thread max, merged for global max */
-    TlsPercentileAggregator pctAgg_; /* per-thread percentile sampling */
+    TlsAvgAggregator avgAgg_;
+    TlsMaxAggregator maxAgg_;
+    TlsPercentileAggregator pctAgg_;
 
-    /* Three window samplers storing timestamped snapshots */
-    WindowSampler<AvgSample> avgWindow_; /* avg snapshot history for windowed avg/qps */
-    WindowSampler<MaxSample> maxWindow_; /* max snapshot history for windowed max */
-    PercentileWindowSampler pctWindow_;  /* percentile snapshot history for windowed p99+ */
+    WindowSampler<AvgSample> avgWindow_;
+    WindowSampler<MaxSample> maxWindow_;
+    PercentileWindowSampler pctWindow_;
 
-    bool samplerStarted_; /* flag to prevent double-start */
+    bool samplerStarted_;
 };
 
 } /* namespace mf */

@@ -7,12 +7,10 @@ set(CHECK_FILE_LINKS ${INSTALL_DIR}/lib/libgtest.a)
 
 message(STATUS "googletest: check if need to build at ${CHECK_FILE_LINKS}")
 
-# build the lib if not built yet
 if(EXISTS ${CHECK_FILE_LINKS})
     message(STATUS "googletest: ${CHECK_FILE_LINKS}")
     message(STATUS "googletest: has been built, ignored")
 else()
-    # Create directories
     execute_process(COMMAND mkdir -p ${BUILD_DIR} RESULT_VARIABLE MKDIR1_RESULT
                                                   OUTPUT_VARIABLE MKDIR1_OUT
                                                   ERROR_VARIABLE MKDIR1_ERR)
@@ -27,7 +25,6 @@ else()
         message(FATAL_ERROR "Failed to create directory: ${INSTALL_DIR} ${MKDIR2_OUT} ${MKDIR2_ERR}")
     endif()
 
-    # Detect ninja
     find_program(NINJA_EXE NAMES ninja)
     set(GENERATOR "Unix Makefiles")
     if(NINJA_EXE)
@@ -37,7 +34,6 @@ else()
         set(MAKE_CMD make)
     endif()
 
-    # Configure
     execute_process(COMMAND cmake
             -G "${GENERATOR}"
             -S ${SOURCE_DIR}
@@ -63,7 +59,6 @@ else()
         message(FATAL_ERROR "CMake configure failed! ${CMAKE_OUT} ${CMAKE_ERR}")
     endif()
 
-    # Clean
     execute_process(
             COMMAND ${MAKE_CMD} clean
             WORKING_DIRECTORY ${BUILD_DIR}
@@ -75,7 +70,6 @@ else()
         message(FATAL_ERROR "${MAKE_CMD} clean failed! ${CLEAN_OUT} ${CLEAN_ERR}")
     endif()
 
-    # Install
     execute_process(COMMAND ${MAKE_CMD} install -j8 WORKING_DIRECTORY ${BUILD_DIR}
                     RESULT_VARIABLE INSTALL_RESULT OUTPUT_VARIABLE INSTALL_OUT ERROR_VARIABLE INSTALL_ERR)
     if(NOT INSTALL_RESULT EQUAL 0)

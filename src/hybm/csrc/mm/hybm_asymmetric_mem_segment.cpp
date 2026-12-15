@@ -145,7 +145,6 @@ std::string UserMemNamePreview(const std::string &name)
     return UserMemNamePreview(name.c_str());
 }
 
-// 释放 VMM handle 的静默封装：失败仅告警（引用泄漏风险），不打断调用方主流程
 void ReleaseVmmHandleQuietly(drv_mem_handle_t *handle)
 {
     if (handle == nullptr) {
@@ -229,7 +228,6 @@ Result AsymmetricMemSegment::RegisterDeviceMemory(const void *addr, uint64_t siz
     if (options_.shared) {
         ret = UserMemExportName(addr, size, name);
         if (ret != BM_OK) {
-            // 根因日志已在 UserMemExportName 内记录
             return ret;
         }
     }
@@ -241,7 +239,6 @@ Result AsymmetricMemSegment::RegisterDeviceMemory(const void *addr, uint64_t siz
         }
         ret = UserMemSetSuperPodPid(name, remoteDev.second.sdid, remoteDev.second.pid);
         if (ret != BM_OK) {
-            // 根因日志已在 UserMemSetSuperPodPid 内记录
             (void)UserMemDestroyName(name);
             return BM_DL_FUNCTION_FAILED;
         }
@@ -290,7 +287,6 @@ Result AsymmetricMemSegment::CheckHostRegisterAllowed() const noexcept
     if ((options_.dataOpType & connOps) != 0U) {
         return BM_OK;
     }
-    // 错误返回路径必须记录根因日志（代码规范）：rankId/socType/dataOpType 为关键参数
     BM_LOG_ERROR("register dram not supported: rankId=" << options_.rankId << " socType=" << static_cast<int>(socType_)
                                                         << " dataOpType=" << options_.dataOpType);
     return BM_NOT_SUPPORTED;
@@ -411,7 +407,6 @@ Result AsymmetricMemSegment::ReleaseSliceMemory(const MemSlicePtr &slice) noexce
     } else if (options_.shared) {
         ret = UserMemDestroyName(pos->second.name.c_str());
         if (ret != BM_OK) {
-            // 根因日志已在 UserMemDestroyName 内记录
             return ret;
         }
         // 名称已即时销毁，需从 UnReserveMemorySpace 的待销毁列表移除，避免重复销毁
@@ -607,7 +602,6 @@ Result AsymmetricMemSegment::RemoveImported(const std::vector<uint32_t> &ranks) 
 
 void AsymmetricMemSegment::RemoveSliceInfo(const uint32_t rankId) noexcept
 {
-    // Clear Imported SliceInfo
     auto it = rankToRemoteSlices_.find(rankId);
     if (it == rankToRemoteSlices_.end()) {
         return;
@@ -941,8 +935,6 @@ bool AsymmetricMemSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
     return pos->second.superPodId == superPodId_;
 }
 
-// ====================== IPC/VMM 双路径共享 helper 实现 ======================
-
 Result AsymmetricMemSegment::UserMemExportName(const void *ptr, uint64_t len, char *name) noexcept
 {
     //   A3：HBM 地址窗口内的用户态设备内存（torch/acl 直接分配，LOCK_DEV 型，
@@ -986,7 +978,7 @@ Result AsymmetricMemSegment::ExportVmmShareName(const void *ptr, char *name) noe
     // halMemExport 的 flags 实测必须传 0：传 ACL 的 DISABLE_PID_VALIDATION(0x1) 返回 65534 被拒，
     // 该 flag 语义仅在 ACL 层 aclrtMemExportToShareableHandleV2 支持；免白名单当前以
     // SetAttribute 降级（WARN）换取链路验证，白名单拦截时再切 ACL 层 export 链路
-    MemShareHandle shareHandle{}; // 驱动出参，HalMemExport 成功后填充
+    MemShareHandle shareHandle{};
     ret = DlHalApi::HalMemExport(handle, MEM_HANDLE_TYPE_FABRIC, 0, &shareHandle);
     if (ret != BM_OK) {
         BM_LOG_ERROR("HalMemExport failed: rankId=" << options_.rankId << " addr=" << addrStr << " ret=" << ret);
@@ -1050,7 +1042,6 @@ const ReserveFlagCandidate kReserveCandidates[] = {
     {0, false},
 };
 
-// 单次 reserve 尝试：成功且地址符合期望返回 lva；地址不符时释放驱动侧预留返回 0 表示换候选
 uint64_t TryHalReserve(uint64_t size, uint64_t expectLva, uint64_t flags, bool useExpect)
 {
     void *lva = nullptr;
@@ -1061,7 +1052,7 @@ uint64_t TryHalReserve(uint64_t size, uint64_t expectLva, uint64_t flags, bool u
     }
     const auto got = reinterpret_cast<uint64_t>(lva);
     if (useExpect && got != expectLva) {
-        (void)DlHalApi::HalMemAddressFree(lva); // 驱动返回了非请求地址：释放该预留，尝试下一候选
+        (void)DlHalApi::HalMemAddressFree(lva);
         return 0;
     }
     return got;

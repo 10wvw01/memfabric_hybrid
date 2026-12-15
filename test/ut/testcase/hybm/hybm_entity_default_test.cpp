@@ -36,7 +36,6 @@
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
 namespace {
-// Test constants for entity device IDs
 constexpr int32_t TEST_DEVICE_ID_INIT = 100;
 constexpr int32_t TEST_DEVICE_ID_RESERVE = 200;
 constexpr int32_t TEST_DEVICE_ID_GET_PTR = 300;
@@ -83,13 +82,11 @@ constexpr int32_t TEST_DEVICE_ID_BATCH_SUCCESS = 2504;
 constexpr int32_t TEST_DEVICE_ID_BATCH_FAIL = 2505;
 constexpr int32_t TEST_DEVICE_ID_WAIT_OP = 2509;
 
-// Test constants for memory sizes
 constexpr uint64_t TEST_SMALL_SIZE = 1024;
 constexpr uint64_t TEST_PAGE_SIZE = ock::mf::HYBM_LARGE_PAGE_SIZE;
 constexpr uint64_t TEST_DATA_SIZE = 4096;
 constexpr uint64_t TEST_DATA_SIZE_2 = 8192;
 
-// Test constants for ranks
 constexpr uint32_t TEST_RANK_0 = 0;
 constexpr uint32_t TEST_RANK_1 = 1;
 constexpr uint32_t TEST_RANK_2 = 2;
@@ -262,7 +259,6 @@ public:
 
 constexpr uint32_t TEST_RANK_COUNT_3 = 3;
 
-// Test constants for addresses
 constexpr uint64_t TEST_ADDR_SRC = 0x1111;
 constexpr uint64_t TEST_ADDR_DST = 0x2222;
 constexpr uint64_t TEST_ADDR_OFFSET_1 = 0x1000;
@@ -271,27 +267,21 @@ constexpr uint64_t TEST_ADDR_OFFSET_3 = 0x4000;
 constexpr uint64_t TEST_ADDR_OFFSET_4 = 0x9000;
 constexpr uint64_t TEST_ADDR_OFFSET_5 = 0x9800;
 
-// Test constants for batch operations
 constexpr uint32_t TEST_BATCH_SIZE_1 = 1;
 constexpr uint32_t TEST_BATCH_SIZE_2 = 2;
 
-// Test constants for context
 constexpr int TEST_CONTEXT_VALUE = 123;
 constexpr size_t TEST_CONTEXT_SIZE_1 = 1;
 
-// Test constants for transport keys
 constexpr uint64_t TEST_KEY_OFFSET = 0x1234;
 constexpr uint32_t TEST_KEY_VALUE_1 = 0xABC;
 constexpr uint32_t TEST_KEY_VALUE_2 = 0x11;
 constexpr uint32_t TEST_KEY_VALUE_3 = 0x22;
 
-// Test constants for invalid values
 constexpr uint64_t TEST_INVALID_MAGIC = 0xDEADBEEF;
 
-// Test constants for NIC length
 constexpr size_t TEST_LONG_NIC_LENGTH = 64;
 
-// Test constants for CheckOptions
 constexpr int32_t TEST_DEVICE_ID_CHECK_OPT_RANK_ID = 3001;
 constexpr int32_t TEST_DEVICE_ID_CHECK_OPT_DEV_RDMA_URMA = 3002;
 constexpr int32_t TEST_DEVICE_ID_CHECK_OPT_HOST_SHM_NO_VA = 3003;
@@ -453,7 +443,6 @@ public:
     }
 
 private:
-    // ExportExchangeInfo checks: if (nic.size() >= sizeof(exportInfo.nic)) return BM_ERROR;
     std::string longNic_{std::string(TEST_LONG_NIC_LENGTH, 'x')};
 };
 
@@ -524,7 +513,6 @@ public:
 
 } // namespace
 
-// 测试 MemEntityDefault 初始化和反初始化
 TEST_F(HybmEntityDefaultTest, Initialize_UnInitialize)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_INIT);
@@ -532,55 +520,45 @@ TEST_F(HybmEntityDefaultTest, Initialize_UnInitialize)
     options.rankId = TEST_RANK_0;
     options.rankCount = TEST_RANK_COUNT_1;
 
-    // 模拟 MemSegment::Create 返回空指针
     union {
         ock::mf::MemSegmentPtr (*func)(const ock::mf::MemSegmentOptions &, int);
     } u{};
     u.func = &ock::mf::MemSegment::Create;
     MOCKER(u.func).stubs().will(returnValue(nullptr));
 
-    // 测试初始化
     int32_t initRet = entity.Initialize(&options);
     EXPECT_EQ(initRet, BM_OK);
 
     hybm_mem_slice_t slice = nullptr;
-    // 测试内存分配（已初始化的情况）size 非法
     auto allocRet = entity.AllocLocalMemory(TEST_SMALL_SIZE, HYBM_MEM_TYPE_HOST, 0, slice);
     EXPECT_EQ(allocRet, BM_INVALID_PARAM);
     EXPECT_EQ(slice, nullptr);
 
-    // 测试内存分配（已初始化的情况）dramSegment_ 为空
     entity.dramSegment_ = nullptr;
     allocRet = entity.AllocLocalMemory(TEST_PAGE_SIZE, HYBM_MEM_TYPE_HOST, 0, slice);
     EXPECT_EQ(allocRet, BM_INVALID_PARAM);
     EXPECT_EQ(slice, nullptr);
 
-    // 测试反初始化
     entity.UnInitialize();
     EXPECT_FALSE(entity.initialized_);
 }
 
-// 测试 MemEntityDefault 内存预留和释放
 TEST_F(HybmEntityDefaultTest, Reserve_UnReserve_MemorySpace)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_RESERVE);
 
-    // 测试内存预留（未初始化的情况）
     int32_t reserveRet = entity.ReserveMemorySpace();
     EXPECT_EQ(reserveRet, BM_NOT_INITIALIZED);
 
-    // 测试内存释放（未初始化的情况）
     auto ret = entity.UnReserveMemorySpace();
     EXPECT_EQ(ret, BM_OK);
 
-    // 模拟 MemSegment::Create 返回空指针
     union {
         ock::mf::MemSegmentPtr (*func)(const ock::mf::MemSegmentOptions &, int);
     } u{};
     u.func = &ock::mf::MemSegment::Create;
     MOCKER(u.func).stubs().will(returnValue(nullptr));
 
-    // 测试初始化
     hybm_options options{};
     options.rankId = TEST_RANK_0;
     options.rankCount = TEST_RANK_COUNT_1;
@@ -705,37 +683,29 @@ TEST_F(HybmEntityDefaultTest, ProviderStartFailureReleasesOnlyAfterCleanupComple
     }
 }
 
-// 测试 MemEntityDefault 获取预留内存指针
 TEST_F(HybmEntityDefaultTest, GetReservedMemoryPtr)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_GET_PTR);
 
-    // 测试获取主机内存指针
     void *hostPtr = entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_HOST);
     EXPECT_EQ(hostPtr, nullptr);
 
-    // 测试获取设备内存指针
     void *devicePtr = entity.GetReservedMemoryPtr(HYBM_MEM_TYPE_DEVICE);
     EXPECT_EQ(devicePtr, nullptr);
 }
 
-// 测试 MemEntityDefault 内存分配和释放
 TEST_F(HybmEntityDefaultTest, Alloc_Free_LocalMemory)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_ALLOC);
     hybm_mem_slice_t slice = nullptr;
 
-    // 测试内存分配（未初始化的情况）
     int32_t allocRet = entity.AllocLocalMemory(TEST_SMALL_SIZE, HYBM_MEM_TYPE_HOST, 0, slice);
     EXPECT_EQ(allocRet, BM_NOT_INITIALIZED);
     EXPECT_EQ(slice, nullptr);
 
-    // 测试内存释放（未初始化的情况）
     int32_t freeRet = entity.FreeLocalMemory(slice, 0);
     EXPECT_EQ(freeRet, BM_INVALID_PARAM);
 
-    // 测试初始化
-    // 模拟 MemSegment::Create 返回空指针
     ock::mf::MemSegmentOptions optionsSeg{};
     optionsSeg.segType = ock::mf::HYBM_MST_HBM;
     optionsSeg.maxSize = TEST_PAGE_SIZE;
@@ -772,12 +742,10 @@ TEST_F(HybmEntityDefaultTest, Alloc_Free_LocalMemory)
     EXPECT_EQ(freeRet, BM_OK);
 }
 
-// 测试 MemEntityDefault 内存注册
 TEST_F(HybmEntityDefaultTest, RegisterLocalMemory)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_REGISTER);
 
-    // 测试内存注册（未初始化的情况）
     int buf = 0;
     hybm_mem_slice_t slice = nullptr;
     auto ret = entity.RegisterLocalMemory(&buf, sizeof(buf), 0, slice);
@@ -787,7 +755,6 @@ TEST_F(HybmEntityDefaultTest, RegisterLocalMemory)
     EXPECT_EQ(slice, nullptr);
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 
-    // 测试初始化
     ock::mf::MemSegmentOptions optionsSeg{};
     optionsSeg.segType = ock::mf::HYBM_MST_DRAM;
     optionsSeg.maxSize = TEST_PAGE_SIZE;
@@ -811,7 +778,6 @@ TEST_F(HybmEntityDefaultTest, RegisterLocalMemory)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// 测试 MemEntityDefault 导出交换信息
 TEST_F(HybmEntityDefaultTest, ExportExchangeInfo)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_EXPORT);
@@ -819,30 +785,25 @@ TEST_F(HybmEntityDefaultTest, ExportExchangeInfo)
     hybm_exchange_info hbmSliceInfo{};
     ock::mf::ExchangeInfoWriter writer(&hbmSliceInfo);
 
-    // 测试导出实体信息（未初始化的情况）
     int32_t exportRet = entity.ExportEntityExchangeInfo(writer, 0);
     EXPECT_EQ(exportRet, BM_NOT_INITIALIZED);
 
-    // 测试导出切片信息（未初始化的情况）
     exportRet = entity.ExportSliceExchangeInfo(nullptr, writer, 0);
     EXPECT_EQ(exportRet, BM_NOT_INITIALIZED);
     hybm_export_info_free(&hbmSliceInfo);
 }
 
-// 测试 MemEntityDefault 导入交换信息
 TEST_F(HybmEntityDefaultTest, ImportExchangeInfo)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_INIT);
     hybm_exchange_info info{};
     void *addresses[TEST_RANK_COUNT_1] = {nullptr};
 
-    // 测试导入切片信息（未初始化的情况）
     ock::mf::ExchangeInfoReader readers;
     readers.Reset(&info);
     int32_t importRet = entity.ImportSliceExchangeInfo(&readers, TEST_RANK_COUNT_1, addresses, 0);
     EXPECT_EQ(importRet, BM_NOT_INITIALIZED);
 
-    // 测试初始化
     hybm_options options{};
     options.rankId = TEST_RANK_0;
     options.rankCount = TEST_RANK_COUNT_1;
@@ -861,24 +822,20 @@ TEST_F(HybmEntityDefaultTest, ImportExchangeInfo)
     hybm_export_info_free(&info);
 }
 
-// 测试 MemEntityDefault 移除导入的内存
 TEST_F(HybmEntityDefaultTest, RemoveImported)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_REMOVE);
     std::vector<uint32_t> ranks = {TEST_RANK_1, TEST_RANK_2, TEST_RANK_3};
 
-    // 测试移除导入的内存（未初始化的情况）
     int32_t removeRet = entity.RemoveImported(ranks);
     EXPECT_EQ(removeRet, BM_NOT_INITIALIZED);
 }
 
-// 测试 MemEntityDefault 设置额外上下文
 TEST_F(HybmEntityDefaultTest, SetExtraContext)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_CTX);
     int ctx = TEST_CONTEXT_VALUE;
 
-    // 测试设置额外上下文（未初始化的情况）
     int32_t setCtxRet = entity.SetExtraContext(&ctx, sizeof(ctx));
     EXPECT_EQ(setCtxRet, BM_NOT_INITIALIZED);
 }
@@ -993,7 +950,6 @@ TEST_F(HybmEntityDefaultTest, RemoveImported_CleanupAndEraseAndRemoveRanks)
     ock::mf::MemEntityDefault entity(deviceId);
     entity.initialized_ = true;
 
-    // segments succeed
     ock::mf::MemSegmentOptions optionsHbm{};
     optionsHbm.segType = ock::mf::HYBM_MST_HBM;
     optionsHbm.rankCnt = totalCnt;
@@ -1004,7 +960,6 @@ TEST_F(HybmEntityDefaultTest, RemoveImported_CleanupAndEraseAndRemoveRanks)
         .stubs()
         .will(returnValue(static_cast<int32_t>(BM_OK)));
 
-    // data operator cleanup
     auto dop = std::make_shared<FakeDataOperator>();
     entity.dataOperator_ = dop;
 
@@ -1012,7 +967,6 @@ TEST_F(HybmEntityDefaultTest, RemoveImported_CleanupAndEraseAndRemoveRanks)
     auto trans = std::make_shared<FakeTransportManagerRemoveFail>();
     entity.transportManager_ = trans;
 
-    // populate maps then erase
     ock::mf::EntityExportInfo r1{};
     r1.rankId = TEST_RANK_1;
     entity.importedRanks_[TEST_RANK_1] = r1;
@@ -1370,104 +1324,84 @@ TEST_F(HybmEntityDefaultTest, Wait_ReturnsDataOperatorWait)
     EXPECT_EQ(dop->lastWaitId, 0);
 }
 
-// 测试 MemEntityDefault 内存映射和解除映射
 TEST_F(HybmEntityDefaultTest, Mmap_Unmap)
 {
     int32_t deviceId = TEST_DEVICE_ID_MMAP;
     ock::mf::MemEntityDefault entity(deviceId);
 
-    // 测试内存映射（未初始化的情况）
     int32_t mmapRet = entity.Mmap();
     EXPECT_EQ(mmapRet, BM_NOT_INITIALIZED);
 
-    // 测试内存解除映射（未初始化的情况）
     entity.Unmap();
 }
 
-// 测试 MemEntityDefault 数据复制
 TEST_F(HybmEntityDefaultTest, CopyData)
 {
     int32_t deviceId = TEST_DEVICE_ID_COPY;
     ock::mf::MemEntityDefault entity(deviceId);
     hybm_copy_params params{};
 
-    // 测试数据复制（未初始化的情况）
     int32_t copyRet = entity.CopyData(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, nullptr, 0);
     EXPECT_EQ(copyRet, BM_NOT_INITIALIZED);
 }
 
-// 测试 MemEntityDefault 批量数据复制
 TEST_F(HybmEntityDefaultTest, BatchCopyData)
 {
     int32_t deviceId = TEST_DEVICE_ID_BATCH_COPY;
     ock::mf::MemEntityDefault entity(deviceId);
     hybm_batch_copy_params params{};
 
-    // 测试批量数据复制（未初始化的情况）
     int32_t batchCopyRet = entity.BatchCopyData(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, nullptr, 0);
     EXPECT_EQ(batchCopyRet, BM_NOT_INITIALIZED);
 }
 
-// 测试 MemEntityDefault 等待操作
 TEST_F(HybmEntityDefaultTest, Wait)
 {
     int32_t deviceId = TEST_DEVICE_ID_WAIT;
     ock::mf::MemEntityDefault entity(deviceId);
 
-    // 测试等待操作（未初始化的情况）
     int32_t waitRet = entity.Wait();
     EXPECT_EQ(waitRet, BM_NOT_INITIALIZED);
 }
 
-// 测试 MemEntityDefault SDMA 可达性检查
 TEST_F(HybmEntityDefaultTest, SdmaReaches)
 {
     int32_t deviceId = TEST_DEVICE_ID_SDMA;
     ock::mf::MemEntityDefault entity(deviceId);
 
-    // 测试 SDMA 可达性检查（未初始化的情况）
     bool reaches = entity.SdmaReaches(TEST_RANK_1);
     EXPECT_FALSE(reaches);
 }
 
-// 测试 MemEntityDefault 数据操作类型检查
 TEST_F(HybmEntityDefaultTest, CanReachDataOperators)
 {
     int32_t deviceId = TEST_DEVICE_ID_DATA_OP;
     ock::mf::MemEntityDefault entity(deviceId);
 
-    // 测试数据操作类型检查（未初始化的情况）
     hybm_data_op_type opType = entity.CanReachDataOperators(TEST_RANK_1);
     EXPECT_EQ(opType, HYBM_DOP_TYPE_DEFAULT);
 }
 
-// 测试 MemEntityDefault 获取切片虚拟地址
 TEST_F(HybmEntityDefaultTest, GetSliceVa)
 {
     int32_t deviceId = TEST_DEVICE_ID_SLICE_VA;
     ock::mf::MemEntityDefault entity(deviceId);
 
-    // 测试获取切片虚拟地址（未初始化的情况）
     void *va = entity.GetSliceVa(nullptr, 0);
     EXPECT_EQ(va, nullptr);
 
-    // 测试获取切片 GVA（未初始化的情况）
     void *gva = entity.GetSliceVa(nullptr, HYBM_GET_SLICE_GVA);
     EXPECT_EQ(gva, nullptr);
 
-    // 测试非法 flags
     void *invalid = entity.GetSliceVa(nullptr, 2U);
     EXPECT_EQ(invalid, nullptr);
 }
 
-// 测试 MemEntityDefault 参数检查
 TEST_F(HybmEntityDefaultTest, CheckOptions)
 {
-    // 测试空选项
     int32_t ret = ock::mf::MemEntityDefault::CheckOptions(nullptr);
     EXPECT_EQ(ret, BM_INVALID_PARAM);
 
-    // 测试有效的基本选项
     hybm_options options{};
     options.rankId = TEST_RANK_0;
     options.rankCount = TEST_RANK_COUNT_1;
@@ -1475,7 +1409,6 @@ TEST_F(HybmEntityDefaultTest, CheckOptions)
     EXPECT_EQ(ret, BM_OK);
 }
 
-// 测试 MemEntityDefault 功能修改拦截
 TEST_F(HybmEntityDefaultTest, MemEntityDefault_FunctionModification_Intercept)
 {
     int32_t deviceId = TEST_DEVICE_ID_FUNC_MOD;
@@ -1484,13 +1417,11 @@ TEST_F(HybmEntityDefaultTest, MemEntityDefault_FunctionModification_Intercept)
     options.rankId = TEST_RANK_0;
     options.rankCount = TEST_RANK_COUNT_1;
 
-    // 测试参数检查的一致性
     int32_t ret1 = ock::mf::MemEntityDefault::CheckOptions(&options);
     int32_t ret2 = ock::mf::MemEntityDefault::CheckOptions(&options);
     EXPECT_EQ(ret1, ret2);
     EXPECT_EQ(ret1, BM_OK);
 
-    // 测试空参数检查的一致性
     int32_t nullRet1 = ock::mf::MemEntityDefault::CheckOptions(nullptr);
     int32_t nullRet2 = ock::mf::MemEntityDefault::CheckOptions(nullptr);
     EXPECT_EQ(nullRet1, nullRet2);
@@ -1669,8 +1600,6 @@ TEST_F(HybmEntityDefaultTest, ExportExchangeInfo_TransScene_HbmSegmentNull_Retur
     hybm_export_info_free(&ex);
 }
 
-// ==================== CheckOptions 扩展测试 ====================
-
 TEST_F(HybmEntityDefaultTest, CheckOptions_RankIdExceedsRankCount)
 {
     hybm_options options{};
@@ -1745,8 +1674,6 @@ TEST_F(HybmEntityDefaultTest, CheckOptions_ShmFlagWithValidFd)
     auto ret = ock::mf::MemEntityDefault::CheckOptions(&options);
     EXPECT_EQ(ret, BM_OK);
 }
-
-// ==================== InitSegment tests ====================
 
 TEST_F(HybmEntityDefaultTest, InitHbmSegment_SharedForMixedSdmaAndDeviceRdma)
 {
@@ -1906,8 +1833,6 @@ TEST_F(HybmEntityDefaultTest, InitDataOperator_AutomaticallySelectsA5ShmUrmaOnly
     }
 }
 
-// ==================== CanReachDataOperators tests ====================
-
 TEST_F(HybmEntityDefaultTest, CanReachDataOperators_WithSdmaNoSegment)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_CAN_REACH_SDMA);
@@ -1978,16 +1903,12 @@ TEST_F(HybmEntityDefaultTest, CanReachDataOperators_MultipleFlags)
     EXPECT_EQ(static_cast<uint32_t>(opType) & HYBM_DOP_TYPE_SDMA, 0U);
 }
 
-// ==================== GetReservedMemoryPtr 测试 ====================
-
 TEST_F(HybmEntityDefaultTest, GetReservedMemoryPtr_InvalidMemType)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_GET_PTR_INVALID);
     void *ptr = entity.GetReservedMemoryPtr(static_cast<hybm_mem_type>(0xFF));
     EXPECT_EQ(ptr, nullptr);
 }
-
-// ==================== RemoveImported 边界测试 ====================
 
 TEST_F(HybmEntityDefaultTest, RemoveImported_EmptyRanks)
 {
@@ -1997,8 +1918,6 @@ TEST_F(HybmEntityDefaultTest, RemoveImported_EmptyRanks)
     auto ret = entity.RemoveImported(emptyRanks);
     EXPECT_EQ(ret, BM_OK);
 }
-
-// ==================== ExportEntityExchangeInfo 边界测试 ====================
 
 TEST_F(HybmEntityDefaultTest, ExportEntityExchangeInfo_NonTransHbmNull_SkipSegment)
 {
@@ -2018,8 +1937,6 @@ TEST_F(HybmEntityDefaultTest, ExportEntityExchangeInfo_NonTransHbmNull_SkipSegme
     EXPECT_EQ(ret, BM_OK); // should skip hbm segment and return OK
     hybm_export_info_free(&ex);
 }
-
-// ==================== ExportSliceExchangeInfo 边界测试 ====================
 
 TEST_F(HybmEntityDefaultTest, ExportSliceExchangeInfo_SliceNotFoundInSegments)
 {
@@ -2043,15 +1960,12 @@ TEST_F(HybmEntityDefaultTest, ExportSliceExchangeInfo_SliceNotFoundInSegments)
     hybm_export_info_free(&ex);
 }
 
-// ==================== ImportSliceExchangeInfo 边界测试 ====================
-
 TEST_F(HybmEntityDefaultTest, ImportSliceExchangeInfo_DescNull_ReturnError)
 {
     ock::mf::MemEntityDefault entity(TEST_DEVICE_ID_IMPORT_SLICE_DESC_NULL);
     entity.initialized_ = true;
     entity.options_.bmType = HYBM_TYPE_HOST_INITIATE;
 
-    // override SetThreadAclDevice to return OK
     MOCKER_CPP(&ock::mf::MemEntityDefault::SetThreadAclDevice, int32_t(*)(ock::mf::MemEntityDefault *))
         .stubs()
         .will(returnValue(static_cast<int32_t>(BM_OK)));
@@ -2060,8 +1974,6 @@ TEST_F(HybmEntityDefaultTest, ImportSliceExchangeInfo_DescNull_ReturnError)
     auto ret = entity.ImportSliceExchangeInfo(nullptr, 1, addresses, 0);
     EXPECT_NE(ret, BM_OK);
 }
-
-// ==================== ImportForTransport 失败路径 ====================
 
 class FakeTransportManagerPrepareFail : public FakeTransportManager {
 public:

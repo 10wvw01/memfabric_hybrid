@@ -45,7 +45,6 @@ using aclrtGetCurrentContextFunc = int32_t (*)(aclrtContext *);
 using aclrtSetCurrentContextFunc = int32_t (*)(aclrtContext);
 using aclrtGetMemInfoFunc = int32_t (*)(aclrtMemAttr, size_t *, size_t *);
 
-/* Kernel launch */
 using aclrtCreateStreamWithConfigFunc = int32_t (*)(void **, int32_t, uint32_t);
 using aclrtDestroyStreamFunc = int32_t (*)(void *);
 using aclrtBinaryLoadFromFileFunc = int32_t (*)(const char *, aclrtBinaryLoadOptions *, aclrtBinHandle *);
@@ -92,7 +91,6 @@ public:
     static ZResult AclrtSetCurrentContext(aclrtContext ctx);
     static ZResult AclrtGetMemInfo(aclrtMemAttr attr, size_t *freeBytes, size_t *total);
 
-    /* Kernel launch */
     static ZResult AclrtCreateStreamWithConfig(void **stream, int32_t priority, uint32_t flag);
     static ZResult AclrtDestroyStream(void *stream);
     static ZResult AclrtBinaryLoadFromFile(const char *binPath, aclrtBinaryLoadOptions *options,
@@ -143,7 +141,6 @@ private:
     static aclrtSetCurrentContextFunc pAclrtSetCurrentContext;
     static aclrtGetMemInfoFunc pAclrtGetMemInfo;
 
-    /* Kernel launch pointers */
     static aclrtCreateStreamWithConfigFunc pAclrtCreateStreamWithConfig;
     static aclrtDestroyStreamFunc pAclrtDestroyStream;
     static aclrtBinaryLoadFromFileFunc pAclrtBinaryLoadFromFile;

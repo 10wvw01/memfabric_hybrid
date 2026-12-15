@@ -12,9 +12,8 @@
 #ifndef ZBAL_COMM_ALG_SELECTOR_H
 #define ZBAL_COMM_ALG_SELECTOR_H
 
-#include "zbal_comm_host_device_struct.h" /* AicpuCommType / AicpuCommAlg enums */
+#include "zbal_comm_host_device_struct.h"
 
-/* Heuristic thresholds for AllGather algorithm selection. */
 constexpr uint64_t ZBAL_AICPU_ALLGATHER_RING_THRESHOLD = 4 * 1024 * 1024; /* 4 MiB */
 constexpr uint32_t ZBAL_AICPU_ALLGATHER_FULLMESH_RANK = 4;                /* ≤ 4 ranks + small data → FULL_MESH */
 

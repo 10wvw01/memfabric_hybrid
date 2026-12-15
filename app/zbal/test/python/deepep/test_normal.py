@@ -57,7 +57,6 @@ def test_main(
     buffer: zbal.Buffer,
     group: dist.ProcessGroup,
 ):
-    # Settings
     num_tokens, hidden = args.num_tokens, args.hidden
     num_topk, num_experts = args.num_topk, args.num_experts
     num_servers = num_ranks // num_local_ranks
@@ -100,9 +99,7 @@ def test_main(
     )
 
     experts_per_rank = num_experts // num_ranks
-    # Default: random over all experts (original behavior)
     scores = torch.randn((num_tokens, num_experts), dtype=torch.float32, device="npu").abs() + 1
-    # topk_idx = [[0, 1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14, 15], ...]
     topk_idx = torch.zeros((num_tokens, num_topk), dtype=torch.int64, device='npu')
     for t in range(num_tokens):
         start = (t * num_topk) % num_experts
@@ -113,7 +110,6 @@ def test_main(
     rank_idx.masked_fill_(topk_idx == -1, -1)
     inplace_unique(rank_idx, num_ranks)
 
-    # Expert meta
     num_tokens_per_expert = torch.zeros((num_experts,), dtype=torch.int, device="npu")
     for i in range(num_experts):
         num_tokens_per_expert[i] = (topk_idx == i).sum()
@@ -124,7 +120,6 @@ def test_main(
     dist.all_reduce(gbl_num_tokens_per_expert, group=group)
     gbl_num_tokens_per_expert = gbl_num_tokens_per_expert.cpu()
 
-    # Rank layout meta
     num_tokens_per_rank = torch.empty((num_ranks,), dtype=torch.int, device="npu")
     token_idx_in_rank = torch.full((num_ranks, num_tokens), -1, dtype=torch.long, device="npu")
     for i in range(num_ranks):
@@ -163,11 +158,9 @@ def test_main(
         logger.error("[rank %d] happen error: %s", rank, e)
         raise
 
-    # Config
     buffer_size = 256
     config = Config(24, 8, buffer_size)
 
-    # Random data
     x = torch.ones((num_tokens, hidden), dtype=torch.bfloat16, device="npu") * rank
     x_pure_rand = torch.randn((num_tokens, hidden), dtype=torch.bfloat16, device="npu")
     topk_weights = torch.ones((num_tokens, num_topk), dtype=torch.float32, device="npu") * rank
@@ -208,12 +201,11 @@ def test_main(
         cx_float = check_x.float()
         expected_val = float(num_topk) * float(rank) * float(rank)
 
-        # 1. Row uniformity: all hidden dims in a row must be identical
+        # Row uniformity: all hidden dims in a row must be identical
         row_diffs = (cx_float[:, 1:] - cx_float[:, :1]).abs().max(dim=1)[0]
         max_col_diff, bad_idx = row_diffs.max().item(), row_diffs.argmax().item()
         non_uniform = (row_diffs > atol).sum().item()
 
-        # 2. First-column values vs expected
         vals = cx_float[:, 0]
         val_errs = (vals - expected_val).abs()
         max_val_err, worst_row = val_errs.max().item(), val_errs.argmax().item()
@@ -250,7 +242,6 @@ def test_main(
     def dump_dispatch_output(recv_x, put_offset, balance_matrix, focus_row=None):
         dump_send_token_idx(send_token_idx)
 
-        # dump recv_x (2D, skip row-by-row if too many rows)
         if not _skip_2d_dump("recv_x", recv_x, focus_row=focus_row):
             lines = []
             for r in range(recv_x.shape[0]):
@@ -305,7 +296,6 @@ def test_main(
         For the default small test (64 tokens, 8 topk, 2 ranks, 256 experts):
         entries_per_exp_src = 64 * 8 / 2 / 128 = 2 rows per (expert, src_rank).
         """
-        # 1. token count
         local_expert_sum_expected = gbl_num_tokens_per_expert.view(num_ranks, -1)[rank].sum().item()
         if recv_x.shape[0] != local_expert_sum_expected:
             logger.error(f"[rank {rank}] recv_x count {recv_x.shape[0]} != expected {local_expert_sum_expected}")
@@ -321,7 +311,7 @@ def test_main(
         )
         logger.warning(summary_msg)
         print(summary_msg, flush=True)
-        # 2. row uniformity: all hidden dims in a row must be identical
+        # row uniformity: all hidden dims in a row must be identical
         row_diffs = (rx_float[:, 1:] - rx_float[:, :1]).abs().max(dim=1)[0]
         max_col_diff = row_diffs.max().item()
         if max_col_diff >= atol:
@@ -333,7 +323,6 @@ def test_main(
             dump_dispatch_output(recv_x, put_offset, balance_matrix, focus_row=first_bad)
             return False
 
-        # 3. block-based source rank check
         entries_per_exp_src = num_tokens * num_topk // num_ranks // experts_per_rank
         vals = rx_float[:, 0]
         for i in range(0, vals.shape[0], entries_per_exp_src):
@@ -401,7 +390,6 @@ def test_main(
             if local_rank == 0:
                 logger.info(f"[rank {rank}] [testing] Running with {quant_type}, with top-k {num_topk} ...")
             logger.info(f"[rank {rank}] begin running dispatch")
-            # Test dispatch
             dispatch_args = {
                 "x": current_x,
                 "num_tokens_per_rank": ref_num_tokens_per_rank,
@@ -460,7 +448,6 @@ def test_main(
                 assert verify_balance_matrix(recv_x_cpu, put_offset_cpu, balance_matrix_cpu)
             logger.info(f"[rank {rank}] [dispatch] Test passed.")
 
-            # Test combine
             combine_args = {
                 "x": recv_x,
                 "handle": handle,
@@ -501,7 +488,6 @@ def test_main(
         dispatch_bf16_recv_bytes = real_recv_tokens * hidden * 2
         combine_bf16_send_bytes = dispatch_bf16_recv_bytes
 
-        # tuning dispatch
         recv_bytes = dispatch_bf16_recv_bytes / quant_bytes_div[quant_type]
         tune_dispatch_args = {
             "x": current_x,
@@ -539,11 +525,10 @@ def test_main(
             quant_stream.synchronize()
             if quant_type == "mx_fp8_e4m3":
                 recv_x = per_block_cast_back(recv_x_quant_cpu, recv_x_scales_cpu, 32).to("npu")
-            else:  # int8
+            else:
                 recv_x = per_token_cast_back(recv_x_quant_cpu, recv_x_scales_cpu).to("npu")
         else:
             recv_x = recv_x
-        # Tune combine performance
         tune_combine_args = {
             "x": recv_x,
             "handle": handle,
@@ -572,7 +557,6 @@ def test_main(
     test_tuning()
 
 
-# noinspection PyUnboundLocalVariable,PyShadowingNames
 def test_loop(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     redirect_io(local_rank, "./logs")
     rank, num_ranks, group = init_dist(local_rank, num_local_ranks)
@@ -623,7 +607,6 @@ def print_help():
 
 
 if __name__ == "__main__":
-    # Handle -h/--help first, before argparse
     if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
         print_help()
         sys.exit(0)

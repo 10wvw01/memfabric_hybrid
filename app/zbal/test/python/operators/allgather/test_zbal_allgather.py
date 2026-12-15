@@ -116,7 +116,6 @@ def test_allgather(case_list, dist_type, data_op_type):
             data = np.fromfile(f"{current_dir}/golden/{golden_dir}/input_gm_{local_rank}.bin", dtype=data_type)
             in_tensor = torch.from_numpy(data).to(tensor_data_type).npu()
 
-            # test with 2 dimensions
             view_0_dim = 2
 
             if allgather_list:

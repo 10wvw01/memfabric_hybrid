@@ -18,7 +18,6 @@
 
 // Multi-rank batch ABI used by HybmBatchTransfer.
 struct HybmBatchTransferParam {
-    // Rank 级参数
     uint32_t rank_num;                    // 本次操作涉及的远端 Rank 数量
     uint32_t *rank_id_list;               // 远端 Rank ID 列表
     uint32_t *rank_start_idx_list;        // 各 Rank 在 IO 列表中的起始下标
@@ -26,8 +25,7 @@ struct HybmBatchTransferParam {
     ock::mf::ThreadHandle *thread_list;   // 各 Rank 对应的 HCOMM 线程
     ock::mf::ChannelHandle *channel_list; // 各 Rank 对应的 HCOMM 通道
 
-    // IO 级参数
-    uint32_t total_list_num;                         // 本次操作包含的 IO 总数
+    uint32_t total_list_num;                         // transfer_descs 中 IO 描述符的总数，不包括 marker
     ock::mf::HcommBatchTransferDesc *transfer_descs; // Host 已完成地址转换和读写描述符构造
     // 每个 Rank 对应一个完成 marker；为空时仅下发数据。
     ock::mf::HcommBatchTransferDesc *marker_descs;

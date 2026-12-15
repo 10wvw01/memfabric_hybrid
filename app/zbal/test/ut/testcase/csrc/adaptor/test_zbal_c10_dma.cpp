@@ -20,7 +20,6 @@
 #include "zbal_test_constants.h"
 #include "zbal_pytorch_c10_dma.h"
 
-// ====== Test-only bridge: re-declare CachingAllocatorConfig to expose private members ======
 // The original class is defined in zbal_pytorch_c10_dma.cpp inside c10_npu::dma namespace.
 // instance() definition in that TU is the single object; this redeclaration resolves to it.
 namespace c10_npu {
@@ -65,7 +64,6 @@ size_t getConfigSegmentSizeMb()
 } // namespace dma
 } // namespace c10_npu
 
-// ====== Test-only bridge: re-declare DlCannApi to expose private static function pointers ======
 // The real DlCannApi is in dl_cann_api.h (not included in this TU).
 // The static member is defined in dl_cann_api.cpp (linked into the test binary).
 namespace zbal {
@@ -115,7 +113,6 @@ static void setupDmaMallocMock()
     zbal::underapi::DlCannApi::pAclrtGetMemInfo =
         reinterpret_cast<zbal::underapi::aclrtGetMemInfoFunc>(&aclrtGetMemInfo);
 }
-// ====== End test-only bridge ======
 
 // Forward-declare block-level allocator helpers (defined in zbal_pytorch_c10_dma.cpp)
 namespace c10_npu {
@@ -1309,7 +1306,6 @@ TEST_F(TestDMACheckpoint, CheckpointStateRoundtrip)
     ASSERT_NE(p, nullptr);
     dma_end_allocate_to_pool(0, poolId);
 
-    // get checkpoint state
     auto state = getCachingAllocator().getCheckpointState(0, poolId);
     ASSERT_NE(state, nullptr);
 

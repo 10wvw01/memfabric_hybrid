@@ -200,7 +200,7 @@ private:
     uint32_t epWorldSize_{0};
     uint32_t epWorldSizeOriginal_{0};
     int32_t epRankId_{0};
-    uint32_t aivId_{0}; // aiv id
+    uint32_t aivId_{0};
     uint32_t coreNum_{0};
     uint32_t sharedExpertNum_{0};
     uint32_t sharedExpertRankNum_{0};    // 共享专家卡数
@@ -285,10 +285,8 @@ DispatchLowLatency<TemplateTypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR x, GM_ADDR 
     //                                                      |-- magicVal -|- flag --|- addr[RankSize] -|
     // 1 MB meta space is reserved, and reverse offset 50 KB is used to write the cleared synchronization flag.
 
-    // Change addrOffset Calculation
     GM_ADDR meta_addr_gm = reinterpret_cast<__gm__ uint8_t *>(comm->myAddressExchangeGva);
     addrOffset_ = (meta_addr_gm - (GM_ADDR)(metaAddr));
-    // metaInfo_gva_gm = (GM_ADDR)(metaAddr) + addrOffset_;
     metaInfo_gva_gm = (GM_ADDR)(metaAddr) + addrOffset_ + 32 * KB_SIZE;
 
     statusDataSpaceGm_ = (GM_ADDR)(metaInfo_gva_gm);
@@ -318,14 +316,13 @@ DispatchLowLatency<TemplateTypeFunc>::Init(GM_ADDR metaAddr, GM_ADDR x, GM_ADDR 
     tpipe_->InitBuffer(tBuf, UB_32B_ALIGN);
     LocalTensor<int32_t> tempLocal = tBuf.Get<int32_t>();
     tempLocal(0) = 1;
-    // 使用atomic方式实现+1
     AscendC::SetAtomicAdd<int32_t>();
     AscendC::SetFlag<HardEvent::S_MTE3>(EVENT_ID0);
-    AscendC::WaitFlag<HardEvent::S_MTE3>(EVENT_ID0); // 等待SetValue完成
+    AscendC::WaitFlag<HardEvent::S_MTE3>(EVENT_ID0);
     DataCopy(magicValTensor_, tempLocal, FLAG_CNT_ALIGN);
     AscendC::SetAtomicNone();
     AscendC::SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
-    AscendC::WaitFlag<HardEvent::MTE3_S>(EVENT_ID0); // 等待SetValue完成
+    AscendC::WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
     magicVal_ = magicValTensor_.GetValue(0);
     PipeBarrier<PIPE_ALL>();
     exp_flag = (float)magicVal_;
@@ -481,8 +478,8 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::SplitToCore(uint32_
                                                                          uint32_t &startTokenId, uint32_t &endTokenId,
                                                                          uint32_t &sendTokenNum, bool isFront)
 {
-    sendTokenNum = curSendCnt / curUseAivNum;               // 每个aiv需要发送的token数(也可以是其他数)
-    uint32_t remainderTokenNum = curSendCnt % curUseAivNum; // 余数
+    sendTokenNum = curSendCnt / curUseAivNum; // 每个aiv需要发送的token数(也可以是其他数)
+    uint32_t remainderTokenNum = curSendCnt % curUseAivNum;
     uint32_t newAivId;
     if (isFront) {
         newAivId = aivId_;
@@ -564,7 +561,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::LocalLayout()
     Duplicate<int32_t>(sendCountLt, 0, moeExpertNum_);
     PipeBarrier<PIPE_V>();
 
-    // get expertIds first
     DataCopyExtParams expertIdsCntParams = {1U, static_cast<uint32_t>(expertIdsCnt_ * sizeof(uint32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> expertIdsCntCopyPadParams{false, 0U, 0U, 0U};
 
@@ -574,7 +570,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::LocalLayout()
     // 同时将自己的 outputTensorAddr 放在自己的 metaInfo 对应的位置 (只用最后一个核心放一下)
     PutShareAddr();
 
-    // 分核
     sendToMoeExpTokenCnt_ = axisBS_ * axisK_;
     uint32_t startTokenId, endTokenId, sendTokenNum; // 每个aiv发送时的起始rankid
     SplitToCore(sendToMoeExpTokenCnt_, moeUsedAivNum_, startTokenId, endTokenId, sendTokenNum);
@@ -720,7 +715,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::WaitNotify()
         return;
     }
 
-    // Reload recvDataTensor
     recvDataAlignLen_ = Ceil(moeExpertNum_ * epWorldSize_ * sizeof(int32_t), UB_ALIGN_SIZE) * UB_ALIGN_SIZE;
     tpipe_->InitBuffer(recvDataBuf_, recvDataAlignLen_);
 
@@ -741,7 +735,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::WaitNotify()
 
         DataCopyPad(sendCountsGlobal[rank * moeExpertNum_], recvTokenLt, copyParams);
 
-        // build local expertTokenNum
         if (rank == epRankId_) {
             BuildExpertTokenNums(recvTokenLt);
         }
@@ -783,7 +776,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::ReorderRecvDataOutp
 
     SyncFunc<AscendC::HardEvent::V_S>();
     SyncFunc<AscendC::HardEvent::MTE2_S>();
-    // 对recv_data进行转置
     int32_t prefixSum = 0; // 每卡求前缀和，调整为偏移，起始偏移从0开始
     for (uint32_t expId = startExpId; expId < endExpId; ++expId) {
         for (uint32_t srcRank = 0; srcRank < epWorldSize_; ++srcRank) {
@@ -793,7 +785,7 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::ReorderRecvDataOutp
             int32_t curRecvCount = recvDataTensor_(pairIdx);
             prefixSum += curRecvCount; // 先累加再更新前缀，这样就是Count不是Offset
             // 后面是用Offset的时候需要从0开始取
-            transLt(index) = isCumSum ? prefixSum : curRecvCount; // 根据是否需要前缀和进行填充
+            transLt(index) = isCumSum ? prefixSum : curRecvCount;
         }
     }
     PipeBarrier<PIPE_ALL>();
@@ -853,7 +845,6 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::SendToMoeExpert()
         return;
     }
 
-    // 从 metaInfo 里获取一下交换的地址
     GetShareAddr();
     PipeBarrier<PIPE_ALL>();
 
@@ -909,7 +900,7 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::SendToMoeExpert()
                 QuantDynamicMx();
                 xOutQueue_.EnQue(xOutTensor_);
                 xOutTensor_ = xOutQueue_.DeQue<ExpandXOutType>();
-                DataCopyPad(dstWinGMTensor, xOutTensor_, expandXCopyParams_); // 拷贝token
+                DataCopyPad(dstWinGMTensor, xOutTensor_, expandXCopyParams_);
                 GlobalTensor<uint8_t> dstScaleU8GT;
                 dstScaleU8GT.SetGlobalBuffer(
                     (__gm__ uint8_t *)(dstScalePtr + scaleBytesPerToken_ * (dstExpertOffset + curExpertCnt)));
@@ -919,7 +910,7 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::SendToMoeExpert()
                 QuantProcess();
                 xOutQueue_.EnQue(xOutTensor_);
                 xOutTensor_ = xOutQueue_.DeQue<ExpandXOutType>();
-                DataCopyPad(dstWinGMTensor, xOutTensor_, expandXCopyParams_); // 拷贝token
+                DataCopyPad(dstWinGMTensor, xOutTensor_, expandXCopyParams_);
                 dstScaleGMTensor.SetGlobalBuffer(
                     (__gm__ float *)(dstScalePtr + sizeof(float) * (dstExpertOffset + curExpertCnt)));
                 LocalTensor<float> xOutFp32Tensor = xOutTensor_.template ReinterpretCast<float>();
@@ -991,11 +982,9 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::SendToSharedExpert(
             DataCopyPad(xTmpTensor_, xGMTensor_[tokenIndex * axisH_], expandXCopyParams_, copyPadExtParams);
             xQueue_.EnQue(xTmpTensor_);
             xTmpTensor_ = xQueue_.DeQue<ExpandXOutType>();
-            // 如果自己 --> 直接 output
             if (isShareExpertRankFlag_) {
                 DataCopy(dstWinGMTensor[tokenIndex * axisH_], xTmpTensor_, axisH_);
             } else {
-                // 否则发到对端对应位置上
                 DataCopy(dstWinGMTensor[(tokenIndex - preCnt) * axisH_], xTmpTensor_, axisH_); // 约束对齐
             }
             xQueue_.FreeTensor<ExpandXOutType>(xTmpTensor_);
@@ -1211,7 +1200,7 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::CleanUp()
 template<TemplateTypeClass>
 __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::Process()
 {
-    if ASCEND_IS_AIV { // 全aiv处理
+    if ASCEND_IS_AIV {
 #ifdef ZBAL_ASCEND_NPU_A5
         AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
         ResetNotifyData();
@@ -1228,9 +1217,9 @@ __aicore__ inline void DispatchLowLatency<TemplateTypeFunc>::Process()
 #ifdef ZBAL_ASCEND_NPU_A5
         // Drain this core's MTE3 window writes; NotifyWritesDone publishes only after they land
         PipeBarrier<PIPE_ALL>();
-        SyncAll<true>();    // Every local core must finish before publishing completion.
-        NotifyWritesDone(); // Publish this rank's writes-done flag to assigned peers
-        WaitWritesDone();   // Wait for all peers' writes-done before the kernel exits
+        SyncAll<true>(); // Every local core must finish before publishing completion.
+        NotifyWritesDone();
+        WaitWritesDone();
 #else
         CleanUp();
 #endif

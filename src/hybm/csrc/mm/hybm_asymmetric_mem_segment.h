@@ -48,7 +48,6 @@ struct HbmExportDeviceInfo {
     uint32_t rankId{0};
     uint32_t devicePhyId{0};
 
-    // Padding to make total size UNIFIED_EXCHANGE_SEG_INFO_SIZE(192) bytes
     char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 36]{};
 };
 static_assert(sizeof(HbmExportDeviceInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
@@ -73,7 +72,6 @@ struct UserSliceExportInfo {
     // DRAM/非 shared 恒为全零
     char name[USER_HBM_NAME_MAX_LEN]{};
 
-    // Padding to make total size UNIFIED_EXCHANGE_SEG_INFO_SIZE(192) bytes
     char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 181]{};
 };
 static_assert(sizeof(UserSliceExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE, "UserSliceExportInfo must be 192 bytes");
@@ -121,12 +119,11 @@ private:
     // 幂等查找：已导入过（白名单重试/命令重放）时返回既有 slice，避免重复映射与重复计数
     MemSlicePtr FindReusableImport(uint64_t expectGva) noexcept;
     Result EnsurePeerAccess(uint32_t remotePhyId) noexcept;
-    void ReleaseHostMapping(uint64_t hostVa) noexcept; // HalHostUnregisterEx 封装
+    void ReleaseHostMapping(uint64_t hostVa) noexcept;
     void RollbackImportedSlices(const std::vector<MemSlicePtr> &slices) noexcept;
     void RemoveSliceInfo(const uint32_t rankId) noexcept;
     bool ResolveRemoteGva(uint64_t gva, uint64_t &lva) override;
 
-    // ===== IPC/VMM 双路径共享 helper：分流点集中在以下函数，业务函数只感知 name 类型 =====
     Result UserMemExportName(const void *ptr, uint64_t len, char *name) noexcept;
     Result ExportVmmShareName(const void *ptr, char *name) noexcept;
     Result UserMemSetSuperPodPid(const char *name, uint32_t sdid, uint32_t pid) noexcept;

@@ -18,10 +18,8 @@ def main():
     bm_inited = False
     try:
         cfg = bm.BmConfig()
-        # initialize the big memory pool.
         assert bm.initialize(STORE_URL, WORLD_SIZE, DEVICE_ID, cfg) == 0, "bm.initialize failed"
         bm_inited = True
-        # register DRAM in the big memory pool.
         handle = bm.create2(
             id=0,
             local_dram_size=0,
@@ -30,12 +28,9 @@ def main():
             max_hbm_size=ONE_GIB,
             data_op_type=bm.BmDataOpType.SDMA,
         )
-        # join the big memory pool.
         assert handle.join() == 0, "join failed"
-        # get the GVA of the host contribution in the pool.
         npu_gva = handle.peer_rank_ptr(0, bm.BmMemType.DEVICE)
         assert npu_gva != 0, "peer_rank_ptr(HOST) returned 0"
-        # copy data from host to pool (H2G) and from pool to host (G2H)
         use_external_stream_flag = 4
         for n in COPY_BYTES:
             src = torch.arange(n // 4, dtype=torch.int32, device="npu").contiguous()
@@ -64,7 +59,6 @@ def main():
             ), "copy_data G2L failed"
             torch.npu.current_stream().synchronize()
             assert torch.equal(dst, src), "copy round-trip mismatch"
-        # leave the big memory pool.
         assert handle.leave() == 0, "leave failed"
         assert mf.get_last_err_msg() == "", mf.get_last_err_msg()
         handle.destroy()

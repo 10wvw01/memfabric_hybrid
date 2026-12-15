@@ -306,7 +306,6 @@ int32_t ServerConnect(smem_acc_server_t server, const char *peerIp, uint16_t por
     native.version = request->version;
     native.reconnect = static_cast<int8_t>(request->reconnect);
     native.rankId = request->rank_id;
-    // CreateParser also registers the port-to-parser mapping used by ConnectToPeerServer.
     auto parser =
         mf::SocketAddressParserMgr::getInstance().CreateParser(std::string(peerIp) + ":" + std::to_string(port));
     if (parser == nullptr) {

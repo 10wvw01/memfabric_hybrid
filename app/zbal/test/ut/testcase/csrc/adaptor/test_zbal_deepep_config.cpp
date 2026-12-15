@@ -18,8 +18,6 @@
 
 using namespace zbal::adaptor::deep_ep;
 
-/* ==================== get_low_latency_rdma_size_hint ==================== */
-
 TEST(TestDeepEPConfig, LowLatencyRdmaSizeHintReturnsFirstParam)
 {
     EXPECT_EQ(get_low_latency_rdma_size_hint(ZBAL_UT_NUM_100, ZBAL_UT_NUM_512, ZBAL_UT_NUM_4, ZBAL_UT_NUM_8),
@@ -30,25 +28,19 @@ TEST(TestDeepEPConfig, LowLatencyRdmaSizeHintReturnsFirstParam)
               ZBAL_UT_SIZE_1KB);
 }
 
-/* ==================== get_value_from_env ==================== */
-
 TEST(TestDeepEPConfig, GetValueFromEnv)
 {
     const char *VAR = "ZBAL_DEEEEP_TEST_VAR";
 
-    // env not set → returns default
     unsetenv(VAR);
     EXPECT_EQ(get_value_from_env(VAR, ZBAL_UT_NUM_42), ZBAL_UT_NUM_42);
 
-    // valid numeric → returns parsed value
     setenv(VAR, "123", 1);
     EXPECT_EQ(get_value_from_env(VAR, ZBAL_UT_NUM_42), ZBAL_UT_NUM_123);
 
-    // zero
     setenv(VAR, "0", 1);
     EXPECT_EQ(get_value_from_env(VAR, ZBAL_UT_NUM_42), 0u);
 
-    // negative / non-digit leading / empty / non-numeric / trailing → all return default
     const char *rejected[] = {"-99", "  100", "", "abc123", "42abc"};
     for (const auto &s : rejected) {
         setenv(VAR, s, 1);
@@ -56,8 +48,6 @@ TEST(TestDeepEPConfig, GetValueFromEnv)
     }
     unsetenv(VAR);
 }
-
-/* ==================== Config struct ==================== */
 
 TEST(TestDeepEPConfig, ConfigConstructor)
 {

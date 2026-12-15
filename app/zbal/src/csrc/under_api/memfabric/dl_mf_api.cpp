@@ -64,14 +64,12 @@ ZResult DlMfApi::LoadLibrary(const std::string &libDirPath)
         return Z_FILE_NOT_FOUND;
     }
 
-    /* dlopen library */
     gMfSmemHandle = dlopen(realPath.c_str(), RTLD_NOW | RTLD_NODELETE);
     if (gMfSmemHandle == nullptr) {
         ZBAL_LOG_ERROR("Failed to open library [" << realPath << "], error: " << dlerror());
         return Z_DL_OPEN_LIB_FAILED;
     }
 
-    /* load sym */
     DL_LOAD_SYM(gMfSmemInit, mfSmemInitFunc, gMfSmemHandle, "smem_init");
     DL_LOAD_SYM(gMfSmemCreateConfigStore, mfSmemCreateConfigStoreFunc, gMfSmemHandle, "smem_create_config_store");
     DL_LOAD_SYM(gMfSmemSetExternLogger, mfSmemSetExternLoggerFunc, gMfSmemHandle, "smem_set_extern_logger");

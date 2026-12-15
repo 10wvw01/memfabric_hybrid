@@ -57,10 +57,7 @@ else ()
     add_subdirectory(operators/npu/)
 endif ()
 
-# we seperated those files for ut with different modules
-
 if (NOT DISABLE_ADAPTOR_COMPILE)
-    # PyTorch adaptor
     message(STATUS "app/zbal: [adaptor] compile module...")
     file(GLOB_RECURSE PYTORCH_ADAPTOR_SRCS ${ZBAL_SRC_DIR}/csrc/adaptor/pytorch_npu/*.cpp)
     add_library(pytorch_adaptor_objects OBJECT ${PYTORCH_ADAPTOR_SRCS})
@@ -70,12 +67,10 @@ if (NOT DISABLE_ADAPTOR_COMPILE)
     )
 endif ()
 
-# deepep adaptor objects
 file(GLOB_RECURSE DEEPEP_ADAPTOR_SRCS ${ZBAL_SRC_DIR}/csrc/adaptor/deepep/*.cpp)
 add_library(deepep_adaptor_objects OBJECT ${DEEPEP_ADAPTOR_SRCS})
 target_compile_options(deepep_adaptor_objects PRIVATE -fPIC)
 
-# boostrap objects
 file(GLOB_RECURSE BOOSTRAP_SRCS
         ${ZBAL_SRC_DIR}/csrc/bootstrap/*.cpp
         ${ZBAL_SRC_DIR}/csrc/bootstrap/memory/*.cpp
@@ -83,7 +78,6 @@ file(GLOB_RECURSE BOOSTRAP_SRCS
 add_library(boostrap_objects OBJECT ${BOOSTRAP_SRCS})
 target_compile_options(boostrap_objects PRIVATE -fPIC)
 
-# operators objects
 file(GLOB OPERATORS_SRC
         ${ZBAL_SRC_DIR}/csrc/operators/*.cpp
         ${ZBAL_SRC_DIR}/csrc/operators/npu/*.cpp)
@@ -97,7 +91,6 @@ add_library(operators_objects OBJECT ${OPERATORS_SRC})
 target_link_libraries(operators_objects PRIVATE zbal_kernel) # link not work on object, only for compile pass
 target_compile_options(operators_objects PRIVATE -fPIC)
 
-# common objects
 file(GLOB_RECURSE COMMON_SRCS
         ${ZBAL_SRC_DIR}/csrc/common/*.cpp)
 add_library(common_objects OBJECT ${COMMON_SRCS})
@@ -105,28 +98,24 @@ target_compile_options(common_objects PRIVATE -fPIC)
 
 if (NOT DISABLE_ALLOCATOR_COMPILE)
     message(STATUS "app/zbal: [allocator]: compile module...")
-    # memory allocator objects
     file(GLOB_RECURSE ALLOCATOR_SRCS
             ${ZBAL_SRC_DIR}/csrc/sma/*.cpp)
     add_library(allocator_objects OBJECT ${ALLOCATOR_SRCS})
     target_compile_options(allocator_objects PRIVATE -fPIC)
 endif ()
 
-# under api objects
 file(GLOB_RECURSE UNDER_API_SRCS
         ${ZBAL_SRC_DIR}/csrc/under_api/cann/*.cpp
         ${ZBAL_SRC_DIR}/csrc/under_api/memfabric/*.cpp)
 add_library(under_api_objects OBJECT ${UNDER_API_SRCS})
 target_compile_options(under_api_objects PRIVATE -fPIC)
 
-# zbal objects
 file(GLOB ZBAL_SRCS
         ${ZBAL_SRC_DIR}/csrc/*.cpp)
 list(FILTER ZBAL_SRCS EXCLUDE REGEX "zbal_pybind\\.cpp")
 add_library(zbal_objects OBJECT ${ZBAL_SRCS})
 target_compile_options(zbal_objects PRIVATE -fPIC)
 
-# static lib
 add_library(zbal_static STATIC $<TARGET_OBJECTS:boostrap_objects>
         $<TARGET_OBJECTS:operators_objects>
         $<TARGET_OBJECTS:common_objects>
@@ -146,7 +135,6 @@ set_target_properties(zbal_static PROPERTIES OUTPUT_NAME "zbal_core")
 
 if (NOT DISABLE_SHARE_COMPILE)
     message(STATUS "app/zbal: [share]: compile module...")
-    # shared lib
     add_library(zbal_shared SHARED $<TARGET_OBJECTS:boostrap_objects>
             $<TARGET_OBJECTS:operators_objects>
             $<TARGET_OBJECTS:common_objects>
@@ -174,15 +162,12 @@ endif ()
 
 set(TARGET_INSTALL_DIR ${PROJECT_OUTPUT_PATH}/app/)
 
-#install
 file(GLOB HEADER_FILES ${ZBAL_BASE_DIR}/src/include/*.h)
 
 message(STATUS "app/zbal: [install] header files = ${HEADER_FILES}")
 
-#install head files
 install(FILES ${HEADER_FILES} DESTINATION ${TARGET_INSTALL_DIR}/zbal/include)
 
-# install shared
 if (NOT DISABLE_SHARE_COMPILE)
     install(TARGETS zbal_shared
             LIBRARY DESTINATION ${TARGET_INSTALL_DIR}/zbal/lib64
@@ -190,7 +175,6 @@ if (NOT DISABLE_SHARE_COMPILE)
     )
 endif ()
 
-# install archive
 install(TARGETS zbal_static
         ARCHIVE DESTINATION ${TARGET_INSTALL_DIR}/zbal/lib64
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE

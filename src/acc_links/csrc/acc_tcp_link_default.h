@@ -110,7 +110,7 @@ public:
                 result = SocketSendNoSignal(fd_, data, remain);
                 if (UNLIKELY(result < 0)) {
                     auto errorNumber = errno;
-                    if (errorNumber == EINTR) { /* interrupted */
+                    if (errorNumber == EINTR) {
                         continue;
                     }
                     LOG_WARN("Unable to send data to " << ipPort_ << ", reason " << errorNumber);
@@ -191,7 +191,7 @@ public:
                 result = ::recv(fd_, data, remain, 0);
                 if (UNLIKELY(result < 0)) {
                     auto errorNumber = errno;
-                    if (errorNumber == EINTR) { /* interrupted */
+                    if (errorNumber == EINTR) {
                         continue;
                     }
                     LOG_WARN("Unable to read data from " << ipPort_ << ", reason " << errorNumber);
@@ -200,7 +200,7 @@ public:
                     }
                     return -errorNumber;
                 }
-                if (result == 0) { // link down
+                if (result == 0) {
                     return ACC_LINK_ERROR;
                 }
             } else {
@@ -273,13 +273,13 @@ public:
 
         while (true) {
             auto result = ::poll(&pfd, 1, timeoutInMs);
-            if (result < 0 && errno == EINTR) { /* interrupted */
+            if (result < 0 && errno == EINTR) {
                 continue;
-            } else if (result == 0) { /* timeout */
+            } else if (result == 0) {
                 return ACC_TIMEOUT;
-            } else if (result > 0) { /* poll active fd */
+            } else if (result > 0) {
                 return ACC_OK;
-            } else { /* error */
+            } else {
                 return ACC_ERROR;
             }
         }
@@ -434,7 +434,7 @@ protected:
             return ACC_LINK_ERROR;
         }
 
-        if (errorNumber == EAGAIN || errorNumber == EPIPE) { /* send buff is full not send */
+        if (errorNumber == EAGAIN || errorNumber == EPIPE) {
             return ACC_LINK_EAGAIN;
         }
 
@@ -444,8 +444,8 @@ protected:
 
     AccMsgHeader header_{};          /* header to be received / parsed for worker polling only */
     AccDataBufferPtr data_{nullptr}; /* data being received / parsed for worker polling only */
-    SSL *ssl_ = nullptr;             /* ssl link ptr */
-    uint32_t workerIndex_ = 0;       /* attached to which worker */
+    SSL *ssl_ = nullptr;
+    uint32_t workerIndex_ = 0;
     AccTcpWorker *worker_ = nullptr;
 
     friend class AccTcpWorker;

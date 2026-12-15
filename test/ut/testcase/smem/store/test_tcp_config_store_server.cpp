@@ -64,7 +64,6 @@ public:
     /* Callbacks for Get — set to override default behavior */
     std::function<StoreErrorCode(const std::string &, std::vector<uint8_t> &)> onGet;
 
-    /* Pre-programmed defaults */
     StoreErrorCode getResult = NOT_EXIST;
     StoreErrorCode putResult = SUCCESS;
     StoreErrorCode deleteResult = SUCCESS;
@@ -156,7 +155,6 @@ public:
     void UnInitialize() override {}
 };
 
-// 统计子串出现次数（用于校验 unstableLinks 封顶后的条目数）
 size_t CountOccurrences(const std::string &text, const std::string &sub)
 {
     size_t count = 0;
@@ -218,7 +216,6 @@ protected:
         return record;
     }
 
-    /* 统计某 key 被删除的次数 */
     size_t CountDelete(const std::string &key)
     {
         return mockBackend_ == nullptr ? 0U
@@ -337,11 +334,9 @@ TEST_F(AccStoreServerTest, UnobservableDeltaClampedBySilenceDuration)
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(100U, 200U, 1000), 100U);
     /* 超过静默时长被封顶：快照 0→5000ms（worker 长时间饥饿），静默 1000ms → 扣除封顶 1000ms */
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(0U, 5000U, 1000), 1000U);
-    /* 快照差为 0：无可扣除窗口 */
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(100U, 100U, 1000), 0U);
     /* 快照回绕/负差（cur < prev）：按 0 处理，不得产生无符号下溢 */
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(500U, 100U, 1000), 0U);
-    /* 静默时长非正（时刻未前进）：扣除为 0 */
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(0U, 5000U, 0), 0U);
     EXPECT_EQ(AccStoreServer::ClampUnobservableDeltaMs(0U, 5000U, -5), 0U);
 }
@@ -399,7 +394,6 @@ TEST_F(AccStoreServerTest, HeartbeatTimeoutOneArgHandlerRestoresReasonAndKeepsPe
     EXPECT_EQ(server->aliveRankSet_.size(), 0U);
     /* 还原为 HEARTBEAT_TIMEOUT：不得删除持久化存活名单 */
     EXPECT_EQ(std::count(distRaw->deletedKeys.begin(), distRaw->deletedKeys.end(), KEY_ALIVE_RANK_LIST), 0);
-    /* 预置标记已被消费，不会残留误标后续真实断链 */
     EXPECT_EQ(server->heartbeatTimeoutLinkIds_.count(0U), 0U);
 }
 
@@ -426,7 +420,6 @@ TEST_F(AccStoreServerTest, RealTcpBrokenNotMisjudgedByStaleHeartbeatMarker)
     std::thread worker([&server, &link] { server->LinkBrokenHandler(link); });
     worker.join();
 
-    /* 真实断链须清理持久化名单 */
     EXPECT_GT(std::count(distRaw->deletedKeys.begin(), distRaw->deletedKeys.end(), KEY_ALIVE_RANK_LIST), 0);
 }
 
@@ -611,7 +604,6 @@ TEST_F(AccStoreServerTest, HeartbeatCheckerExpiryDeductsUnobservableAndSkipsPers
     std::lock_guard<std::mutex> guard{server_->heartBeatMutex_};
     EXPECT_EQ(server_->heartBeatMap_.count(0U), 0U);
     EXPECT_EQ(server_->heartBeatMap_.count(1U), 1U);
-    /* 心跳超时剔除链路后不得删除持久化存活名单 */
     EXPECT_EQ(CountDelete(KEY_ALIVE_RANK_LIST), 0U);
 }
 
@@ -652,7 +644,6 @@ TEST_F(AccStoreServerTest, HeartbeatCheckerDeductsInjectedUnobservableMs)
     std::lock_guard<std::mutex> guard{server_->heartBeatMutex_};
     EXPECT_EQ(server_->heartBeatMap_.count(0U), 1U); // 61s 那条因扣除而豁免，必须保留
     EXPECT_EQ(server_->heartBeatMap_.count(2U), 0U);
-    /* 心跳超时路径不得删除持久化存活名单 */
     EXPECT_EQ(CountDelete(KEY_ALIVE_RANK_LIST), 0U);
 }
 
@@ -884,7 +875,6 @@ TEST_F(AccStoreServerTest, ClusterStatusJsonReflectsStateAndSets)
     gm.links_[1 * K_WORLD_SIZE + 0] = LINK_CONNECTED;
 
     const std::string json = server_->GetClusterStatusJson();
-    /* 状态机/规模/端点与集合字段 */
     EXPECT_NE(json.find("\"state\":\"SS_NORMAL\""), std::string::npos);
     EXPECT_NE(json.find("\"worldSize\":4"), std::string::npos);
     EXPECT_NE(json.find("\"listen\":\"127.0.0.1:0\""), std::string::npos);
@@ -940,7 +930,6 @@ TEST_F(AccStoreServerTest, ClusterStatusReportsRoleAndExcludesPrunedPairs)
     gm.rankRole_[K_RANK_TWO] = SMEM_GROUP_RANK_ROLE_PROVIDER;
 
     const std::string json = server_->GetClusterStatusJson();
-    /* 现场直接可见谁是 Proxy */
     EXPECT_NE(json.find("{\"rank\":0,\"state\":\"RANK_ACTIVE\",\"role\":\"proxy\"}"), std::string::npos);
     EXPECT_NE(json.find("{\"rank\":1,\"state\":\"RANK_ACTIVE\",\"role\":\"proxy\"}"), std::string::npos);
     EXPECT_NE(json.find("{\"rank\":2,\"state\":\"RANK_ACTIVE\",\"role\":\"provider\"}"), std::string::npos);

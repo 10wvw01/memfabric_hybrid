@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
 */
 #pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers" // ignore pybind11 warning
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 #include <algorithm>
 #include <iostream>

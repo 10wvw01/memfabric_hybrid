@@ -24,7 +24,6 @@
 namespace ock {
 namespace mf {
 
-// 批量拷贝分组使用的 groupMap 类型，与 ExtOptions::groupMap 保持一致。
 using CopyGroupMap = std::unordered_map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>, PairHash, PairEqual>;
 
 // GVA 窗口 rank 解析：缓存上一个命中的窗口，连续地址只需一次除法。

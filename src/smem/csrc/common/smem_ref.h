@@ -30,7 +30,6 @@ public:
 
     inline void DecreaseRef()
     {
-        // delete itself if reference count equal to 0
         if (__sync_sub_and_fetch(&mRefCount, 1) == 0) {
             delete this;
         }
@@ -43,14 +42,10 @@ protected:
 template<typename T>
 class SmRef {
 public:
-    // constructor
     SmRef() noexcept = default;
 
-    // fix: can't be explicit
     SmRef(T *newObj) noexcept
     {
-        // if new obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (newObj != nullptr) {
             newObj->IncreaseRef();
             mObj = newObj;
@@ -59,21 +54,14 @@ public:
 
     SmRef(const SmRef<T> &other) noexcept
     {
-        // if other's obj is not null, increase reference count and assign to mObj
-        // else nothing need to do as mObj is nullptr by default
         if (other.mObj != nullptr) {
             other.mObj->IncreaseRef();
             mObj = other.mObj;
         }
     }
 
-    SmRef(SmRef<T> &&other) noexcept : mObj(std::__exchange(other.mObj, nullptr))
-    {
-        // move constructor
-        // since this mObj is null, just exchange
-    }
+    SmRef(SmRef<T> &&other) noexcept : mObj(std::__exchange(other.mObj, nullptr)) {}
 
-    // de-constructor
     ~SmRef()
     {
         if (mObj != nullptr) {
@@ -81,7 +69,6 @@ public:
         }
     }
 
-    // operator =
     inline SmRef<T> &operator=(T *newObj)
     {
         this->Set(newObj);
@@ -108,7 +95,6 @@ public:
         return *this;
     }
 
-    // equal operator
     inline bool operator==(const SmRef<T> &other) const
     {
         return mObj == other.mObj;
@@ -129,7 +115,6 @@ public:
         return mObj != other;
     }
 
-    // get operator and set
     inline T *operator->() const
     {
         return mObj;

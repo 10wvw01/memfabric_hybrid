@@ -68,7 +68,6 @@ typedef void *hybm_mem_slice_t;
 #define HYBM_ENTITY_ID_TRANS_BASE   (HYBM_ENTITY_ID_SEGMENT_SIZE * 2U)
 #define HYBM_ENTITY_ID_OFFLOAD_BASE (HYBM_ENTITY_ID_SEGMENT_SIZE * 3U)
 
-/* error code define */
 #define BM_OK                 (0)
 #define BM_ERROR              (-1)
 #define BM_INVALID_PARAM      (-2)
@@ -89,9 +88,9 @@ typedef void *hybm_mem_slice_t;
  * @brief Determine whether the IO initiator is on the host or the device.
  */
 typedef enum {
-    HYBM_TYPE_AI_CORE_INITIATE = 0, // AI core
-    HYBM_TYPE_HOST_INITIATE,        // Host
-    HYBM_TYPE_AICPU_INITIATE,       // AICPU
+    HYBM_TYPE_AI_CORE_INITIATE = 0,
+    HYBM_TYPE_HOST_INITIATE,
+    HYBM_TYPE_AICPU_INITIATE,
     HYBM_TYPE_BUTT
 } hybm_type;
 

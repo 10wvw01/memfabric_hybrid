@@ -26,7 +26,6 @@ def _read_build_version_info():
 
 
 try:
-    # check pta version against the build-time version recorded in the bundled VERSION file
     build_info = _read_build_version_info()
     exp_torch_npu_version = build_info.get("pta (torch_npu) version")
     if not exp_torch_npu_version:
@@ -37,7 +36,6 @@ try:
     if cur_major != exp_major or cur_minor != exp_minor:
         raise ValueError(f"[ERROR] Expect torch_npu version {exp_torch_npu_version} but found {cur_torch_npu_version}")
 
-    # check cann version
     ascend_home_path = os.environ.get("ASCEND_HOME_PATH", "un-defined env ASCEND_HOME_PATH")
     runtime_version_file = f"{ascend_home_path}/share/info/runtime/version.info"
     version_line = next((line.strip() for line in open(runtime_version_file) if 'Version=' in line), None)
@@ -49,7 +47,6 @@ except Exception as e:
     logger.exception(f"[ERROR] zbal init module failed: {e}")
     raise e
 
-# ---- Load the chip-variant pybind backend (one wheel bundles zbal_a3 / zbal_a5) ----
 # The variant matching the local chip is imported and aliased under the legacy `zbal.zbal`
 # namespace, so existing `zbal.zbal` / `zbal.zbal.<submodule>` import paths keep working.
 

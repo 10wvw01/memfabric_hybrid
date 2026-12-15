@@ -24,12 +24,7 @@
 
 namespace ock {
 namespace mf {
-enum class ImportEntryKind : uint8_t {
-    PeerSlice = 0, // 表示普通需要连接的对端
-    ProviderPool,  // 表示导入的是一个 provider
-    IgnoredProxy,  // 表示导入的是需要忽略的 proxy
-    Max
-};
+enum class ImportEntryKind : uint8_t { PeerSlice = 0, ProviderPool, IgnoredProxy, Max };
 
 struct TransportExtraInfo {
     uint32_t rankId;
@@ -49,14 +44,10 @@ struct MemSliceStatus {
 
 class MemSegment {
 public:
-    // DRAM segment implementation selected from the deployment form and device capabilities
     enum class DramSegmentKind : uint8_t { ConnBased, HostShm, Vmm };
 
     static MemSegmentPtr Create(const MemSegmentOptions &options, int entityId);
 
-    // Pure decision helpers (no member state), unit-testable:
-    //  - SelectDramSegmentKind: host-shm takes precedence, then proxy, then VMM capability
-    //  - IsVmmSupported: GVA v4 + 910C/950 + no shmFd + no host TCP/RDMA + (no device transport or SDMA mixed)
     static DramSegmentKind SelectDramSegmentKind(const MemSegmentOptions &options, AscendSocType socType) noexcept;
     static bool IsVmmSupported(const MemSegmentOptions &options, AscendSocType socType) noexcept;
 
@@ -73,38 +64,18 @@ public:
     explicit MemSegment(const MemSegmentOptions &options, int eid) : options_{options}, entityId_{eid} {}
     virtual ~MemSegment() = default;
 
-    /*
-     * Validate options
-     * @return 0 if ok
-     */
     virtual Result ValidateOptions() noexcept = 0;
 
     virtual Result ReserveMemorySpace(void **address) noexcept = 0;
 
     virtual Result UnReserveMemorySpace() noexcept = 0;
 
-    /*
-     * Allocate memory according to segType
-     * @return 0 if successful
-     */
     virtual Result AllocLocalMemory(uint64_t size, MemSlicePtr &slice) noexcept = 0;
 
-    /*
-     * register memory according to segType
-     * @return 0 if successful
-     */
     virtual Result RegisterMemory(const void *addr, uint64_t size, MemSlicePtr &slice) noexcept = 0;
 
-    /*
-     * release one slice
-     * @return 0 if successful
-     */
     virtual Result ReleaseSliceMemory(const MemSlicePtr &slice) noexcept = 0;
 
-    /*
-     * Export exchange info according to infoExType
-     * @return exchange info
-     */
     virtual Result Export(std::string &exInfo) noexcept = 0;
 
     virtual Result Export(const MemSlicePtr &slice, std::string &exInfo) noexcept = 0;
@@ -125,10 +96,6 @@ public:
     virtual Result Import(const std::vector<std::string> &allExInfo, void *addresses[], uint32_t overrideRank,
                           std::vector<ImportEntryKind> &entryKinds) noexcept = 0;
 
-    /*
-     * delete imported memory area according to rankid
-     * @return 0 if successful
-     */
     virtual Result RemoveImported(const std::vector<uint32_t> &ranks) noexcept = 0;
 
     /*
@@ -150,10 +117,6 @@ public:
      */
     virtual MemSlicePtr GetMemSlice(hybm_mem_slice_t slice, bool quiet = false) const noexcept = 0;
 
-    /*
-     * check memery area in this segment
-     * @return true if in range
-     */
     virtual bool MemoryInRange(const void *begin, uint64_t size) const noexcept = 0;
 
     /*
@@ -167,9 +130,6 @@ public:
         return false;
     }
 
-    /*
-     * get memory type
-     */
     virtual hybm_mem_type GetMemoryType() const noexcept = 0;
 
     virtual bool CheckSdmaReaches(uint32_t rankId) const noexcept;
@@ -185,7 +145,6 @@ public:
         return false;
     }
 
-    // ---- gva -> remote rank resolution ----
     // VA layout invariant: gva = globalVirtualAddress_ + rank * maxSize + delta for any slice (delta < maxSize).
     // All 5 segments reserve by this layout in ReserveMemorySpace (locally base + localRank * maxSize),
     // and an imported gva also falls in the peer rank's window, so the rank is derived from the address with

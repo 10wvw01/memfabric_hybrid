@@ -78,12 +78,6 @@ public:
             return BUILD_DONE;
         }
 
-        /* ================================================================
-         * Phase 1: ReduceScatter
-         *   - Self-copy: sendBuf[mySlice] → buffer (initialize with local data)
-         *   - Peer reduce: peerSendBuf[mySlice] → buffer (SDMA hardware reduce)
-         * ================================================================ */
-
         /* Self-copy: sendBuf[rankOff + coreOff] → buffer[coreOff]
          * (rankOff=0 for fullReduce, myRank*slice for RS+AG) */
         {
@@ -125,11 +119,11 @@ public:
             return ERR_WAIT_TIMEOUT;
         }
 
-        /* ================================================================
+        /*
          * Cross-device barrier: ensure all ranks completed RS before AG.
          * Core 0 writes waitSymbol to peers' flag slot[1] and polls for match.
          * Uses flag area slot[1] (slot[0] was used by exchange-complete).
-         * ================================================================ */
+         */
         {
             const uint32_t strideBytes = ZBAL_AICPU_EXCHANGE_STRIDE * (uint32_t)sizeof(uint64_t);
             const uint64_t flagAreaOff = static_cast<uint64_t>(rankNum) * strideBytes;
@@ -201,11 +195,6 @@ public:
             AicpuCoreBarrier(workspace, numCores);
         }
 
-        /* ================================================================
-         * Phase 2: AllGather (RS+AG) or local copy (fullReduce)
-         *   RS+AG: copy each rank's buffer slice → recvBuf (multi-channel)
-         *   fullReduce: buffer already has the complete result → local copy
-         * ================================================================ */
         if (fullReduce) {
             /* Full reduce: each rank already has the full result in buffer.
              * Just copy buffer[coreOff] → recvBuf[coreOff] (local, no cross-rank). */
@@ -250,7 +239,7 @@ public:
             return ERR_WAIT_TIMEOUT;
         }
 
-        /* ================================================================
+        /*
          * End-of-operation barrier: ensure all ranks completed Phase 2
          * before any rank's next operation can start AllReduceExchange.
          *
@@ -262,7 +251,7 @@ public:
          * copies from wrong address → data corruption.
          *
          * Uses flag area slot[2] (slot[0]=exchange, slot[1]=RS→AG barrier).
-         * ================================================================ */
+         */
         {
             const uint32_t strideBytes = ZBAL_AICPU_EXCHANGE_STRIDE * (uint32_t)sizeof(uint64_t);
             const uint64_t flagAreaOff = static_cast<uint64_t>(rankNum) * strideBytes;

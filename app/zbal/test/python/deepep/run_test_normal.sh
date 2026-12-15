@@ -68,7 +68,6 @@ get_installed_mf_commit() {
         | tr -d '[:space:]' || true
 }
 
-# Build the memfabric_hybrid wheel from source and install it into the active env.
 install_memfabric_hybrid() {
     local installed_commit current_commit
     installed_commit=$(get_installed_mf_commit || true)
@@ -145,7 +144,6 @@ run_test_pass() {
     return "${rc}"
 }
 
-# Collect the root-rank average bandwidth/latency lines emitted by every pass.
 summarize_avg_stats() {
     local log_dir="${SCRIPT_DIR}/logs"
     local -a rows=()

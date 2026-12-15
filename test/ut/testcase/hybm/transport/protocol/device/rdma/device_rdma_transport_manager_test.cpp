@@ -192,17 +192,14 @@ int FakeRaGetIfAddrsError(const HccpRaGetIfAttr *, HccpInterfaceInfo *, uint32_t
 
 int FakeRaGetIfAddrsOkEth0(const HccpRaGetIfAttr *cfg, HccpInterfaceInfo infos[], uint32_t *num)
 {
-    // Fill 2 entries, include eth<phyId> with AF_INET.
     if (num == nullptr || *num < 2) {
         return -3;
     }
     std::memset(infos, 0, sizeof(HccpInterfaceInfo) * (*num));
 
-    // 0: non-matching
     infos[0].family = AF_INET;
     std::snprintf(infos[0].ifname, sizeof(infos[0].ifname), "eth999");
 
-    // 1: matching
     infos[1].family = AF_INET;
     std::snprintf(infos[1].ifname, sizeof(infos[1].ifname), "eth%u", cfg->phyId);
     inet_aton("192.168.50.10", &infos[1].ifaddr.ip.addr);
@@ -451,7 +448,6 @@ TEST(RdmaTransportManagerTest, QueryHasRegisteredFollowsLowerBoundSemantics)
     reg.size = 0x100;
     mgr.registerMRS_.emplace(0x1000, reg);
 
-    // Exact key match -> true
     EXPECT_TRUE(mgr.QueryHasRegistered(0x1000, 0x10));
 
     // Address inside region but not equal to key: lower_bound returns end -> false (as implemented)
@@ -480,7 +476,6 @@ TEST(RdmaTransportManagerTest, PrepareRejectsInvalidOptionsEarly)
     mgr.rankId_ = 0;
     mgr.rankCount_ = 2;
 
-    // 1) options.size() > rankCount_ -> BM_INVALID_PARAM
     HybmTransPrepareOptions opts;
     TransportRankPrepareInfo info;
     info.nic = "tcp://127.0.0.1:1234";
@@ -489,7 +484,6 @@ TEST(RdmaTransportManagerTest, PrepareRejectsInvalidOptionsEarly)
     opts.options.emplace(2U, info); // extra
     EXPECT_EQ(mgr.Prepare(opts), BM_INVALID_PARAM);
 
-    // 2) contains rankId >= rankCount_ -> BM_INVALID_PARAM
     HybmTransPrepareOptions opts3;
     opts3.options.emplace(0U, info);
     opts3.options.emplace(9U, info);
@@ -507,7 +501,6 @@ TEST(RdmaTransportManagerTest, PrepareRequiresQpManager)
     info.nic = "tcp://127.0.0.1:1234";
     opts.options.emplace(0U, info);
 
-    // qpManager_ == nullptr -> BM_MALLOC_FAILED
     EXPECT_EQ(mgr.Prepare(opts), BM_MALLOC_FAILED);
 }
 
@@ -524,14 +517,12 @@ TEST(RdmaTransportManagerTest, PrepareParseNicAndQpManagerFailuresArePropagated)
     auto qp = std::make_shared<FakeQpManager>();
     mgr.qpManager_ = qp;
 
-    // 1) ParseDeviceNic fail -> BM_INVALID_PARAM
     HybmTransPrepareOptions bad;
     TransportRankPrepareInfo badInfo;
     badInfo.nic = "bad-nic";
     bad.options.emplace(0U, badInfo);
     EXPECT_EQ(mgr.Prepare(bad), BM_INVALID_PARAM);
 
-    // 2) SetRemoteRankInfo fail -> propagate
     HybmTransPrepareOptions good;
     TransportRankPrepareInfo info;
     info.nic = "tcp://127.0.0.1:1234";
@@ -539,12 +530,10 @@ TEST(RdmaTransportManagerTest, PrepareParseNicAndQpManagerFailuresArePropagated)
     qp->setRemoteRet = BM_ERROR;
     EXPECT_EQ(mgr.Prepare(good), BM_ERROR);
 
-    // 3) Startup fail -> propagate
     qp->setRemoteRet = BM_OK;
     qp->startupRet = BM_ERROR;
     EXPECT_EQ(mgr.Prepare(good), BM_ERROR);
 
-    // 4) Success path (with empty memKeys to avoid OptionsToRankMRs heavy deps)
     qp->startupRet = BM_OK;
     EXPECT_EQ(mgr.Prepare(good), BM_OK);
 }
@@ -606,13 +595,9 @@ TEST(RdmaTransportManagerTest, RemoveRanksCallsQpManagerAndPropagatesError)
 TEST(RdmaTransportManagerTest, WaitQpReadyNullQpManagerAndOkPath)
 {
     RdmaTransportManager mgr;
-    // 功能：在连接建立后检查 qp 是否 ready（带超时循环）。
-    // 使用：ConnectRank()/UpdateRankOptions() 最终都要 WaitQpReady()。
 
-    // 1) qpManager_ 为空：BM_MALLOC_FAILED
     EXPECT_EQ(mgr.WaitQpReady(), BM_MALLOC_FAILED);
 
-    // 2) qpManager_->CheckQpReady == true：立即返回 BM_OK（不需要等待超时）
     auto qp = std::make_shared<FakeQpManager>();
     qp->checkQpReadyRet = true;
     mgr.qpManager_ = qp;
@@ -624,35 +609,28 @@ TEST(RdmaTransportManagerTest, WaitQpReadyNullQpManagerAndOkPath)
 TEST(RdmaTransportManagerTest, UpdateRankOptionsNullQpManagerInvalidNicAndSetRemoteFailAndOk)
 {
     RdmaTransportManager mgr;
-    // 功能：动态更新 ranks 的 nic/memKeys，并等待 qp ready。
-    // 使用：弹性/重连场景下更新远端信息（类似 Prepare，但不重复 Startup）。
 
     HybmTransPrepareOptions opts;
     TransportRankPrepareInfo info;
     info.nic = "tcp://127.0.0.1:1234";
     opts.options.emplace(0U, info);
 
-    // 1) qpManager_ 为空：BM_ERROR
     EXPECT_EQ(mgr.UpdateRankOptions(opts), BM_ERROR);
 
-    // 安装 qpManager_
     auto qp = std::make_shared<FakeQpManager>();
     mgr.qpManager_ = qp;
     mgr.rankCount_ = 1;
     mgr.ranksMRs_.resize(1);
 
-    // 2) nic 非法：BM_INVALID_PARAM
     HybmTransPrepareOptions bad;
     TransportRankPrepareInfo badInfo;
     badInfo.nic = "bad-nic";
     bad.options.emplace(0U, badInfo);
     EXPECT_EQ(mgr.UpdateRankOptions(bad), BM_INVALID_PARAM);
 
-    // 3) SetRemoteRankInfo 失败：透传
     qp->setRemoteRet = BM_ERROR;
     EXPECT_EQ(mgr.UpdateRankOptions(opts), BM_ERROR);
 
-    // 4) OK：SetRemoteRankInfo=OK + memKeys 为空，OptionsToRankMRs 不会写入 ranksMRs_，WaitQpReady 立即 OK
     qp->setRemoteRet = BM_OK;
     qp->checkQpReadyRet = true;
     EXPECT_EQ(mgr.UpdateRankOptions(opts), BM_OK);
@@ -661,16 +639,12 @@ TEST(RdmaTransportManagerTest, UpdateRankOptionsNullQpManagerInvalidNicAndSetRem
 TEST(RdmaTransportManagerTest, GetNicAndGetQpInfo)
 {
     RdmaTransportManager mgr;
-    // 功能：GetNic 返回 OpenDevice() 生成的 nicInfo_；GetQpInfo 返回 qpManager_ 提供的 qp info 地址。
-    // 使用：上层可能用 GetNic() 做 debug/打印，用 GetQpInfo() 将 qp 信息下发或查询。
 
     mgr.nicInfo_ = "tcp://1.2.3.4:5678";
     EXPECT_EQ(mgr.GetNic(), std::string("tcp://1.2.3.4:5678"));
 
-    // qpManager_ 为空：GetQpInfo 返回 nullptr
     EXPECT_EQ(mgr.GetQpInfo(), nullptr);
 
-    // qpManager_ 非空：返回 qpManager_->GetQpInfoAddress()
     auto qp = std::make_shared<FakeQpManager>();
     qp->qpInfoAddress = reinterpret_cast<void *>(0xBEEFUL);
     mgr.qpManager_ = qp;
@@ -680,8 +654,6 @@ TEST(RdmaTransportManagerTest, GetNicAndGetQpInfo)
 TEST(RdmaTransportManagerTest, ReadWriteRemoteReturnErrorWhenQpManagerMissing)
 {
     RdmaTransportManager mgr;
-    // 功能：ReadRemote/WriteRemote 是 RemoteIO 的同步封装。
-    // 使用：真正的 RDMA 操作入口；需要 Prepare/Connect 后、且 qpManager_ 有效。
 
     EXPECT_EQ(mgr.ReadRemote(0, 0x1000, 0x2000, 16), BM_ERROR);
     EXPECT_EQ(mgr.WriteRemote(0, 0x1000, 0x2000, 16), BM_ERROR);
@@ -690,8 +662,6 @@ TEST(RdmaTransportManagerTest, ReadWriteRemoteReturnErrorWhenQpManagerMissing)
 TEST(RdmaTransportManagerTest, ReadWriteRemoteAsyncReturnErrorWhenQpManagerMissing)
 {
     RdmaTransportManager mgr;
-    // 功能：ReadRemoteAsync/WriteRemoteAsync 是 RemoteIO 的异步封装（sync=false）。
-    // 使用：需要 Prepare/Connect 后 qpManager_ 正常；否则会从 RemoteIO 早退报错。
     EXPECT_EQ(mgr.ReadRemoteAsync(0, 0x1000, 0x2000, 16), BM_ERROR);
     EXPECT_EQ(mgr.WriteRemoteAsync(0, 0x1000, 0x2000, 16), BM_ERROR);
 }
@@ -699,19 +669,15 @@ TEST(RdmaTransportManagerTest, ReadWriteRemoteAsyncReturnErrorWhenQpManagerMissi
 TEST(RdmaTransportManagerTest, SynchronizeRankIdNullQpManagerAndNoQpHandleAndPutCalled)
 {
     RdmaTransportManager mgr;
-    // 功能：Synchronize(rankId) 对指定 rank 的 qp 发送 notify + 等待完成。
-    // 使用：sync 写/读路径或上层显式 barrier。
     mgr.rankMutex_ = std::vector<std::mutex>(1);
-    // 1) qpManager_ 为空：BM_MALLOC_FAILED
     EXPECT_EQ(mgr.Synchronize(0), BM_MALLOC_FAILED);
 
-    // 2) qpManager_ 存在但找不到 qp：BM_ERROR
     auto qp = std::make_shared<FakeQpManager>();
     mgr.qpManager_ = qp;
     EXPECT_EQ(mgr.Synchronize(0), BM_ERROR);
     EXPECT_FALSE(qp->putQpCalled);
 
-    // 3) qp 存在：即使内部 stream 未初始化导致失败，也必须 PutQpHandle 归还句柄
+    // qp 存在：即使内部 stream 未初始化导致失败，也必须 PutQpHandle 归还句柄
     qp->returnQpHandle = true;
     mgr.rankCount_ = 1;
     mgr.notifyRemoteInfo_.resize(1);
@@ -723,8 +689,6 @@ TEST(RdmaTransportManagerTest, SynchronizeRankIdNullQpManagerAndNoQpHandleAndPut
 TEST(RdmaTransportManagerTest, OpenTsdPropagatesErrorAndCachesSuccess)
 {
     DlHccpApiFnGuard guard;
-    // 功能：OpenTsd() 负责打开 TSD，一次成功后用 static 标志缓存，后续不再重复打开。
-    // 使用：OpenDevice() 过程中会调用。
 
     DlHccpApi::gTsdOpen = &FakeTsdOpenFail;
     EXPECT_FALSE(RdmaTransportManager::OpenTsd(0, 1));
@@ -742,21 +706,17 @@ TEST(RdmaTransportManagerTest, RetireDeviceIpCoversErrorPathsAndCachesSuccess)
     DlHccpApiFnGuard guard;
     in_addr ip{};
 
-    // 1) RaGetIfNum 返回错误：false
     DlHccpApi::gRaGetIfNum = &FakeRaGetIfNumError;
     DlHccpApi::gRaGetIfAddrs = &FakeRaGetIfAddrsOkEth0;
     EXPECT_FALSE(RdmaTransportManager::RetireDeviceIp(0, ip));
 
-    // 2) count==0：false
     DlHccpApi::gRaGetIfNum = &FakeRaGetIfNumZero;
     EXPECT_FALSE(RdmaTransportManager::RetireDeviceIp(0, ip));
 
-    // 3) RaGetIfAddrs 失败：false
     DlHccpApi::gRaGetIfNum = &FakeRaGetIfNumTwo;
     DlHccpApi::gRaGetIfAddrs = &FakeRaGetIfAddrsError;
     EXPECT_FALSE(RdmaTransportManager::RetireDeviceIp(0, ip));
 
-    // 4) 成功：找到 eth<deviceId> 的 AF_INET，写回 ip，并缓存
     DlHccpApi::gRaGetIfAddrs = &FakeRaGetIfAddrsOkEth0;
     EXPECT_TRUE(RdmaTransportManager::RetireDeviceIp(0, ip));
     EXPECT_NE(ip.s_addr, 0U);
@@ -772,8 +732,6 @@ TEST(RdmaTransportManagerTest, RetireDeviceIpCoversErrorPathsAndCachesSuccess)
 TEST(RdmaTransportManagerTest, PrepareOpenDeviceCoversHandleReusePath)
 {
     DlHccpApiFnGuard guard;
-    // 功能：PrepareOpenDevice() 先尝试复用已打开的 device rdmaHandle；复用失败才走 OpenTsd/RaInit/RetireIp/RdevInit。
-    // 使用：OpenDevice() 中用于准备底层 RDMA 环境。
 
     // RaRdevGetHandle 成功且句柄非空：走“复用句柄 + RetireDeviceIp”路径（避免进入 RaInit 的 sleep）
     DlHccpApi::gRaRdevGetHandle = &FakeRaRdevGetHandleOkNonNull;
@@ -792,11 +750,9 @@ TEST(RdmaTransportManagerTest, RaInitCallsUnderApiOnceAndThenCaches)
     DlHccpApi::gRaInit = &FakeRaInitFail;
     gRaInitCallCount = 0;
 
-    // 1st call: should reach RaInit() and call under-api; may sleep once inside implementation.
     EXPECT_FALSE(RdmaTransportManager::RaInit(0));
     EXPECT_EQ(gRaInitCallCount, 1);
 
-    // 2nd call: cached static flag -> no further under-api calls (and no further sleep).
     EXPECT_FALSE(RdmaTransportManager::RaInit(0));
     EXPECT_EQ(gRaInitCallCount, 2);
 }
@@ -807,7 +763,6 @@ TEST(RdmaTransportManagerTest, GetRoceDbAddrReturnsExpectedWhenChipInfoReady)
     mgr.deviceChipInfo_ = std::make_shared<DeviceChipInfo>(0);
     ASSERT_NE(mgr.deviceChipInfo_, nullptr);
 
-    // Fill chip info fields directly for deterministic test.
     mgr.deviceChipInfo_->chipId_ = 2;
     mgr.deviceChipInfo_->dieId_ = 1;
     mgr.deviceChipInfo_->chipBaseAddr_ = 0x1000;
@@ -838,7 +793,6 @@ TEST(RdmaTransportManagerTest, ConstructSqeNoSinkModeFillsFieldsWhenDbAddrNonZer
     mgr.deviceChipInfo_->chipDieOffset_ = 0;
     mgr.deviceChipInfo_->initialized_ = true;
 
-    // Create a minimal stream object without Initialize; only GetId/GetWqeFlag are used.
     auto st = std::make_shared<HybmStream>(0, 0, 0);
     st->streamId_ = 7;
     st->wqeFlag_ = true;
@@ -875,7 +829,6 @@ TEST(RdmaTransportManagerTest, InitStreamNotifyBufSuccessAndRegisterFailPaths)
     AscendRtApi().pAclrtMemcpy_ = &FakeAclrtMemcpyOk;
     AscendRtApi().pAclrtFree_ = &FakeAclrtFreeOk;
 
-    // 1) Register MR fail -> must free ptr and return BM_DL_FUNCTION_FAILED
     DlHccpApi::gRaRegisterMR = &FakeRaRegisterMRFail;
     gAclMallocCallCount = 0;
     gAclFreeCallCount = 0;
@@ -883,7 +836,6 @@ TEST(RdmaTransportManagerTest, InitStreamNotifyBufSuccessAndRegisterFailPaths)
     EXPECT_EQ(gAclMallocCallCount, 1);
     EXPECT_EQ(gAclFreeCallCount, 1);
 
-    // 2) Register MR ok -> fills notifyInfo_ and initializes notifyRemoteInfo_
     DlHccpApi::gRaRegisterMR = &FakeRaRegisterMROk;
     gAclMallocCallCount = 0;
     gAclFreeCallCount = 0;
@@ -914,8 +866,6 @@ TEST(RdmaTransportManagerTest, SynchronizeQpHandleReturnsErrorWhenNoStream)
 TEST(RdmaTransportManagerTest, RaRdevInitSuccessAndCachesHandle)
 {
     DlHccpApiFnGuard guard;
-    // 功能：RaRdevInit() 调 DlHccpApi::RaRdevInitV2 初始化 rdev，并用 static storedRdmaHandle 缓存。
-    // 使用：PrepareOpenDevice() 最后一步。
     DlHccpApi::gRaRdevInitV2 = &FakeRaRdevInitV2Ok;
 
     void *handle = nullptr;
@@ -934,7 +884,6 @@ TEST(RdmaTransportManagerTest, RaRdevInitSuccessAndCachesHandle)
 TEST(RdmaTransportManagerTest, ClearAllRegisterMRsClearsMapEvenWhenNoHandle)
 {
     RdmaTransportManager mgr;
-    // 功能：ClearAllRegisterMRs 清理 registerMRS_；若 rdmaHandle_ 为空则不尝试 deregister，直接清空。
     RegMemResult reg{};
     reg.mrHandle = reinterpret_cast<void *>(0x1UL);
     mgr.registerMRS_.emplace(0x1000, reg);
@@ -948,7 +897,6 @@ TEST(RdmaTransportManagerTest, ClearAllRegisterMRsDeregisterFailsButStillClears)
 {
     DlHccpApiFnGuard guard;
     RdmaTransportManager mgr;
-    // 功能：即使底层 RaDeregisterMR 失败，也应继续并最终清空 map（避免重复注销/泄露）。
     DlHccpApi::gRaDeregisterMR = &FakeRaDeregisterMrFail;
     mgr.rdmaHandle_ = reinterpret_cast<void *>(0x1UL);
     RegMemResult reg{};
@@ -961,7 +909,6 @@ TEST(RdmaTransportManagerTest, ClearAllRegisterMRsDeregisterFailsButStillClears)
 TEST(RdmaTransportManagerTest, GetRegAddressNotFoundAndOk)
 {
     RdmaTransportManager mgr;
-    // 功能：GetRegAddress 从 MR map 找到覆盖 inputAddr+size 的 MR，并计算 regAddress 偏移和 key。
     MemoryRegionMap map;
     RegMemResult reg{};
     reg.address = 0x1000;
@@ -996,10 +943,8 @@ TEST(RdmaTransportManagerTest, CorrectHostRegWrCoversLocalMissingRankMissingRemo
     wr.buf_list = &sg;
     wr.dst_addr = 0x2000;
 
-    // 1) local lAddr 未注册：BM_INVALID_PARAM
     EXPECT_EQ(mgr.CorrectHostRegWr(1, 0x1000, 0x2000, 16, wr), BM_INVALID_PARAM);
 
-    // 注册本地 MR
     RegMemResult local{};
     local.address = 0x1000;
     local.regAddress = 0x9000;
@@ -1007,10 +952,8 @@ TEST(RdmaTransportManagerTest, CorrectHostRegWrCoversLocalMissingRankMissingRemo
     local.lkey = 7;
     mgr.registerMRS_.emplace(0x1000, local);
 
-    // 2) ranksMRs_[rankId] 为空：BM_INVALID_PARAM
     EXPECT_EQ(mgr.CorrectHostRegWr(1, 0x1000, 0x2000, 16, wr), BM_INVALID_PARAM);
 
-    // 3) remote rAddr 未注册：BM_INVALID_PARAM
     RegMemResult remote{};
     remote.address = 0x3000;
     remote.regAddress = 0xB000;
@@ -1019,7 +962,6 @@ TEST(RdmaTransportManagerTest, CorrectHostRegWrCoversLocalMissingRankMissingRemo
     mgr.ranksMRs_[1].emplace(0x3000, remote);
     EXPECT_EQ(mgr.CorrectHostRegWr(1, 0x1000, 0x2000, 16, wr), BM_INVALID_PARAM);
 
-    // 4) success：wr.buf_list.addr/lkey + wr.dst_addr/rkey 被修正
     mgr.ranksMRs_[1].clear();
     remote.address = 0x2000;
     remote.regAddress = 0xC000;
@@ -1040,12 +982,10 @@ TEST(RdmaTransportManagerTest, OptionsToRankMRsSkipsOutOfRangeAndUpdatesNotifyAn
 
     HybmTransPrepareOptions opts;
 
-    // 1) out-of-range node should be skipped
     TransportRankPrepareInfo badNode;
     badNode.nic = "tcp://127.0.0.1:1";
     opts.options.emplace(9U, badNode);
 
-    // 2) valid node with memKey; include notify so notifyRemoteInfo_ is updated
     RegMemResult devKey{};
     devKey.type = TT_HCCP;
     devKey.address = 0x1000;
@@ -1077,11 +1017,10 @@ TEST(RdmaTransportManagerTest, RemoteIOReturnsErrorWhenNoQpAndWhenNoStreamAndSho
     mgr.rankCount_ = 1;
     mgr.ranksMRs_.resize(1);
 
-    // 1) qp 为空：BM_ERROR
     qp->returnQpHandle = false;
     EXPECT_EQ(mgr.RemoteIO(0, 0x1000, 0x2000, 16, false, false), BM_ERROR);
 
-    // 2) qp 非空，但 stream 未初始化（UT 环境下通常为 nullptr）：BM_ERROR
+    // qp 非空，但 stream 未初始化（UT 环境下通常为 nullptr）：BM_ERROR
     // 注意：当前实现中 hStream 为空会直接 return，未 PutQpHandle，这是潜在资源泄露风险；此处用 UT 记录该行为。
     qp->returnQpHandle = true;
     qp->putQpCalled = false;

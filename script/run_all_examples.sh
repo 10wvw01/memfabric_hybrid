@@ -29,7 +29,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 EXAMPLES_DIR="$PROJECT_DIR/examples"
 
-# -- Debug + cleanup trap ------------------------------------------------------
 DEBUG_LINE="start"
 STORE_PID=""
 
@@ -62,7 +61,6 @@ on_exit() {
 trap on_exit EXIT
 trace() { DEBUG_LINE="$*"; }
 
-# -- Defaults ------------------------------------------------------------------
 STORE_URL="tcp://127.0.0.1:8570"
 STORE_URL_2="tcp://127.0.0.1:8572"
 EXAMPLE_TIMEOUT=180
@@ -75,11 +73,9 @@ CONTINUE_ON_ERROR=true
 DRY_RUN=false
 VERBOSE=false
 
-# C++ build constants
 SOC_VERSION="Ascend910B3"
 SOC_ENV="A3"
 
-# -- Parse args ----------------------------------------------------------------
 while [[ $# -gt 0 ]]; do
     case "$1" in
   --python)          RUN_PYTHON=true;  RUN_CPP=false; shift ;;
@@ -105,7 +101,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# -- Helpers -------------------------------------------------------------------
 PASS=0
 FAIL=0
 SKIP=0
@@ -251,7 +246,6 @@ run_example() {
         attempt=$((attempt + 1))
     done
 
-    # All attempts failed — clean up orphans from the last attempt
     prepare_env_before_retry "$name"
     if [[ $ret -eq 124 ]]; then
         fail "$name (TIMEOUT after ${EXAMPLE_TIMEOUT}s, $max_retries attempts)"
@@ -283,7 +277,6 @@ run_python_example_args() {
     run_example "$name" "$dir" "python3 $(basename "$dir").py $args"
 }
 
-# -- Ensure C++ deps: detect -> build -> install -> source env -------------------
 cpp_deps_ready=false
 
 find_set_env() {
@@ -338,7 +331,6 @@ ensure_python_deps() {
 }
 
 ensure_cpp_deps() {
-    # 1. Already set and valid?
     if [[ -n "${MEMFABRIC_HYBRID_HOME_PATH:-}" ]] && \
        [[ -d "$MEMFABRIC_HYBRID_HOME_PATH/include/smem" ]]; then
         info "MEMFABRIC_HYBRID_HOME_PATH already set: $MEMFABRIC_HYBRID_HOME_PATH"
@@ -346,7 +338,6 @@ ensure_cpp_deps() {
         return 0
     fi
 
-    # 2. Installed at default location?
     local set_env
     if set_env=$(find_set_env); then
         info "Found installed run package, sourcing: $set_env"
@@ -355,7 +346,6 @@ ensure_cpp_deps() {
         return 0
     fi
 
-    # 3. Build -> install
     info "Run package not found, building from source (this may take a while)..."
     local run_pkg
     run_pkg=$(build_run_pkg) || return 1
@@ -451,7 +441,6 @@ check_npu_all_healthy() {
     return 0
 }
 
-# -- Detect environment --------------------------------------------------------
 echo -e "\e[1mMemFabric Hybrid  Run All Examples\e[0m"
 echo -e "  Project: $PROJECT_DIR"
 echo -e "  Store URL: $STORE_URL"
@@ -470,7 +459,6 @@ NPU_IDLE_IDS=""
 read -r NPU_TOTAL NPU_IDLE NPU_IDLE_IDS < <(detect_npu_info)
 info "NPU: ${NPU_TOTAL} total, ${NPU_IDLE} idle (IDs: ${NPU_IDLE_IDS:-none})"
 
-# -- Config store --------------------------------------------------------------
 if $START_STORE; then
     info "Starting config store at $STORE_URL ..."
     export MF_CONFIG_STORE_URL="$STORE_URL"
@@ -480,10 +468,6 @@ if $START_STORE; then
     info "Config store PID: $STORE_PID"
     echo ""
 fi
-
-# ------------------------------------------------------------------------------
-#  Python examples
-# ------------------------------------------------------------------------------
 
 if $RUN_PYTHON && ! $DRY_RUN; then
     if ! ensure_python_deps; then
@@ -511,14 +495,8 @@ if $RUN_PYTHON; then
     fi
 fi
 
-# ------------------------------------------------------------------------------
-#  Python examples (skipped entirely when --cpp is passed)
-# ------------------------------------------------------------------------------
 if $RUN_PYTHON; then
 
-# ------------------------------------------------------------------------------
-#  01_basic  single-device examples
-# ------------------------------------------------------------------------------
 header "01_basic  Single-Device Memory Pool"
 
 if [[ $NPU_IDLE -ge 1 ]]; then
@@ -583,9 +561,6 @@ else
     skip "05_no_xpu_host_urma_dram_pool (libhcom.so not loadable; build with --build_hcom ON or set LD_LIBRARY_PATH)"
 fi
 
-# ------------------------------------------------------------------------------
-#  02_scale_out  multi-device examples
-# ------------------------------------------------------------------------------
 header "02_scale_out  Multi-Device Memory Pool"
 
 if devices_idle 0 1 && ! npu_id_unhealthy 0 1; then
@@ -612,9 +587,6 @@ else
     skip "02_multi_node_multi_device_dram (use --run-multi-node to enable)"
 fi
 
-# ------------------------------------------------------------------------------
-#  03_optimization  performance examples
-# ------------------------------------------------------------------------------
 header "03_optimization  Performance Optimization"
 
 if [[ $NPU_IDLE -ge 1 ]]; then
@@ -646,9 +618,6 @@ else
     skip "03_optimization/* (need >=1 NPU)"
 fi
 
-# ------------------------------------------------------------------------------
-#  04_features  feature examples
-# ------------------------------------------------------------------------------
 header "04_features  Feature Showcase"
 
 # 01_enable_unified_address_space: needs devices 0,1 idle (WORLD_SIZE=2, DEVICE_0/1 hardcoded)
@@ -705,21 +674,15 @@ else
     skip "04_features/* (need >=1 NPU)"
 fi
 
-# ------------------------------------------------------------------------------
-#  05_observability  design drafts only
-# ------------------------------------------------------------------------------
 header "05_observability  Observability"
 
 skip "01_prometheus_grafana (README-only design draft)"
 skip "02_opentelemetry (README-only design draft)"
 skip "03_dashboards (README-only design draft)"
 
-# ------------------------------------------------------------------------------
-#  kv_offload  examples
 #  Each example runs rank_id == device_id ranks on NPU 0..world_size-1.
 #  --world_size defaults to min(NPU_IDLE, 4) for local/shared, so CI without 4
 #  free NPUs still covers them at a smaller scale.
-# ------------------------------------------------------------------------------
 header "kv_offload  KV Offload"
 
 if [[ $NPU_IDLE -ge 1 ]]; then
@@ -774,9 +737,6 @@ else
     skip "kv_offload/* (need >=1 NPU)"
 fi
 
-# ------------------------------------------------------------------------------
-#  transfer examples
-# ------------------------------------------------------------------------------
 header "Transfer Examples"
 
 if $RUN_TRANSFER; then
@@ -792,10 +752,7 @@ fi
 
 fi  # end of "if $RUN_PYTHON" wrapper for all Python examples
 
-# ------------------------------------------------------------------------------
-#  hbm_share_memory  C++ examples
 #  Re-detect NPU idle status (Python examples may have released their devices)
-# ------------------------------------------------------------------------------
 header "hbm_share_memory  C++ Examples (requires run package)"
 read -r NPU_TOTAL NPU_IDLE NPU_IDLE_IDS < <(detect_npu_info)
 
@@ -858,9 +815,6 @@ else
     skip "ShiftPutGet (use --cpp to enable)"
 fi
 
-# ------------------------------------------------------------------------------
-#  Summary
-# ------------------------------------------------------------------------------
 echo ""
 echo -e "\e[1;34m=========================================\e[0m"
 echo -e "  \e[1mSummary:\e[0m"

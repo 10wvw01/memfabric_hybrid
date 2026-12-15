@@ -36,18 +36,15 @@ def test_init_zbal_pg():
     else:
         logger.info(f"zbal_init success on rank {local_rank}\n")
 
-    # init process group
     dist.init_process_group("zbal", rank=local_rank, world_size=world_size)
     global_group = dist.group.WORLD
     backend = global_group._get_backend(torch.device("npu", local_rank))
     global_group_name = backend.get_zbal_comm_name()
 
-    # create a group with same ranks of global group
     global_group2 = dist.new_group(list(range(world_size)), backend="zbal")
     backend2 = global_group2._get_backend(torch.device("npu", local_rank))
     global_group_name2 = backend2.get_zbal_comm_name()
 
-    # create a sub group
     sub_group_rank = [0, 2]
     sub_group_name = ""
     if local_rank in sub_group_rank:

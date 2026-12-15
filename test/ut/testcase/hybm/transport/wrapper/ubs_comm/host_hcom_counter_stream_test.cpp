@@ -15,7 +15,6 @@
 
 using namespace ock::mf;
 
-// SubmitTasks + FinishOne + Synchronize 的正常流程：无失败时应返回 0。
 TEST(HostHcomCounterStreamTest, SubmitAndFinishThenSynchronizeOk)
 {
     HostHcomCounterStream stream(0);
@@ -28,7 +27,6 @@ TEST(HostHcomCounterStreamTest, SubmitAndFinishThenSynchronizeOk)
     EXPECT_EQ(ret, 0);
 }
 
-// 有 FailedOne（notify = true）时，Synchronize 应返回非 0。
 TEST(HostHcomCounterStreamTest, FailedOneMakesSynchronizeReturnError)
 {
     HostHcomCounterStream stream(0);
@@ -40,7 +38,6 @@ TEST(HostHcomCounterStreamTest, FailedOneMakesSynchronizeReturnError)
     EXPECT_NE(ret, 0);
 }
 
-// Reset 应清理计数和失败状态，使后续 Synchronize 再次返回 0。
 TEST(HostHcomCounterStreamTest, ResetClearsState)
 {
     HostHcomCounterStream stream(0);

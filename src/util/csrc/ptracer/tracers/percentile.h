@@ -13,13 +13,6 @@
 #ifndef LATENCY_STATS_PERCENTILE_H
 #define LATENCY_STATS_PERCENTILE_H
 
-/*
- * percentile.h - Log2-bucketed reservoir sampling for percentile estimation.
- * Values are partitioned into 32 log2 buckets; each bucket retains a fixed-capacity
- * reservoir sample. Merge uses weighted random downsampling to preserve per-source
- * proportional representation.
- */
-
 #include <cstdint>
 #include <cstddef>
 #include <algorithm>
@@ -62,13 +55,11 @@ inline uint32_t RoundOfExpectation(uint32_t a, uint32_t b)
     return a / b + (static_cast<uint32_t>(ThreadRand()) % b < a % b ? 1u : 0u);
 }
 
-/* Fixed-capacity reservoir sampling bucket with weighted merge downsampling. */
 template<size_t CAP>
 class SampleBucket {
 public:
     SampleBucket() : numAdded_(0), numStored_(0), sorted_(false) {}
 
-    /* Reservoir-sample a value: direct insert when not full, random replace when full. */
     bool Add(uint32_t val)
     {
         ++numAdded_;
@@ -250,18 +241,12 @@ public:
     }
 
 private:
-    uint32_t numAdded_;     /* total samples ever added (including replaced ones) */
-    uint32_t numStored_;    /* currently stored samples (<= CAP) */
-    bool sorted_;           /* cached sorted state to avoid redundant sorting */
-    uint32_t samples_[CAP]; /* fixed-capacity sample array */
+    uint32_t numAdded_;  /* total samples ever added (including replaced ones) */
+    uint32_t numStored_; /* currently stored samples (<= CAP) */
+    bool sorted_;
+    uint32_t samples_[CAP];
 };
 
-/*
- * Log2-bucketed percentile sampler. Query walks buckets in log2 order to locate
- * the target rank, then maps proportionally to stored samples within that bucket.
- * Variants: TlsPercentile (TLS_SAMPLE_SIZE), GlobalPercentile (GLOBAL_SAMPLE_SIZE),
- * CombinedPercentile (COMBINED_SAMPLE_SIZE).
- */
 template<size_t BUCKET_CAP>
 class PercentileSamples {
 public:
@@ -309,7 +294,6 @@ public:
         return *this;
     }
 
-    /* AddValue: add a uint32 value, auto-partitioned by log2 bucket index */
     void AddValue(uint32_t val)
     {
         size_t idx = Log2BucketIndex(val);
@@ -333,7 +317,6 @@ public:
         AddValue(uval);
     }
 
-    /* MergeFromTls: merge from a TLS-capacity sampler (TLS -> global) */
     void MergeFromTls(const PercentileSamples<TLS_SAMPLE_SIZE> &rhs)
     {
         totalAdded_ += rhs.TotalAdded();
@@ -344,7 +327,6 @@ public:
         }
     }
 
-    /* MergeFromSame: merge from a same-capacity sampler (global snapshot merge) */
     void MergeFromSame(const PercentileSamples &rhs)
     {
         totalAdded_ += rhs.totalAdded_;
@@ -355,7 +337,6 @@ public:
         }
     }
 
-    /* MergeFromAny: merge from any-capacity sampler (window query combining snapshots) */
     template<size_t OTHER_CAP>
     void MergeFromAny(const PercentileSamples<OTHER_CAP> &rhs)
     {
@@ -367,8 +348,6 @@ public:
         }
     }
 
-    /* Query approx. percentile at ratio: accumulate numAdded across buckets,
-       locate target bucket, then map rank proportionally to stored samples. */
     uint32_t GetPercentile(double ratio)
     {
         if (totalAdded_ == 0) {
@@ -433,7 +412,6 @@ public:
     }
 
 private:
-    /* GetBucket: lazily create a bucket; only allocated when data falls in that range */
     SampleBucket<BUCKET_CAP> &GetBucket(size_t idx)
     {
         if (!buckets_[idx]) {
@@ -442,7 +420,7 @@ private:
         return *buckets_[idx];
     }
 
-    size_t totalAdded_;                                  /* total number of samples added */
+    size_t totalAdded_;
     SampleBucket<BUCKET_CAP> *buckets_[NUM_LOG_BUCKETS]; /* log2 buckets (lazily created) */
 };
 

@@ -86,13 +86,10 @@ public:
     // get head block, along with cum-summed head to tail total segment blocks size
     void *getBaseAllocation(DeviceBlock *block, size_t *outSize);
 
-    // set memory fraction to limit maximum allocated memory
     void setMemoryFraction(double fraction);
 
-    // returns cached blocks to the system allocator
     void emptyCache(int device, bool check_error);
 
-    // Retrieves info (total size + the largest block) of the memory cache
     void cacheInfo(size_t *total, size_t *largest);
 
     // free all event if count down to 0
@@ -107,16 +104,12 @@ public:
     // Called by NPUGraph::reset
     void releasePool(c10_npu::MempoolId_t mempool_id);
 
-    // export device stats
     DeviceStats getStats();
 
-    // Resets the historical accumulation stats for the device
     void resetAccumulatedStats();
 
-    // Resets the historical peak stats for the device
     void resetPeakStats();
 
-    // heap funcs
     inline void setMemHeapPool(void *base, uint64_t size)
     {
         mem_heap_pool_ = std::make_shared<CustomHeapPool>(base, size);
@@ -141,7 +134,6 @@ public:
         return mem_heap_pool_->getInUsedSize();
     };
 
-    // attach observer functions
     void attachSnapShotObserver(TraceObserver trace_ob_func, SegmentObserver segment_ob_func);
 
     // manually take snapshot on current segmentInfos, remind this action use mutex
@@ -157,20 +149,16 @@ private:
     // allocated or in use by a stream
     ska::flat_hash_set<DeviceBlock *> active_blocks_;
 
-    // mem heap
     std::shared_ptr<CustomHeapPool> mem_heap_pool_{nullptr};
 
     // addrs allocated by bootstrap
     ska::flat_hash_set<void *> symm_addrs_;
 
-    // outstanding acl events
     friend class ::zbal::sma::device::EventController;
     // use get_event_internal to lazy init static EventController to avoid shutdown issues
 
-    // record used memory.
     size_t total_allocated_memory_ = 0;
 
-    // record maximum allowed memory.
     size_t allowed_memory_maximum_ = 0;
 
     bool set_fraction_ = false;
@@ -183,7 +171,6 @@ private:
     TraceObserver trace_observer_;
     SegmentObserver segments_observer_;
 
-    // directly use c10_npu allocator device stats define
     DeviceStats stats_;
 
     // All following private methods do not acquire the allocator mutex
@@ -195,7 +182,6 @@ private:
     // get all blocks(in default_pool, graph_pools, and active blocks)
     std::vector<const DeviceBlock *> get_all_blocks() const;
 
-    // free a block from active blocks into the pool of cached free blocks
     void free_block(DeviceBlock *block, const std::shared_ptr<c10::GatheredContext> &context,
                     uint8_t allocator_type = 0);
 
@@ -227,7 +213,6 @@ private:
     // npuSynchronizeDevice must be executed before this function can be called
     bool release_cached_blocks(bool check_error, const std::shared_ptr<c10::GatheredContext> &context);
 
-    // release a block from cached pool
     void release_block(DeviceBlock *block, const std::shared_ptr<c10::GatheredContext> &context);
 
     // remove a block (skip fall back into cache pool)
@@ -249,7 +234,6 @@ private:
     // decrease block event_count_ and free when it down to 0
     void process_events(const std::shared_ptr<c10::GatheredContext> &context);
 
-    // Accumulates sizes of all memory blocks for given device in given pool
     void cache_info_aux(DeviceBlockPool &block_pool, size_t *total, size_t *largest);
 
     static size_t round_size(size_t size);

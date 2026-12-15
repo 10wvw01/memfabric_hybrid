@@ -27,8 +27,6 @@ namespace mf {
 namespace transport {
 namespace device {
 
-// ---------- ParserReason ----------
-
 enum class ParserReason : uint8_t {
     NONE = 0,
     UNTERMINATED_STRING,
@@ -57,29 +55,21 @@ enum class ParserReason : uint8_t {
     DEVICE_UNCLOSED,
 };
 
-// ---------- ParseResult ----------
-
 struct ParseResult {
     Result result;
     size_t offset;
     ParserReason reason;
 };
 
-// ---------- Constants ----------
-
 constexpr size_t MAX_INPUT_BYTES = 1 * 1024 * 1024; // 1 MiB
 constexpr size_t MAX_INPUT_BYTES_PLUS_1 = MAX_INPUT_BYTES + 1U;
 constexpr int MAX_PARSE_DEPTH = 32;
-
-// ---------- Parse functions ----------
 
 ParseResult SkipString(const char *begin, const char *end, size_t offset, size_t maxLength);
 
 ParseResult SkipNumber(const char *begin, const char *end, size_t offset);
 
 ParseResult SkipValue(const char *begin, const char *end, size_t offset, int depth);
-
-// ---------- Generic JSON helpers ----------
 
 size_t SkipWs(const char *begin, const char *end, size_t offset);
 

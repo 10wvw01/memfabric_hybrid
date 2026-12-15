@@ -42,7 +42,6 @@ import torch_npu  # noqa: F401  # required: registers the npu backend
 import memfabric_hybrid as mf
 from memfabric_hybrid import bm, offload
 
-# ── constants ────────────────────────────────────────────────────────────
 ONE_GIB = 1 << 30
 DEFAULT_WORLD_SIZE = 4
 BM_WORLD_SIZE = 2  # ranks 0/1 form the BM group
@@ -79,7 +78,6 @@ def print_results(rank_id, device_id, lock=None):
             lock.release()
 
 
-# ── BM phase (ranks 0/1 only) ──────────────────────────────────────────
 def _bm_phase(rank_id, device_id, sync):
     """BM init + H2G/G2G/G2H round-trip between ranks 0 and 1 (mirrors
     01_single_node_multi_device_dram).  Ranks 2/3 skip but hit every sync."""
@@ -164,7 +162,6 @@ def _bm_phase(rank_id, device_id, sync):
     return bm_handle, bm_inited, mf_inited
 
 
-# ── offload entry_gather phase (all 4 ranks) ─────────────────────────────
 def _fill_slot(hva, slot_bytes):
     """Pre-fill this rank's own slot with the absolute-address pattern
     byte(a) = (a * 31 + 17) % 251, chunked to bound numpy temporaries."""
@@ -216,7 +213,6 @@ def _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, loc
     cross-rank GVA symmetry regardless of BM's prior VA reservation."""
     dev = torch.device("npu", device_id)
 
-    # 1. pool init
     cfg = offload.OffloadConfig()
     cfg.device_id = device_id
     cfg.reserve_size = SLOT_BYTES
@@ -238,17 +234,14 @@ def _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, loc
     ret = offload.register_entry_table(ENTRY_BYTES, SLOT_BYTES // ENTRY_BYTES)
     assert ret == 0, f"rank {rank_id}: offload.register_entry_table failed: {ret}"
 
-    # 2. HBM destination window
     hbm_buf = torch.zeros(HBM_WINDOW_BYTES, dtype=torch.uint8, device="npu")
     hbm_base = (hbm_buf.data_ptr() + ENTRY_BYTES - 1) & ~(ENTRY_BYTES - 1)
     assert hbm_base == hbm_buf.data_ptr(), "HBM window base must stay 256B aligned"
     assert reads * ENTRY_BYTES <= HBM_WINDOW_BYTES, "HBM window too small for the requested read count"
 
-    # 3. pre-fill slot with absolute-address pattern
     _fill_slot(hva, SLOT_BYTES)
     sync.wait()  # nobody reads until every rank's slot holds its pattern
 
-    # 4. random entry ids over the whole pool GVA
     rng = random.Random(42 + rank_id)
     total_entries = total_gva // ENTRY_BYTES
     ids = [rng.randrange(total_entries) for _ in range(reads)]
@@ -258,7 +251,6 @@ def _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, loc
     ids_t = torch.tensor(ids, dtype=torch.int64).to(dev)
     count_t = torch.tensor([len(ids)], dtype=torch.int32).to(dev)
 
-    # 5. accuracy check
     ret = offload.entry_gather(hbm_base, ids_t, count_t, dev)
     assert ret == 0, f"rank {rank_id}: offload.entry_gather failed: {ret}"
     torch.npu.synchronize()
@@ -269,7 +261,6 @@ def _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, loc
     )
     assert bad == 0, f"rank {rank_id}: random-entry accuracy check failed"
 
-    # 6. timed rounds
     def fn():
         ret = offload.entry_gather(hbm_base, ids_t, count_t, dev)
         assert ret == 0, f"rank {rank_id}: offload.entry_gather failed: {ret}"
@@ -286,21 +277,17 @@ def _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, loc
     print_results(rank_id, device_id, lock)
 
 
-# ── rank entry point ────────────────────────────────────────────────────
 def _rank_main(rank_id, device_id, world_size, reads, sync, lock):
     mf.set_log_level(3)
     torch.npu.set_device(device_id)
 
-    # Phase 1: BM init + round-trip (ranks 0/1 only; ranks 2/3 passthrough)
     bm_handle, bm_inited, mf_inited = _bm_phase(rank_id, device_id, sync)
 
-    # Phase 2: offload shared pool + entry_gather (all 4 ranks)
     # The isolated offload VA region (last 4 TB of regular GVM) guarantees
     # that offload's GVA base is the same on all ranks, regardless of BM's
     # prior VA reservation on ranks 0/1.
     _offload_entry_gather_phase(rank_id, device_id, world_size, reads, sync, lock)
 
-    # Phase 3: BM cleanup (ranks 0/1 only) — offload already torn down above
     if bm_handle is not None:
         assert bm_handle.leave() == 0, f"rank {rank_id}: bm leave failed"
         bm_handle.destroy()
@@ -311,7 +298,6 @@ def _rank_main(rank_id, device_id, world_size, reads, sync, lock):
     sync.wait()
 
 
-# ── CLI / main ──────────────────────────────────────────────────────────
 def _parse_args():
     parser = argparse.ArgumentParser(
         description="shared_engram_offload_nonuniform: BM round-trip + offload entry_gather (non-uniform 4-rank)"

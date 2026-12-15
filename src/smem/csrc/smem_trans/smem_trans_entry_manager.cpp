@@ -31,13 +31,11 @@ void SmemTransEntryManager::UnInitialize()
 Result SmemTransEntryManager::CreateEntry(const smem_trans_config_t &config, SmemTransEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* create new trans entry */
     auto tmpEntry = SmMakeRef<SmemTransEntry>(config);
     SM_ASSERT_RETURN(tmpEntry != nullptr, SM_NEW_OBJECT_FAILED);
 
     ptr2EntryMap_.emplace(reinterpret_cast<uintptr_t>(tmpEntry.Get()), tmpEntry);
 
-    /* assign out object ptr */
     entry = tmpEntry;
     SM_LOG_TRACE("create new smem trans entry success. url:" << config.url << " ptr:0x" << std::hex << entry.Get());
     return SM_OK;
@@ -58,7 +56,6 @@ Result SmemTransEntryManager::AllocEntityId(uint32_t &entityId)
 Result SmemTransEntryManager::GetEntryByPtr(uintptr_t ptr, SmemTransEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the trans entry exists or not with lock */
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter != ptr2EntryMap_.end()) {
         entry = iter->second;
@@ -72,14 +69,12 @@ Result SmemTransEntryManager::GetEntryByPtr(uintptr_t ptr, SmemTransEntryPtr &en
 Result SmemTransEntryManager::RemoveEntryByPtr(uintptr_t ptr)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the trans entry exists or not with lock */
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter == ptr2EntryMap_.end()) {
         SM_LOG_DEBUG("not found trans entry");
         return SM_OBJECT_NOT_EXISTS;
     }
 
-    /* assign to a tmp ptr and remove from map */
     auto entry = iter->second;
     ptr2EntryMap_.erase(iter);
     SM_LOG_DEBUG("remove trans entry success, entityPtr:0x" << std::hex << ptr);

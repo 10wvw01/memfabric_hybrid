@@ -46,22 +46,22 @@ protected:
 
     inline std::string NameAndPort() const noexcept;
 
-    int listenFd_ = -1;                         /* listen fd */
-    volatile bool needStop_ = false;            /* stop thread flag */
-    NewConnHandlerInner connHandler_ = nullptr; /* new connection handler */
-    LinkFactoryFn linkFactory_;                 /* link factory */
-    std::thread acceptThread_;                  /* accept thread */
-    std::atomic<bool> threadStarted_{false};    /* flag to ensure thread started */
-    const std::string listenIp_;                /* listen ip */
-    const uint16_t listenPort_;                 /* listen port */
-    const bool reusePort_;                      /* reuse listen port or not */
-    const bool enableTls_;                      /* enable tls */
-    SSL_CTX *sslCtx_ = nullptr;                 /* ssl ctx */
+    int listenFd_ = -1;
+    volatile bool needStop_ = false;
+    NewConnHandlerInner connHandler_ = nullptr;
+    LinkFactoryFn linkFactory_;
+    std::thread acceptThread_;
+    std::atomic<bool> threadStarted_{false};
+    const std::string listenIp_;
+    const uint16_t listenPort_;
+    const bool reusePort_;
+    const bool enableTls_;
+    SSL_CTX *sslCtx_ = nullptr;
     std::string threadName_ = "acc_accept_poll";
     int32_t pollTimeoutMs_ = 0;
 
 private:
-    bool started_ = false; /* listener started or not */
+    bool started_ = false;
 };
 using AccTcpListenerPtr = AccRef<AccTcpListener>;
 

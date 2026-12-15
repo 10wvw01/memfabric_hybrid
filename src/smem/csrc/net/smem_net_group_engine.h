@@ -75,7 +75,6 @@ struct GroupListenContext {
 
 #pragma pack(push, 4)
 struct SmemGroupInfo {
-    // dynamic info
     uint32_t version;
     uint32_t groupSize;
     uint32_t curEvent;
@@ -140,7 +139,6 @@ public:
 
     Result RegisterExit(const std::function<void(int)> &exit);
 
-    // dynamic group func
     int32_t AllocNumber();
 
     Result ReleaseNumber(int32_t val);

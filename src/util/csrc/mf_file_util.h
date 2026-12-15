@@ -18,38 +18,19 @@
 namespace ock {
 namespace mf {
 class FileUtil {
-    static constexpr uint32_t MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+    static constexpr uint32_t MAX_FILE_SIZE = 10 * 1024 * 1024;
+
 public:
-    /**
-       * @brief Get the lengthiest of path
-       *
-       * @return the lengthiest of path
-     */
     static constexpr size_t GetSafePathMax();
 
-    /**
-     * @brief Check if file or dir exists
-     */
     static bool Exist(const std::string &path);
 
-    /**
-     * @brief Check if the file or dir readable
-     */
     static bool Readable(const std::string &path);
 
-    /**
-     * @brief Check if the file or dir writable
-     */
     static bool Writable(const std::string &path);
 
-    /**
-     * @brief Check if the file or dir readable and writable
-     */
     static bool ReadAndWritable(const std::string &path);
 
-    /**
-     * @brief Create dir
-     */
     static bool MakeDir(const std::string &path, uint32_t mode);
 
     /**
@@ -57,9 +38,6 @@ public:
      */
     static bool MakeDirRecursive(const std::string &path, uint32_t mode);
 
-    /**
-     * @brief Remove the dir without sub dirs
-     */
     static bool Remove(const std::string &path, bool canonicalPath = true);
 
     /**
@@ -82,54 +60,20 @@ public:
      */
     static bool LibraryRealPath(const std::string &libDirPath, const std::string &libName, std::string &realPath);
 
-    /*
-     * @brief Check if this file is a regular file
-     */
     static bool CheckFileIsREG(std::string &dir);
 
-    /**
- * @brief Get size of a file
- */
     static size_t GetFileSize(const std::string &filePath);
 
-    /**
-     * @brief Close file
-     */
     static void CloseFile(FILE *fp);
 
-    /**
-     * @brief Check if the file or dir is symbol link
-     */
     static bool IsSymlink(const std::string &filePath);
 
-    /**
-     * @brief Check if the file is empty one
-     */
     static bool IsEmptyFile(const std::string &filePath);
 
-    /**
-     * @brief Find whether the path is a file or not
-     *
-     * @param path         [in] input path
-     * @return true if it is a file
-     */
     static bool IsFile(const std::string &path);
 
-    /**
-     * @brief Find whether the path is a directory or not
-     *
-     * @param path         [in] input path
-     * @return true if it is a directory
-     */
     static bool IsDir(const std::string &path);
 
-    /**
-     * @brief Find whether the path exceed the max size or not
-     *
-     * @param path         [in] input path
-     * @param maxSize      [in] the max size allowed
-     * @return true if the file size is less or equals to maxSize
-     */
     static bool CheckFileSize(const std::string &path, uint32_t maxSize = MAX_FILE_SIZE);
 };
 
@@ -335,7 +279,6 @@ inline size_t FileUtil::GetFileSize(const std::string &path)
 
 inline bool FileUtil::IsSymlink(const std::string &filePath)
 {
-    /* remove / at tail */
     std::string cleanPath = filePath;
     while (!cleanPath.empty() && cleanPath.back() == '/') {
         cleanPath.pop_back();

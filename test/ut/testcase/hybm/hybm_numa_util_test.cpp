@@ -112,9 +112,6 @@ protected:
     }
 };
 
-// ========================
-// Test Case 1: GetNumaCpuListImpl - Invalid Node
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaCpuListImpl_MissingNode)
 {
     constexpr uint32_t missingNumaIndex = 8U;
@@ -123,9 +120,6 @@ TEST_F(HybmNumaUtilTest, GetNumaCpuListImpl_MissingNode)
     EXPECT_FALSE(GetNumaCpuListImpl(missingNumaIndex, cpus));
 }
 
-// ========================
-// Test Case 2: ParseCpuListImpl - Success
-// ========================
 TEST_F(HybmNumaUtilTest, ParseCpuListImpl_Success)
 {
     std::vector<int32_t> cpus;
@@ -134,9 +128,6 @@ TEST_F(HybmNumaUtilTest, ParseCpuListImpl_Success)
     EXPECT_EQ(cpus, (std::vector<int32_t>{0, 1, 2, 4}));
 }
 
-// ========================
-// Test Case 3: GetNumaBindPolicyInfo - Performance Disabled
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_PerformanceDisabled)
 {
     const NumaBindPolicyInfo info = HybmNumaUtilForTest::GetNumaBindPolicyInfo(0U);
@@ -148,9 +139,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_PerformanceDisabled)
     EXPECT_TRUE(info.socketCpus.empty());
 }
 
-// ========================
-// Test Case 4: GetNumaBindPolicyInfo - Non-A5 Auto Policy
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_NonA5AutoPolicy)
 {
     gSocTypeForNumaUtilTest = AscendSocType::ASCEND_UNKNOWN;
@@ -164,9 +152,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_NonA5AutoPolicy)
     EXPECT_EQ(gDcmiCallCountForNumaUtilTest, 0U);
 }
 
-// ========================
-// Test Case 5: GetNumaBindPolicyInfo - Non-A5 Manual Policy
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_NonA5ManualPolicy)
 {
     gSocTypeForNumaUtilTest = AscendSocType::ASCEND_UNKNOWN;
@@ -181,9 +166,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_NonA5ManualPolicy)
     EXPECT_EQ(gDcmiCallCountForNumaUtilTest, 0U);
 }
 
-// ========================
-// Test Case 6: GetNumaBindPolicyInfo - A5 Auto Policy DCMI Failed
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5AutoPolicyDcmiFailed)
 {
     gSocTypeForNumaUtilTest = AscendSocType::ASCEND_950;
@@ -198,9 +180,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5AutoPolicyDcmiFailed)
     EXPECT_EQ(gDcmiCallCountForNumaUtilTest, 1U);
 }
 
-// ========================
-// Test Case 7: GetNumaBindPolicyInfo - A5 Auto Policy Success
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5AutoPolicySuccess)
 {
     constexpr int32_t deviceId = 7;
@@ -220,9 +199,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5AutoPolicySuccess)
     EXPECT_EQ(gDcmiDeviceIdForNumaUtilTest, deviceId);
 }
 
-// ========================
-// Test Case 8: GetNumaBindPolicyInfo - A5 Manual Policy Success
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5ManualPolicySuccess)
 {
     constexpr uint32_t numaIndex = 7U;
@@ -240,9 +216,6 @@ TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5ManualPolicySuccess)
     EXPECT_EQ(gDcmiDeviceIdForNumaUtilTest, DCMI_DEVICE_ID_NOT_SET);
 }
 
-// ========================
-// Test Case 9: GetNumaBindPolicyInfo - A5 Manual Policy NUMA Failed
-// ========================
 TEST_F(HybmNumaUtilTest, GetNumaBindPolicyInfo_A5ManualPolicyNumaFailed)
 {
     gSocTypeForNumaUtilTest = AscendSocType::ASCEND_950;

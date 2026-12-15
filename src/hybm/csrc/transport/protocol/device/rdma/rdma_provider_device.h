@@ -43,7 +43,6 @@ struct RdmaProviderDevice {
     std::mutex qpMutex;
     std::shared_ptr<RdmaProviderDeviceContext> context;
 
-    // ---- 本端设备与建链：proxy、provider 两侧共用 ----
     bool Open(uint32_t userDeviceId, uint32_t rankCount);
     void Close();
     bool RegisterMemory(void *hostAddr, uint64_t size);
@@ -54,7 +53,6 @@ struct RdmaProviderDevice {
     bool GetNotifySource(uint64_t &addr, uint32_t &rkey);
     void DestroyQp(void *qpHandle);
 
-    // ---- 发起端数据面：仅 proxy 侧使用，provider 进程只提供内存与 QP，不提交数据 ----
     // 创建 AI QP（RaQpAiCreate）：额外返回 device 侧 QP 地址与 SQ doorbell 信息，供 AICPU 直发使用。
     bool CreateAiQp(void *&qpHandle, TypicalQp &localQp, HccpAiQpInfo &aiInfo);
     // 本端 AI QP 创建时实际配置的发送 CQ 深度。cq_cstm=0 时 hccp 不回填 data_plane_info.scq，

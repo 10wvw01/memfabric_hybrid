@@ -40,8 +40,6 @@ void CheckTensors(const std::vector<at::Tensor> &tensors);
 
 void CheckSingleTensor(const at::Tensor &tensor);
 
-// std::vector<at::Tensor> CastOriginFormat(const std::vector<at::Tensor>& inputTensors);
-
 int32_t CheckNpuTensorsDifferentDevices(const std::vector<at::Tensor> &tensors);
 
 uint64_t GetNumelForZBAL(const at::Tensor &t);

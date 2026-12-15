@@ -123,9 +123,6 @@ class HeaderFields:
     padding: bytes
 
 
-# ==================== 私有函数 (相当于类的私有方法) ====================
-
-
 def __init_header_values(config: HeaderConfig):
     """初始化头部基本值"""
     code_len = 0 if config.before_header and config.large_packet else config.code_len
@@ -161,7 +158,6 @@ def __get_tag_fields(config, zero_bytes_32):
 
 def __build_header_fields(config: HeaderConfig, code_len, zero_bytes_32):
     """构建头部字段值"""
-    # 基本字段
     preamble, rev0, head_len, user_len, user_define_data, code_hash = (
         0x55AA55AA,
         int(0).to_bytes(20, "big"),
@@ -178,10 +174,8 @@ def __build_header_fields(config: HeaderConfig, code_len, zero_bytes_32):
     img_sign_algo = 0x8010000
     root_pubkey_len = 512
 
-    # 偏移字段
     img_offset, img_sign_obj_len, sign_offset = __get_offset_fields(config, code_len)
 
-    # 安全字段
     (
         sign_len,
         code_encrypt_flag,
@@ -193,21 +187,17 @@ def __build_header_fields(config: HeaderConfig, code_len, zero_bytes_32):
         code_encrypt_add,
     ) = (512, 0xFFFFFFFF, 0x2, zero_bytes_32, 1000, zero_bytes_32[:16], zero_bytes_32[:16], zero_bytes_32[:16])
 
-    # 保留字段
     rsv1 = int(0).to_bytes(88, "big")
     rsv2 = int(0).to_bytes(20, "big")
 
-    # BCM字段
     h2c_enable, h2c_cert_len, h2c_cert_offset = __get_bcm_fields(config)
 
-    # 其他字段
     root_pubkeyinfo = 0
     head_magic = 0x33CC33CC
     head_hash = zero_bytes_32
     cms_flag = int(0).to_bytes(16, "big")
     code_nvcnt = int(0).to_bytes(8, "big")
 
-    # 标签字段
     code_tag, ver_value, ver_padding, padding = __get_tag_fields(config, zero_bytes_32)
 
     return HeaderFields(
@@ -354,7 +344,6 @@ def __write_single_header(args, out, hash_buf, code_len, head_type=0):
     before_header = True if (args.position == "before_header") else False
     large_packet = True if (args.pkt_type == "large_pkt") else False
 
-    # 创建头部配置对象
     header_config = HeaderConfig(
         n_buf=n_buf,
         e_buf=e_buf,
@@ -409,9 +398,6 @@ def __add_magic_number_and_file_size(args, out, params: MagicNumberParams):
         offset = params.code_len + 0x4E0
         out.seek(offset, 0)
         out.write(params.code_len.to_bytes(8, "little"))
-
-
-# ==================== 公共函数 ====================
 
 
 def write_header_huawei(args, out, hash_buf, code_len):

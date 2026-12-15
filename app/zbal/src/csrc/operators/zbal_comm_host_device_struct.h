@@ -123,23 +123,23 @@ struct RankCoreMapping {
  * @brief group info of this communicator, this struct will be copy to device, keep it simple
  */
 struct CommGroupInfo {
-    uint16_t groupSize = 0;                                /* the ranks in the group */
-    uint16_t myGroupRank = 0;                              /* rank id in the group */
-    uintptr_t myMetaGva = 0;                               /* gva of mine */
-    uintptr_t myParamDataGva = 0;                          /* gva of for param exchange of operation */
-    uintptr_t myAddressExchangeGva = 0;                    /* gva of for address exchange of operation */
-    uint64_t sizeForCommGroupInfo = 0;                     /* max memory size of passing param from host to device */
-    uint64_t sizeForParam = 0;                             /* max memory size of exchange param */
-    uint64_t sizeForExchangeAddress = 0;                   /* max memory size for exchange operation data addresses */
+    uint16_t groupSize = 0;
+    uint16_t myGroupRank = 0;
+    uintptr_t myMetaGva = 0;
+    uintptr_t myParamDataGva = 0;
+    uintptr_t myAddressExchangeGva = 0;
+    uint64_t sizeForCommGroupInfo = 0;
+    uint64_t sizeForParam = 0;
+    uint64_t sizeForExchangeAddress = 0;
     uint64_t fftsConfig;                                   /* copy from CommGroupOptions.fftsConfig */
     uint16_t peerGroupRank2WorldRank[ZBAL_MAX_RANKS] = {}; /* rank id in group to world rank id relationship */
     uint64_t localDeviceMemSize;                           /* copy from CommGroupOptions.localDeviceMemSize */
     uint64_t waitSymbol;                                   /* wait symbol for op cross ranks */
-    uintptr_t hostMemoryForProfiling;                      /* memory for perf at host side */
-    uintptr_t devMemoryForProfiling;                       /* memory for perf at host side */
-    uint64_t tracePointPerCore;                            /* tracing points per core */
-    uint16_t groupIndex;                                   /* index of this group, start from 0 */
-    uint32_t dataOpType;                                   /* data operation type, see zbal_data_op_type_t */
+    uintptr_t hostMemoryForProfiling;
+    uintptr_t devMemoryForProfiling;
+    uint64_t tracePointPerCore;
+    uint16_t groupIndex; /* index of this group, start from 0 */
+    uint32_t dataOpType; /* data operation type, see zbal_data_op_type_t */
 };
 
 /* Data type values — shared between host and device, matches zbal_datatype_t in zbal_def.h */
@@ -156,7 +156,6 @@ constexpr uint32_t ZBAL_DTYPE_UINT8 = 9;
 constexpr uint32_t ZBAL_DTYPE_UINT16 = 10;
 constexpr uint32_t ZBAL_DTYPE_UINT32 = 11;
 
-/* Unified data type size function (host + device shared) */
 inline uint32_t ZBALDataTypeSize(uint32_t dataType)
 {
     switch (dataType) {
@@ -181,9 +180,6 @@ inline uint32_t ZBALDataTypeSize(uint32_t dataType)
     }
 }
 
-/* ================================================================
- * AICPU workspace layout constants and shared structs (host + device)
- * ================================================================ */
 constexpr uint32_t ZBAL_AICPU_INIT_CTX_OFFSET = 4096;
 constexpr uint32_t ZBAL_AICPU_DEBUG_BUF_OFFSET = 4352;
 constexpr uint32_t ZBAL_AICPU_DEBUG_BUF_SIZE = 4096;
@@ -237,20 +233,20 @@ enum AicpuCommAlg : uint32_t {
 
 /* Kernel param — passed via aclrtKernelArgsAppend, ACL runtime handles H2D automatically. */
 struct AicpuWorkDesc {
-    uint64_t sdmaWorkspaceGva; /* SDMA workspace GVA */
-    uint32_t commType;         /* ZBAL_CMD_ALLGATHER / SCATTER / ... */
-    uint32_t commAlg;          /* resolved algorithm (host fills via SelectCommAlg, device reads desc->commAlg) */
-    uint64_t sendBuffer;       /* send buffer GVA */
-    uint64_t recvBuffer;       /* recv buffer GVA */
-    uint64_t buffer;           /* scratch buffer GVA (AllReduce temp workspace) */
-    uint64_t count;            /* data byte count */
-    uint32_t dataType;         /* zbal_datatype_t enum */
-    uint32_t root;             /* root rank (scatter/broadcast/gather) / peer (send/recv) */
-    uint32_t reduceOp;         /* zbal_reduce_op_t (PROD=0, SUM=1, MAX=2, MIN=3) — maps to SDMA opCode */
-    uint32_t numCores;         /* runtime per-op core count (host sets via GetCommOpConfig) */
-    uint32_t numChPerCore;     /* runtime per-op channels per core (host sets via GetCommOpConfig) */
-    uint64_t waitSymbol;       /* incrementing barrier flag — avoids cross-call stale-flag races */
-    uint64_t reserved[4];      /* extensions: Gather [0]=root exchange GVA; AlltoAllV uses [0..2] */
+    uint64_t sdmaWorkspaceGva;
+    uint32_t commType;   /* ZBAL_CMD_ALLGATHER / SCATTER / ... */
+    uint32_t commAlg;    /* resolved algorithm (host fills via SelectCommAlg, device reads desc->commAlg) */
+    uint64_t sendBuffer; /* send buffer GVA */
+    uint64_t recvBuffer; /* recv buffer GVA */
+    uint64_t buffer;     /* scratch buffer GVA (AllReduce temp workspace) */
+    uint64_t count;      /* data byte count */
+    uint32_t dataType;
+    uint32_t root;         /* root rank (scatter/broadcast/gather) / peer (send/recv) */
+    uint32_t reduceOp;     /* zbal_reduce_op_t (PROD=0, SUM=1, MAX=2, MIN=3) — maps to SDMA opCode */
+    uint32_t numCores;     /* runtime per-op core count (host sets via GetCommOpConfig) */
+    uint32_t numChPerCore; /* runtime per-op channels per core (host sets via GetCommOpConfig) */
+    uint64_t waitSymbol;   /* incrementing barrier flag — avoids cross-call stale-flag races */
+    uint64_t reserved[4];  /* extensions: Gather [0]=root exchange GVA; AlltoAllV uses [0..2] */
 };
 
 struct AicpuInitContext {

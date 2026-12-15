@@ -98,14 +98,11 @@ ZResult Bootstrap::Initialize() noexcept
         return Z_OK;
     }
 
-    /* init signal handler */
     std::signal(SIGUSR1, signal_handler);
 
-    /* initialize env */
     EnvHelper::Initialize();
     EnvHelper::DumpEnv();
 
-    /* verify basic options */
     auto result = VerifyOptions();
     if (result != Z_OK) {
         ZBAL_LOG_ERROR("Initialize bootstrap options invalid, ret=" << result);
@@ -132,16 +129,13 @@ void Bootstrap::UnInitialize() noexcept
         return;
     }
 
-    /* destroy memory bootstrap */
     DestroyMemoryBootstrap();
 
-    /* set flag */
     inited_ = false;
 }
 
 ZResult Bootstrap::CreateMemBootstrap() noexcept
 {
-    /* translate options from api options to internal options */
     MemBootstrapOptions memOptions{};
     memOptions.boostrapType = static_cast<MemBoostrapType>(options_.btType);
     memOptions.deviceId = options_.deviceId;
@@ -154,21 +148,18 @@ ZResult Bootstrap::CreateMemBootstrap() noexcept
 
     ZBAL_LOG_INFO("MemBootstrapOptions dump: " << memOptions);
 
-    /* new bootstrap */
     auto memBootstrap = MemBootstrap::Create(memOptions);
     if (memBootstrap == nullptr) {
         ZBAL_LOG_ERROR("Create MemoryBootstrap instance failed");
         return Z_ERROR;
     }
 
-    /* initialize */
     auto result = memBootstrap->Initialize();
     if (result != Z_OK) {
         ZBAL_LOG_ERROR("mem bootstrap init failed, ret=" << result);
         return result;
     }
 
-    /* assign output */
     auto &memOutput = memBootstrap->GetOutput();
     output_.deviceGva = memOutput.gvaDevice;
     output_.myDeviceGva = memOutput.myGvaDevice;
@@ -195,11 +186,9 @@ void Bootstrap::DestroyMemoryBootstrap() noexcept
         return;
     }
 
-    /* swap to tmp bootstrap */
     auto tmpBootstrap = memBootstrap_;
     memBootstrap_ = nullptr;
 
-    /* do un-initialize */
     tmpBootstrap->UnInitialize();
 }
 

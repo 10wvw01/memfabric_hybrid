@@ -31,7 +31,6 @@ using Stat = c10_npu::NPUCachingAllocator::Stat;
 using StatArray = c10_npu::NPUCachingAllocator::StatArray;
 using DeviceStats = c10_npu::NPUCachingAllocator::DeviceStats;
 
-// Aggregate two Stat values by summing all 4 fields.
 inline Stat agg_stat(const Stat &a, const Stat &b)
 {
     Stat r{};
@@ -42,7 +41,6 @@ inline Stat agg_stat(const Stat &a, const Stat &b)
     return r;
 }
 
-// Aggregate two StatArrays element-wise (over AGGREGATE/SMALL_POOL/LARGE_POOL).
 inline StatArray agg_stat_array(const StatArray &a, const StatArray &b)
 {
     StatArray r{};
@@ -52,7 +50,6 @@ inline StatArray agg_stat_array(const StatArray &a, const StatArray &b)
     return r;
 }
 
-// Aggregate DMA + SMA DeviceStats for mix-alloc mode.
 inline DeviceStats agg_device_stats(const DeviceStats &dma, const DeviceStats &sma)
 {
     DeviceStats r{};

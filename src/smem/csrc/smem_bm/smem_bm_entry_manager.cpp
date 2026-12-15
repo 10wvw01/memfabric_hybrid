@@ -102,12 +102,6 @@ int32_t SmemBmEntryManager::PrepareStore()
         uint16_t model = (config_.rankId == 0 && config_.startConfigStoreServer) ? CSM_BOTH : CSM_CLIENT;
         confStore_ = StoreFactory::CreateStoreByUrl(storeURL_, model, worldSize_, static_cast<int>(config_.rankId));
         SM_ASSERT_RETURN(confStore_ != nullptr, StoreFactory::GetFailedReason());
-        // In HA (etcd) mode CreateHaStore constructs the clientDelegate with the
-        // default rankId=-1, so its localRankId_ is UINT32_MAX until SetRankId is
-        // called. Propagate the configured rankId here so the join path (which
-        // uses the delegate's localRankId_ via EnableAsyncMode/PackJoin) sends the
-        // correct rank. TcpConfigStore already received rankId in the TCP path,
-        // so this is a no-op there.
         auto mgr = Convert<ConfigStore, ConfigStoreManager>(confStore_);
         if (mgr.Get() != nullptr) {
             mgr->SetRankId(config_.rankId);
@@ -157,7 +151,6 @@ int32_t SmemBmEntryManager::AutoRanking()
 Result SmemBmEntryManager::CreateEntryById(uint32_t id, SmemBmEntryPtr &entry /* out */)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the bm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     SM_VALIDATE_RETURN(id < HYBM_ENTITY_ID_SEGMENT_SIZE,
                        "invalid id: " << id << ", valid range:  [0, " << HYBM_ENTITY_ID_SEGMENT_SIZE << ")",
@@ -168,7 +161,6 @@ Result SmemBmEntryManager::CreateEntryById(uint32_t id, SmemBmEntryPtr &entry /*
         return SM_DUPLICATED_OBJECT;
     }
 
-    /* create new bm entry */
     SmemBmEntryOptions opt{id, config_.rankId, worldSize_, config_.controlOperationTimeout};
     auto store = StoreFactory::PrefixStore(confStore_, std::string("(").append(std::to_string(id)).append(")_"));
     if (store == nullptr) {
@@ -179,11 +171,9 @@ Result SmemBmEntryManager::CreateEntryById(uint32_t id, SmemBmEntryPtr &entry /*
     auto tmpEntry = SmMakeRef<SmemBmEntry>(opt, store);
     SM_ASSERT_RETURN(tmpEntry != nullptr, SM_NEW_OBJECT_FAILED);
 
-    /* add into set and map */
     entryIdMap_.emplace(id, tmpEntry);
     ptr2EntryMap_.emplace(reinterpret_cast<uintptr_t>(tmpEntry.Get()), tmpEntry);
 
-    /* assign out object ptr */
     entry = tmpEntry;
     SM_LOG_DEBUG("create new bm entry success, id: " << id);
     return SM_OK;
@@ -192,7 +182,6 @@ Result SmemBmEntryManager::CreateEntryById(uint32_t id, SmemBmEntryPtr &entry /*
 Result SmemBmEntryManager::GetEntryByPtr(uintptr_t ptr, SmemBmEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the bm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter != ptr2EntryMap_.end()) {
@@ -207,7 +196,6 @@ Result SmemBmEntryManager::GetEntryByPtr(uintptr_t ptr, SmemBmEntryPtr &entry)
 Result SmemBmEntryManager::GetEntryById(uint32_t id, SmemBmEntryPtr &entry)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the bm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = entryIdMap_.find(id);
     if (iter != entryIdMap_.end()) {
@@ -222,7 +210,6 @@ Result SmemBmEntryManager::GetEntryById(uint32_t id, SmemBmEntryPtr &entry)
 Result SmemBmEntryManager::RemoveEntryByPtr(uintptr_t ptr)
 {
     std::lock_guard<std::mutex> guard(entryMutex_);
-    /* look up the bm entry exists or not with lock */
     SM_ASSERT_RETURN(inited_, SM_NOT_STARTED);
     auto iter = ptr2EntryMap_.find(ptr);
     if (iter == ptr2EntryMap_.end()) {
@@ -230,11 +217,9 @@ Result SmemBmEntryManager::RemoveEntryByPtr(uintptr_t ptr)
         return SM_OBJECT_NOT_EXISTS;
     }
 
-    /* assign to a tmp ptr and remove from map */
     auto entry = iter->second;
     ptr2EntryMap_.erase(iter);
 
-    /* remove from id set */
     SM_ASSERT_RETURN(entry != nullptr, SM_ERROR);
     entryIdMap_.erase(entry->Id());
 
@@ -256,7 +241,6 @@ Result SmemBmEntryManager::UpdateStoreUrl(const std::string &storeURL)
 
     SM_LOG_INFO("update store URL from " << storeURL_ << " to " << storeURL);
 
-    // Parse new URL to extract IP and port
     UrlExtraction newExtraction;
     SM_ASSERT_RETURN(newExtraction.ExtractIpPortFromUrl(storeURL) == SM_OK, SM_INVALID_PARAM);
 

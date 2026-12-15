@@ -33,10 +33,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# -- Defaults ------------------------------------------------------------------
 IMAGE_NAME="memfabric-ci:latest"
 
-# -- Parse args ----------------------------------------------------------------
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --help)
@@ -50,13 +48,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# -- Helpers -------------------------------------------------------------------
 info()  { echo -e "  \e[36m[CI]\e[0m  $*"; }
 ok()    { echo -e "  \e[32m[OK]\e[0m  $*"; }
 err()   { echo -e "  \e[31m[ERR]\e[0m  $*"; }
 header(){ echo -e "\n\e[1;34m=== $* ===\e[0m"; }
 
-# -- Step 1: Check prerequisites -----------------------------------------------
 check_prerequisites() {
     if ! command -v docker &>/dev/null; then
         err "docker not found. Install Docker or use a CI runner with Docker support."
@@ -92,7 +88,6 @@ check_prerequisites() {
     ok "All bind mount sources exist"
 }
 
-# -- Step 2: Build Docker image from .devcontainer/Dockerfile -------------------
 build_image() {
     info "Building Docker image: $IMAGE_NAME"
     info "  Dockerfile: $PROJECT_DIR/.devcontainer/Dockerfile"
@@ -103,7 +98,6 @@ build_image() {
     ok "Image built: $IMAGE_NAME"
 }
 
-# -- Step 3: Run container (mirrors devcontainer.json) -------------------------
 run_in_container() {
     info "Starting container..."
 
@@ -148,7 +142,6 @@ run_in_container() {
     ok "Container run completed"
 }
 
-# -- Main ----------------------------------------------------------------------
 echo ""
 echo "============================================"
 echo " MemFabric CI -- DevContainer Check"

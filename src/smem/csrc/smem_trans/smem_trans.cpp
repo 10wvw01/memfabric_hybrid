@@ -66,7 +66,6 @@ SMEM_API smem_trans_t smem_trans_create(const smem_trans_config_t *config, uint3
     SM_VALIDATE_RETURN(strlen(config->url) != 0, "invalid config->url, which is empty", nullptr);
     WriteGuard transLock(g_smemTransMutex_);
 
-    /* create entry */
     auto entry = SmemTransEntry::Create(*config);
     if (entry == nullptr) {
         SM_LOG_ERROR("create entity happen error, url: " << config->url << " flags: " << flags);
@@ -81,7 +80,6 @@ SMEM_API void smem_trans_destroy(smem_trans_t handle, uint32_t flags)
     SM_ASSERT_RET_VOID(handle != nullptr);
     WriteGuard transLock(g_smemTransMutex_);
 
-    /* remove entry by ptr */
     auto result = SmemTransEntryManager::Instance().RemoveEntryByPtr(reinterpret_cast<uintptr_t>(handle));
     if (result == SM_OBJECT_NOT_EXISTS) {
         SM_LOG_AND_SET_LAST_ERROR("not found handle ");
@@ -124,13 +122,11 @@ SMEM_API int32_t smem_trans_register_mem(smem_trans_t handle, void *address, siz
     SM_VALIDATE_RETURN(address != nullptr, "invalid address, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(capacity != 0, "invalid capacity, which is 0", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
     }
 
-    /* register memory to entry */
     auto result = entry->RegisterLocalMemory(address, capacity, flags);
     if (result != SM_OK) {
         SM_LOG_AND_SET_LAST_ERROR("register local failed, result: " << result << " address: " << address
@@ -156,13 +152,11 @@ SMEM_API int32_t smem_trans_batch_register_mem(smem_trans_t handle, void *addres
         regMemories.push_back(std::make_pair(addresses[i], capacities[i]));
     }
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
     }
 
-    /* register memory to entry */
     auto result = entry->RegisterLocalMemories(regMemories, flags);
     if (result != SM_OK) {
         SM_LOG_AND_SET_LAST_ERROR("register local failed, result: " << result << " count: " << count);
@@ -177,7 +171,6 @@ SMEM_API int32_t smem_trans_deregister_mem(smem_trans_t handle, void *address)
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(address != nullptr, "invalid address, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -194,7 +187,6 @@ SMEM_API int32_t smem_trans_write(smem_trans_t handle, const void *local_addr, c
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -211,7 +203,6 @@ SMEM_API int32_t smem_trans_batch_write(smem_trans_t handle, const void *local_a
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -228,7 +219,6 @@ SMEM_API int32_t smem_trans_read(smem_trans_t handle, void *local_addr, const ch
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -246,7 +236,6 @@ SMEM_API int32_t smem_trans_batch_read(smem_trans_t handle, void *local_addrs[],
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -264,7 +253,6 @@ SMEM_API int32_t smem_trans_write_submit(smem_trans_t handle, const void *local_
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(stream != nullptr, "invalid stream, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -282,7 +270,6 @@ SMEM_API int32_t smem_trans_read_submit(smem_trans_t handle, void *local_addr, c
     SM_VALIDATE_RETURN(remote_unique_id != nullptr, "invalid remote_unique_id, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(stream != nullptr, "invalid stream, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -301,7 +288,6 @@ SMEM_API int32_t smem_trans_batch_write_submit(smem_trans_t handle, const void *
     SM_VALIDATE_RETURN(remoteUniqueId != nullptr, "invalid remoteUniqueId, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(stream != nullptr, "invalid stream, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -320,7 +306,6 @@ SMEM_API int32_t smem_trans_batch_read_submit(smem_trans_t handle, void *localAd
     SM_VALIDATE_RETURN(remoteUniqueId != nullptr, "invalid remoteUniqueId, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(stream != nullptr, "invalid stream, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -337,7 +322,6 @@ SMEM_API int32_t smem_trans_batch_copy(smem_trans_t handle, smem_trans_batch_par
     SM_VALIDATE_RETURN(param != nullptr, "invalid param, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(batchId != nullptr, "invalid batchId, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -358,7 +342,6 @@ SMEM_API int32_t smem_trans_batch_status_query(smem_trans_t handle, uint64_t bat
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(result != nullptr, "invalid result, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;
@@ -373,7 +356,6 @@ SMEM_API int32_t smem_trans_get_rpc_port(smem_trans_t handle, uint16_t *port)
     SM_VALIDATE_RETURN(handle != nullptr, "invalid handle, which is null", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(port != nullptr, "invalid port, which is null", SM_INVALID_PARAM);
 
-    /* get entry by ptr */
     SmemTransEntryPtr entry;
     if (auto result = GetEntryByHandle(handle, entry); result != SM_OK) {
         return result;

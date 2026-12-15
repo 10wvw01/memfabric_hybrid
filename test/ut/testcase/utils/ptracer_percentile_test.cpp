@@ -25,9 +25,6 @@ constexpr uint32_t P50_UPPER = 60U;
 constexpr uint32_t P99_LOWER = 90U;
 constexpr double RATIO_P50 = 0.50;
 constexpr double RATIO_P99 = 0.99;
-// ============================================================
-// Log2BucketIndex
-// ============================================================
 
 TEST(Log2BucketIndexTest, Bucket0_Covers0To3)
 {
@@ -51,10 +48,6 @@ TEST(Log2BucketIndexTest, HighValue_ClampedToLastBucket)
     EXPECT_EQ(Log2BucketIndex(1U << (NUM_LOG_BUCKETS - 1)), NUM_LOG_BUCKETS - 1);
     EXPECT_EQ(Log2BucketIndex(0xFFFFFFFFU), NUM_LOG_BUCKETS - 1);
 }
-
-// ============================================================
-// SampleBucket
-// ============================================================
 
 TEST(SampleBucketTest, AddAndGetAt)
 {
@@ -120,10 +113,6 @@ TEST(SampleBucketTest, MergeFrom_Overflow_Downsamples)
     EXPECT_EQ(bucket.NumStored(), 4U);
     EXPECT_EQ(bucket.NumAdded(), 6U);
 }
-
-// ============================================================
-// PercentileSamples
-// ============================================================
 
 using TestPercentile = PercentileSamples<TLS_SAMPLE_SIZE>;
 

@@ -156,7 +156,6 @@ Result HcomTransportManager::OpenDevice(const TransportOptions &options)
 Result HcomTransportManager::OpenService(const TransportOptions &options, ReconnectMode reconnectMode)
 {
     std::lock_guard<std::mutex> openLock(openMutex_);
-    // per-instance double-open protection (the normal flow already guarantees one open per instance in compose)
     if (rpcService_ != 0) {
         ++openRefCnt_;
         BM_LOG_INFO("hcom service already opened, increase refCnt: " << openRefCnt_);
@@ -215,8 +214,6 @@ Result HcomTransportManager::CloseDevice()
 {
     std::lock_guard<std::mutex> openLock(openMutex_);
     BM_ASSERT_LOG_AND_RETURN(rpcService_ != 0, "rpcService_ = " << rpcService_, BM_OK);
-    // protection against closing an instance twice: only decrement the count, do not destroy service / MR /
-    // reconnect thread
     if (openRefCnt_ > 1) {
         --openRefCnt_;
         BM_LOG_INFO("hcom service still used by other entities, skip destroy, refCnt: " << openRefCnt_);
@@ -793,7 +790,7 @@ Result HcomTransportManager::InnerReadRemote(uint32_t rankId, uint64_t lAddr, ui
                                                << " size: " << size);
 
     auto addrOffset = rAddr - mr.addr;
-    rAddr = mr.lva + addrOffset; // rewrite to remote local va
+    rAddr = mr.lva + addrOffset;
     req.rAddress = (void *)rAddr;
     return DlHcomApi::ChannelGet(channel, req, nullptr);
 }
@@ -832,7 +829,7 @@ Result HcomTransportManager::InnerWriteRemote(uint32_t rankId, uint64_t lAddr, u
     BM_LOG_DEBUG("Try to write remote rankId: " << rankId << " channel: " << (void *)channel
                                                 << " lKey:" << req.lKey.keys[0] << " rKey: " << req.rKey.keys[0]
                                                 << " size: " << size);
-    rAddr = mr.lva + addrOffset; // rewrite to remote local va
+    rAddr = mr.lva + addrOffset;
 
     req.rAddress = (void *)rAddr;
     return DlHcomApi::ChannelPut(channel, req, nullptr);
@@ -880,7 +877,7 @@ Result HcomTransportManager::ReadRemoteAsync(uint32_t rankId, uint64_t lAddr, ui
     }
     CopyHcomOneSideKey(mr.lKey, req.rKey);
     auto addrOffset = rAddr - mr.addr;
-    rAddr = mr.lva + addrOffset; // rewrite to remote local va
+    rAddr = mr.lva + addrOffset;
     BM_LOG_DEBUG("Try to read remote rankId: " << rankId << " channel: " << (void *)channel
                                                << " lKey:" << req.lKey.keys[0] << " rKey: " << req.rKey.keys[0]
                                                << " lAddr:" << VaToStr(lAddr) << " rAddr: " << VaToStr(rAddr)
@@ -951,7 +948,7 @@ Result HcomTransportManager::WriteRemoteAsync(uint32_t rankId, uint64_t lAddr, u
     }
     CopyHcomOneSideKey(mr.lKey, req.rKey);
     auto addrOffset = rAddr - mr.addr;
-    rAddr = mr.lva + addrOffset; // rewrite to remote local va
+    rAddr = mr.lva + addrOffset;
     BM_LOG_DEBUG("Try to write remote rankId: " << rankId << " channel: " << (void *)channel
                                                 << " lKey:" << req.lKey.keys[0] << " rKey: " << req.rKey.keys[0]
                                                 << " lAddr:" << VaToStr(lAddr) << " rAddr: " << VaToStr(rAddr)
@@ -1002,7 +999,7 @@ Result HcomTransportManager::WriteRemoteBatchAsync(uint32_t rankId, const CopyDe
     }
 
     uint32_t allBatch = descriptor.counts.size();
-    auto batchs = (allBatch + HCOM_IOV_BATCH_SIZE - 1) / HCOM_IOV_BATCH_SIZE; // 向上取整
+    auto batchs = (allBatch + HCOM_IOV_BATCH_SIZE - 1) / HCOM_IOV_BATCH_SIZE;
     uint32_t index = 0;
     while (index < batchs) {
         Channel_OneSideRequestSgl sglReq;
@@ -1028,7 +1025,7 @@ Result HcomTransportManager::WriteRemoteBatchAsync(uint32_t rankId, const CopyDe
                 return BM_ERROR;
             }
             auto offset = reinterpret_cast<uint64_t>(rAddr) - mr.addr;
-            req.rAddress = reinterpret_cast<void *>(mr.lva + offset); // rewrite to remote local va
+            req.rAddress = reinterpret_cast<void *>(mr.lva + offset);
             CopyHcomOneSideKey(mr.lKey, req.rKey);
             BM_LOG_DEBUG("Try to write remote rankId: " << rankId << " channel: " << (void *)channel
                                                         << " lKey:" << req.lKey.keys[0] << " rKey: " << req.rKey.keys[0]
@@ -1445,7 +1442,7 @@ Result HcomTransportManager::ReadRemoteBatchAsync(uint32_t rankId, const CopyDes
         return BM_NOT_CONNECTED;
     }
     uint32_t allBatch = descriptor.counts.size();
-    auto batchs = (allBatch + HCOM_IOV_BATCH_SIZE - 1) / HCOM_IOV_BATCH_SIZE; // 向上取整
+    auto batchs = (allBatch + HCOM_IOV_BATCH_SIZE - 1) / HCOM_IOV_BATCH_SIZE;
     uint32_t index = 0;
     while (index < batchs) {
         Channel_OneSideRequestSgl sglReq;
@@ -1472,7 +1469,7 @@ Result HcomTransportManager::ReadRemoteBatchAsync(uint32_t rankId, const CopyDes
             }
             CopyHcomOneSideKey(mr.lKey, req.rKey);
             auto offset = reinterpret_cast<uint64_t>(rAddr) - mr.addr;
-            req.rAddress = reinterpret_cast<void *>(mr.lva + offset); // rewrite to remote local va
+            req.rAddress = reinterpret_cast<void *>(mr.lva + offset);
             BM_LOG_DEBUG("Try to read remote rankId: " << rankId << " channel: " << (void *)channel
                                                        << " lKey:" << req.lKey.keys[0] << " rKey: " << req.rKey.keys[0]
                                                        << " lAddr:" << VaToStr(req.lAddress) << " rAddr: "

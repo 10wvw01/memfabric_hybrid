@@ -9,7 +9,6 @@
 # See the Mulan PSL v2 for more details.
 
 ####################################################################
-# etcd client
 ####################################################################
 message(STATUS "BUILD_ETCD_BACKEND = ${BUILD_ETCD_BACKEND}")
 if (BUILD_ETCD_BACKEND)

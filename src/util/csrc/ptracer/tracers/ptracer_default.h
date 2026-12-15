@@ -75,7 +75,7 @@ private:
     std::condition_variable dumpCond_{};
 
 private:
-    size_t MAX_DUMP_SIZE = 10 * 1024 * 1024; /* 10MB */
+    size_t MAX_DUMP_SIZE = 10 * 1024 * 1024;
 };
 } // namespace tracer
 } // namespace mf

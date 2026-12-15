@@ -34,26 +34,6 @@ constexpr uint32_t UB_ALIGN_SIZE_GPC = 32;
  * M = total count of non-zero entries. After the kernel, outputs[0..M) and
  * packedGroupList[0..M) hold the compacted results; the tails are left untouched.
  *
- * Metadata staging (modeled on zbal AlltoAllV): numLocalExpert is read once via GM scalar in Init to
- * size the UB buffers, then numLocalExpert / inputs / outputs / lens / groupList are bulk-copied
- * (DataCopyPad GM->UB, MTE2) into LocalTensors in LoadMetadata. After a PipeBarrier all
- * metadata is read via LocalTensor.GetValue (S-pipe UB read) -- no repeated GM scalar reads.
- *
- * Core partitioning: the TOTAL element count across all non-zero entries is split across cores
- * as [coreLeft, coreRight). All cores collaborate on each non-zero entry -- a single entry's
- * data is sliced across cores (mid-entry startOffset) so that even a single large entry keeps
- * all cores busy. effAivNum = min(aivNum, totalElements); cores with idx >= effAivNum do
- * nothing. Unaligned slice offsets/lengths are handled by DataCopyPad. The last core takes the
- * remainder, so [0, totalElements) is fully covered with no gaps/overlaps. Accumulators are
- * 64-bit to avoid overflow for large totalElements.
- *
- * packedGroupList write strategy: ONLY Core 0 touches packedGroupList_. It counts non-zero
- * entries (packedCount = M), stashes the non-zero groupList values into packedLocalBuf_
- * (pre-allocated in Init for the worst case N entries) via SetValue, and bulk-copies them to
- * packedGroupList_ in a single DataCopyPad. This avoids cross-core GM scalar writes entirely
- * and matches the AscendC UB-staging paradigm. The data copy path (CopyCoreRange) is
- * independent of packedGroupList and runs on all cores.
- *
  * Invariants (guaranteed by caller, kernel does not re-validate):
  *   - num_local_expert equals N, the common length of inputs / outputs / lens / groupList.
  *   - outputs and packedGroupList each have at least N slots (only [0, M) are written).
@@ -133,9 +113,6 @@ private:
         AscendC::DataCopyPad(local, gmTensor, copyParams, padParams);
     }
 
-    // Stage numLocalExpert / inputs / outputs / lens / groupList from GM into UB LocalTensors. After
-    // PipeBarrier<PIPE_ALL>, all metadata is readable via GetValue (S-pipe UB read). numLocalExpert is
-    // staged too (per alltoallv pattern) even though size_ is already known from Init.
     HYBM_AICORE_KERNEL void LoadMetadata()
     {
         AscendC::LocalTensor<uint32_t> numLocalExpertLT = numLocalExpertBuf_.Get<uint32_t>();
@@ -152,7 +129,6 @@ private:
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    // Sum of lens[i] over non-zero groupList entries: total element count to copy.
     HYBM_AICORE_KERNEL uint64_t CountTotalElements()
     {
         uint64_t total = 0;
@@ -164,9 +140,6 @@ private:
         return total;
     }
 
-    // Split [0, totalElements) across effAivNum cores. perCore = totalElements / effAivNum;
-    // the last core takes the remainder so [0, totalElements) is fully covered with no
-    // gaps/overlaps. No artificial block alignment (see file header comment).
     HYBM_AICORE_KERNEL void ComputeCoreRange(uint64_t totalElements, uint32_t effAivNum, uint64_t &coreLeft,
                                              uint64_t &coreRight)
     {
@@ -175,11 +148,6 @@ private:
         coreRight = (aivIndex_ == effAivNum - 1) ? totalElements : (coreLeft + perCore);
     }
 
-    // Walk non-zero entries in compacted order; copy the slice of each entry overlapping
-    // [coreLeft, coreRight). A single entry may be split across cores (mid-entry startOffset).
-    // outIdx is the compacted slot index shared with CopySlice; it advances for every non-zero
-    // entry so all cores see a consistent compacted order. packedGroupList is NOT written here --
-    // it is handled exclusively by Core 0 in CollectPackedGroupList.
     HYBM_AICORE_KERNEL void CopyCoreRange(uint64_t coreLeft, uint64_t coreRight)
     {
         uint64_t cumLeft = 0;
@@ -200,10 +168,6 @@ private:
         }
     }
 
-    // Core 0 alone owns packedGroupList_. Count non-zero entries (M), stash values via SetValue
-    // into packedLocalBuf_ (pre-allocated in Init for the worst case N entries), then bulk-copy
-    // to GM. Other cores skip this entirely, removing any cross-core concurrent GM scalar
-    // writes on packedGroupList_.
     HYBM_AICORE_KERNEL void CollectPackedGroupList()
     {
         if (aivIndex_ != 0) {
@@ -236,7 +200,6 @@ private:
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    // Copy inputs[inIdx][offset .. offset+count) -> outputs[outIdx][offset .. offset+count).
     HYBM_AICORE_KERNEL void CopySlice(uint32_t inIdx, uint32_t outIdx, uint64_t offset, uint64_t count)
     {
         if (count == 0) {

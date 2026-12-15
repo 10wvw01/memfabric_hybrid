@@ -246,7 +246,7 @@ private:
                static_cast<uint64_t>(sliceIdx) * c.strideBytes;
     }
 
-    /* ================================================================
+    /*
     * Phase 1: self-copy + init stats, interleaved per slice.
     *
     * Self-copy: my data → recvBuf[myRank], sliced into ZBAL_AG_SLICE_PER_CORE.
@@ -254,7 +254,7 @@ private:
     *   my recvBuf[myRank]" — written right after that slice's copy. SDMA processes
     *   SQEs in order, so stat[s] completes only after slice-s copy, letting the
     *   downstream rank start slice-0 after 1/3 of self-copy (ring pipeline fill).
-    * ================================================================ */
+    */
     static int EmitPhase1Sqes(AicpuAlgorithmCtx &alg, const CommOpParams &op, const RingCtx &c)
     {
         SqeLocalRingBuffer *ring = alg.ringBufs;
@@ -286,12 +286,12 @@ private:
         return BUILD_MORE;
     }
 
-    /* ================================================================
+    /*
     * Phase 2: process ONE slice per call (enables ring pipelining).
     *
-    * chunkCurBase = (iter << 2) | slice. The per-slice doorbell lets the next
+    * chunkCurBase (iter << 2) | slice. The per-slice doorbell lets the next
     * rank start slice-0 while the current rank is still on slice-1.
-    * ================================================================ */
+    */
     /* Wait for upstream stat for this slice, then copy data from neighbor's
      * recvBuf to local recvBuf (data forwarding along the ring). */
     static int WaitAndCopyNeighborSlice(AicpuAlgorithmCtx &alg, const CommOpParams &op, const RingCtx &c,
@@ -400,7 +400,7 @@ private:
         return 0;
     }
 
-    /* ================================================================
+    /*
     * EndOpBarrier — cross-rank barrier at operation end (flag slot[2]).
     *
     * Ensures all ranks finish THIS operation (BOTH cores) before any rank's
@@ -422,7 +422,7 @@ private:
     *
     * Every return path calls AicpuCoreBarrier to prevent core 1 deadlock
     * in 2-core {2,1} configurations (DOUBLE_RING uses CW core 0 / CCW core 1).
-    * ================================================================ */
+    */
     static int EndOpBarrier(AicpuAlgorithmCtx &alg, const CommOpParams &op, volatile stars_channel_info_t **channels,
                             uint32_t numChPerCore, volatile uint8_t *workspace, uint32_t coreId, uint32_t numCores)
     {

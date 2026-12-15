@@ -149,7 +149,6 @@ public:
     std::vector<uint64_t> readDestinations;
     ock::mf::CopyDescriptor readBatchDescriptor;
 
-    // 计数器
     uint64_t openDeviceCount{0};
     uint64_t closeDeviceCount{0};
     uint64_t registerMemoryRegionCount{0};
@@ -168,7 +167,6 @@ public:
     uint64_t readRemoteBatchAsyncCount{0};
     uint64_t queryHasRegisteredCount{0};
 
-    // 结果
     ock::mf::Result openDeviceResult{BM_OK};
     ock::mf::Result closeDeviceResult{BM_OK};
     ock::mf::Result registerMemoryRegionResult{BM_OK};
@@ -187,7 +185,6 @@ public:
     bool queryHasRegisteredResult{false};
     std::string nicName{"eth0"};
 
-    // 重置方法
     void Reset() noexcept
     {
         registeredRegion = {};
@@ -239,13 +236,11 @@ public:
     void SetUp() override
     {
         ock::mf::test::StubIdentityVaMappings();
-        // 模拟 AscendApiImpl::Memcpy 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::Memcpy,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟 AscendApiImpl::MemcpyAsync 方法
         aclCopies.clear();
         MOCKER_CPP(&ock::mf::AscendApiImpl::MemcpyAsync,
                    ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
@@ -256,12 +251,10 @@ public:
                 return BM_OK;
             }));
 
-        // 模拟 AscendApiImpl::SynchronizeStream 方法
         MOCKER_CPP(&ock::mf::AscendApiImpl::SynchronizeStream, ock::mf::Result(*)(ock::mf::AscendApiImpl *, void *))
             .stubs()
             .will(returnValue(0));
 
-        // 模拟全局函数
         MOCKER(HybmGetInitDeviceId).stubs().will(returnValue(0));
 
         transportManagerMock_ = std::make_shared<TransportManagerMock>();
@@ -301,7 +294,6 @@ protected:
 
 TEST_F(HybmDataOpHostRdmaTest, initialize_success)
 {
-    // 测试 Initialize 成功场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
@@ -309,21 +301,17 @@ TEST_F(HybmDataOpHostRdmaTest, initialize_success)
 
 TEST_F(HybmDataOpHostRdmaTest, initialize_already_inited)
 {
-    // 测试重复初始化场景
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
 
-    // 再次调用 Initialize 应该返回 BM_OK
     ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
-    // 不应再次调用 RegisterMemoryRegion
     ASSERT_EQ(1UL, transportManagerMock_->registerMemoryRegionCount);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, initialize_register_memory_failed)
 {
-    // 测试 RegisterMemoryRegion 失败场景
     transportManagerMock_->registerMemoryRegionResult = BM_MALLOC_FAILED;
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_MALLOC_FAILED, ret);
@@ -332,20 +320,15 @@ TEST_F(HybmDataOpHostRdmaTest, initialize_register_memory_failed)
 
 TEST_F(HybmDataOpHostRdmaTest, uninitialize)
 {
-    // 测试 UnInitialize 场景
-    // 先初始化
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
-    // 调用 UnInitialize
     dataOp_->UnInitialize();
-    // 验证资源是否被释放
     ASSERT_EQ(1UL, transportManagerMock_->unregisterMemoryRegionCount);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_local_host_to_global_host_same_rank)
 {
-    // 测试本地主机到全局主机的拷贝（同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -360,7 +343,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_local_host_to_global_host_same_rank)
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_local_host_to_global_host_different_rank)
 {
-    // 测试本地主机到全局主机的拷贝（不同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -372,14 +354,12 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_local_host_to_global_host_different_ran
 
     ret = dataOp_->DataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
     // 由于QueryHasRegistered默认返回false，且rdmaSwapSpaceSize_不为0，所以会使用SafePut
-    // SafePut中会调用WriteRemote
     ASSERT_EQ(BM_OK, ret);
     ASSERT_EQ(1UL, transportManagerMock_->writeRemoteCount);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_local_device_to_global_host_same_rank)
 {
-    // 测试本地设备到全局主机的拷贝（同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -394,7 +374,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_local_device_to_global_host_same_rank)
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_local_device_to_global_host_different_rank)
 {
-    // 测试本地设备到全局主机的拷贝（不同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -411,7 +390,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_local_device_to_global_host_different_r
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_host_same_rank)
 {
-    // 测试全局主机到本地主机的拷贝（同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -426,7 +404,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_host_same_rank)
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_host_different_rank)
 {
-    // 测试全局主机到本地主机的拷贝（不同rank）
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -443,21 +420,18 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_host_different_ran
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_unsupported_direction)
 {
-    // 测试不支持的拷贝方向
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 使用一个无效的方向
     ret = dataOp_->DataCopy(params, static_cast<hybm_data_copy_direction>(HYBM_DATA_COPY_DIRECTION_BUTT), options);
     ASSERT_EQ(BM_INVALID_PARAM, ret);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_async)
 {
-    // 测试异步数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -472,7 +446,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_async)
 
 TEST_F(HybmDataOpHostRdmaTest, wait)
 {
-    // 测试等待操作
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -482,25 +455,21 @@ TEST_F(HybmDataOpHostRdmaTest, wait)
 
 TEST_F(HybmDataOpHostRdmaTest, transform_va)
 {
-    // 测试 VA 转换
     // TransformVa 方法不依赖于初始化状态，直接调用即可
     void *src = nullptr;
     void *dst = nullptr;
     dataOp_->TransformVa(src, dst, HYBM_LOCAL_HOST_TO_GLOBAL_HOST);
-    // TransformVa 调用了 HybmVaManager::GetInstance().TransformVa，这里主要测试调用是否成功
     ASSERT_TRUE(true);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy)
 {
-    // 测试批量数据拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -509,26 +478,22 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy)
     params.destinations = destinations;
     params.dataSizes = dataSizes;
 
-    // 添加分组信息
     std::pair<uint32_t, uint32_t> p2pInfo{0UL, 1UL};
     options.groupMap[p2pInfo].push_back(0UL);
     options.groupMap[p2pInfo].push_back(1UL);
 
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_local_device_to_global_host)
 {
-    // 测试批量从本地设备到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -538,20 +503,17 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_local_device_to_global_host)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options);
-    // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_local_device)
 {
-    // 测试批量从全局主机到本地设备的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -561,20 +523,17 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_local_device)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
-    // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_local_host)
 {
-    // 测试批量从全局主机到本地主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -584,20 +543,17 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_local_host)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
-    // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_global_host)
 {
-    // 测试批量从全局主机到全局主机的拷贝
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -607,20 +563,17 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_global_host_to_global_host)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_invalid_direction)
 {
-    // 测试批量拷贝无效方向
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {nullptr, nullptr};
     void *destinations[2] = {nullptr, nullptr};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -630,13 +583,11 @@ TEST_F(HybmDataOpHostRdmaTest, batch_data_copy_invalid_direction)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, static_cast<hybm_data_copy_direction>(HYBM_DATA_COPY_DIRECTION_BUTT), options);
-    // 应该返回BM_INVALID_PARAM
     ASSERT_EQ(BM_INVALID_PARAM, ret);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_device)
 {
-    // 测试全局主机到本地设备的拷贝，间接测试CopyGva2Device
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -651,7 +602,6 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_local_device)
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_global_host)
 {
-    // 测试全局主机到全局主机的拷贝，间接测试CopyGva2Gva
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -662,13 +612,11 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_global_host)
     options.destRankId = rankId_ + 1UL;
 
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于SafePut需要swap空间，这里可能返回BM_ERROR或BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_ERROR);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_global_host_remote)
 {
-    // 测试全局主机到全局主机的拷贝（源和目标都不是本地），间接测试CopyGva2Gva
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -684,14 +632,12 @@ TEST_F(HybmDataOpHostRdmaTest, data_copy_global_host_to_global_host_remote)
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_operations)
 {
-    // 批量拷贝冒烟：LH2GH 方向，验证批处理流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(0x3000)};
     void *destinations[2] = {reinterpret_cast<void *>(0x2000), reinterpret_cast<void *>(0x4000)};
     uint64_t dataSizes[2] = {HYBM_PRE_REG_SIZE_THRES + 1ULL, HYBM_PRE_REG_SIZE_THRES + 1ULL};
@@ -700,22 +646,18 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_operations)
     params.destinations = destinations;
     params.dataSizes = dataSizes;
 
-    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_ld2gh)
 {
-    // 测试批量从本地设备到全局主机的拷贝，间接测试BatchWriteLD2RH
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(0x3000)};
     void *destinations[2] = {reinterpret_cast<void *>(0x2000), reinterpret_cast<void *>(0x4000)};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -725,20 +667,17 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_ld2gh)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_gh2ld)
 {
-    // 测试批量从全局主机到本地设备的拷贝，间接测试BatchReadRH2LD
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
     hybm_batch_copy_params params{};
     ock::mf::ExtOptions options{};
 
-    // 准备批量拷贝参数
     void *sources[2] = {reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(0x3000)};
     void *destinations[2] = {reinterpret_cast<void *>(0x2000), reinterpret_cast<void *>(0x4000)};
     uint64_t dataSizes[2] = {1024ULL, 2048ULL};
@@ -748,13 +687,11 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_gh2ld)
     params.dataSizes = dataSizes;
 
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_get_local_mr_addr_indirect)
 {
-    // 通过BatchDataCopy间接测试GetLocalMrAddr函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -771,15 +708,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_get_local_mr_addr_indirect)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1UL;
 
-    // 测试批量拷贝，间接调用GetLocalMrAddr
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_data_copy_large_buffer)
 {
-    // 批量拷贝冒烟：本端缓冲大于预注册阈值时，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -796,15 +730,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_data_copy_large_buffer)
     options.srcRankId = rankId_;
     options.destRankId = rankId_;
 
-    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于使用了mock，应该返回BM_OK或BM_MALLOC_FAILED
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_device_indirect)
 {
-    // 通过DataCopy间接测试CopyGva2Device函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -815,14 +746,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_device_indirect)
     ock::mf::ExtOptions options{};
     options.srcRankId = rankId_;
 
-    // 测试全局主机到本地设备的拷贝，间接调用CopyGva2Device
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
     ASSERT_EQ(BM_OK, ret);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_gva_indirect)
 {
-    // 通过DataCopy间接测试CopyGva2Gva函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -832,14 +761,11 @@ TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_gva_indirect)
     params.dataSize = 1024ULL;
     ock::mf::ExtOptions options{};
 
-    // 测试全局主机到全局主机的拷贝，间接调用CopyGva2Gva
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能需要swap空间，这里可能返回BM_OK或BM_ERROR
     ASSERT_TRUE(ret == BM_OK || ret == BM_ERROR);
 
-    // 测试源和目标rank都不是本地的情况
     options.srcRankId = rankId_ + 1UL;
     options.destRankId = rankId_ + 2UL;
     ret = dataOp_->DataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_HOST, options);
@@ -848,7 +774,6 @@ TEST_F(HybmDataOpHostRdmaTest, test_copy_gva2_gva_indirect)
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_large_buffer)
 {
-    // 批量拷贝冒烟：大缓冲 + 远端 rank，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -865,15 +790,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_large_buffer)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
 
-    // 触发批量拷贝
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_small_buffer)
 {
-    // 批量拷贝冒烟：小缓冲 + 远端 rank，LH2GH 流程可正常返回
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -890,15 +812,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_copy_lh2gh_small_buffer)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1;
 
-    // 测试批量拷贝，间接调用BatchUnRegisterLocalMr
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_write_ld2rh_indirect)
 {
-    // 通过BatchDataCopy间接测试BatchWriteLD2RH函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -915,15 +834,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_write_ld2rh_indirect)
     options.srcRankId = rankId_;
     options.destRankId = rankId_ + 1UL;
 
-    // 测试批量从本地设备到全局主机的拷贝，间接调用BatchWriteLD2RH
     ret = dataOp_->BatchDataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_batch_read_rh2ld_indirect)
 {
-    // 通过BatchDataCopy间接测试BatchReadRH2LD函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -940,15 +856,12 @@ TEST_F(HybmDataOpHostRdmaTest, test_batch_read_rh2ld_indirect)
     options.srcRankId = rankId_ + 1UL;
     options.destRankId = rankId_;
 
-    // 测试批量从全局主机到本地设备的拷贝，间接调用BatchReadRH2LD
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, test_inner_batch_read_rh2lh_indirect)
 {
-    // 通过BatchDataCopy间接测试InnerBatchReadRH2LH函数
     auto ret = dataOp_->Initialize();
     ASSERT_EQ(BM_OK, ret);
 
@@ -965,9 +878,7 @@ TEST_F(HybmDataOpHostRdmaTest, test_inner_batch_read_rh2lh_indirect)
     options.srcRankId = rankId_ + 1UL;
     options.destRankId = rankId_;
 
-    // 测试批量从全局主机到本地主机的拷贝，间接调用InnerBatchReadRH2LH
     ret = dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_HOST, options);
-    // 由于可能存在初始化问题，所以不严格要求返回BM_OK
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 

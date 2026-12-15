@@ -143,16 +143,16 @@ private:
     /* 断链原因：决定是否允许同步持久化存活名单。心跳超时仅表示本窗口内未观测到心跳，可能由
        本进程线程饥饿或被冻结导致观测失效，也可能对端确实停止上报，不等价于对端真的退出。 */
     enum class BrokenReason : uint32_t {
-        TCP_BROKEN,        /* acc 层检测到真实链路断开 */
-        HEARTBEAT_TIMEOUT, /* 心跳巡检判定超时 */
+        TCP_BROKEN,
+        HEARTBEAT_TIMEOUT,
     };
 
     /* 心跳记录：除心跳时刻外，记录该时刻链路所属 worker 的累计不可观测时长快照；
        判定时以两次快照之差，从静默时长中扣除本进程不可观测的窗口。stampMs 为单调时钟毫秒。 */
     struct HeartbeatRecord {
-        int64_t stampMs{0};    /* 最近一次心跳时刻（单调时钟 ms） */
-        uint64_t unobsMs{0};   /* 该时刻所属 worker 的累计不可观测时长(ms) */
-        uint32_t workerIdx{0}; /* 链路所属 worker 下标 */
+        int64_t stampMs{0};  /* 最近一次心跳时刻（单调时钟 ms） */
+        uint64_t unobsMs{0}; /* 该时刻所属 worker 的累计不可观测时长(ms) */
+        uint32_t workerIdx{0};
     };
 
     // 持有 storeMutex_ 拷出集群状态快照：仅做数据拷贝（短持锁），GM 三维度经 GetSnapshot
@@ -183,7 +183,6 @@ private:
     void GetWakeupList(const std::string &key, std::list<ock::acc::AccTcpRequestContext> &waiters,
                        std::list<ock::acc::AccTcpRequestContext> &watchers) noexcept;
 
-    /* business handler */
     Result SetHandler(const ock::acc::AccTcpRequestContext &context, SmemMessage &request) noexcept;
     Result GetHandler(const ock::acc::AccTcpRequestContext &context, SmemMessage &request) noexcept;
     Result PrefixGetHandler(const ock::acc::AccTcpRequestContext &context, SmemMessage &request) noexcept;

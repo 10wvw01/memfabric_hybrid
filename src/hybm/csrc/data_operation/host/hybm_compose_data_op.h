@@ -24,10 +24,6 @@
 
 namespace ock {
 namespace mf {
-/**
- * @brief Combine multiple data operators into a single external interface, with the diversity of data operators
- * not exposed to the Entity.
- */
 class HostComposeDataOp : public DataOperator {
 public:
     HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm, HybmEntityTagInfoPtr tag) noexcept;

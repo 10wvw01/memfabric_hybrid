@@ -132,7 +132,6 @@ TEST_F(MFFileUtilTest, MakeDirRecursive_CreatesNestedDir)
     EXPECT_TRUE(FileUtil::MakeDirRecursive(nestedDir, 0755)); // 0755
     EXPECT_TRUE(FileUtil::Exist(nestedDir));
     EXPECT_TRUE(FileUtil::IsDir(nestedDir));
-    // Cleanup
     EXPECT_TRUE(FileUtil::RemoveDirRecursive(tmpBase));
     EXPECT_FALSE(FileUtil::Exist(tmpBase));
 }

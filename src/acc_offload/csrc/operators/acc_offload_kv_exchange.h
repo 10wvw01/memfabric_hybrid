@@ -52,30 +52,6 @@ constexpr int32_t KV_EXCHANGE_START_DIM = 64 - 2;
 constexpr int32_t KV_EXCHANGE_START_DIM = 48 - 2;
 #endif
 
-/*
- * Fused address-computation + copy kernel for the page_first(host) <->
- * layer_first(device) KV cache exchange.  Unlike acc_sparse_copy, no
- * (src, dst, len) entry table is built on the host: every AIV core derives
- * the addresses of the (page, layer, split) blocks it owns directly from the
- * device-resident page indices and the per-component layout metadata, so the
- * indices never round-trip through the CPU.
- *
- * The copy pipeline is mode independent (RunPipeline: two-stage UB double
- * buffering); only the iteration order differs, so each host layout mode
- * plugs in its own Walker with the same FirstEntry/NextEntry contract:
- *
- *   PageFirstWalker  (mode 0): pages round-robined across AIV cores (outer
- *       loop); each core walks its pages' components and layers sequentially
- *       (inner loop).
- *
- *   LayerFirstWalker (mode 1): layers are the outer loop and pages the inner
- *       loop.  Pages are block-partitioned across cores (not round-robined)
- *       so that contiguous pages in the sorted indices array stay on the same
- *       core.  A peek-ahead scan merges runs of pages whose host AND device
- *       slots are both contiguous into a single large copy, reducing DMA
- *       request overhead.  When no contiguous run is found, the kernel
- *       degrades to per-page copies with the same UB double buffering.
- */
 class OffloadKvExchangeKernel {
 public:
     enum HostLayoutMode : int32_t {
@@ -170,9 +146,6 @@ private:
         uint32_t bytes = 0;
     };
 
-    // Iterator cursor shared by both walkers: which component / layer / width
-    // split is in flight, plus the resolved (devicePage, hostPage) pair of the
-    // row being transferred.
     struct Cursor {
         int32_t comp = 0;
         int64_t layer = 0;
@@ -180,10 +153,6 @@ private:
         int64_t devicePage = 0;
         int64_t hostPage = 0;
     };
-
-    // ------------------------------------------------------------------
-    // Shared helpers
-    // ------------------------------------------------------------------
 
     HYBM_AICORE_KERNEL int32_t FirstNonEmptyComp()
     {
@@ -225,7 +194,6 @@ private:
         bindQueue_.FreeTensor(local);
     }
 
-    // Resolve the host/device page numbers of `page` into the cursor.
     HYBM_AICORE_KERNEL void LoadPages(Cursor &cur, int64_t page)
     {
         const int64_t token = page * pageSize_;
@@ -233,10 +201,6 @@ private:
         cur.hostPage = hostIdxGm_.GetValue(token) / pageSize_;
     }
 
-    // Build the copy entry for the cursor's current row. `rowWidth` is the
-    // contiguous byte width at the cursor (one page slot for page_first, the
-    // merged page run for layer_first); the entry is split when it exceeds
-    // the UB buffer.
     HYBM_AICORE_KERNEL bool MakeEntry(EntryCtx &ctx, const Cursor &cur, int64_t rowWidth)
     {
         const Component &c = comps_[cur.comp];
@@ -252,10 +216,6 @@ private:
         ctx.bytes = static_cast<uint32_t>(len);
         return ctx.bytes > 0;
     }
-
-    // ------------------------------------------------------------------
-    // Mode 0 walker: page-first host (page-outer / layer-inner, round-robin)
-    // ------------------------------------------------------------------
 
     struct PageFirstWalker {
         explicit HYBM_AICORE_KERNEL PageFirstWalker(OffloadKvExchangeKernel *k) : k_(k) {}
@@ -289,8 +249,6 @@ private:
         }
 
     private:
-        // Step to the next (split, layer, component, page) position. Pages are
-        // round-robined across cores: page += aivNum_.
         HYBM_AICORE_KERNEL bool Advance()
         {
             const Component &c = k_->comps_[cur_.comp];
@@ -323,11 +281,6 @@ private:
         Cursor cur_;
         int64_t page_ = 0;
     };
-
-    // ------------------------------------------------------------------
-    // Mode 1 walker: layer-first host (layer-outer / page-inner, block
-    // partition with peek-ahead merging)
-    // ------------------------------------------------------------------
 
     struct LayerFirstWalker {
         explicit HYBM_AICORE_KERNEL LayerFirstWalker(OffloadKvExchangeKernel *k) : k_(k)
@@ -374,9 +327,6 @@ private:
             return mergeCount_ * k_->comps_[cur_.comp].width;
         }
 
-        // Step to the next (split, page-run, layer, component) position: the
-        // current merged run first, then the next run, then the next layer,
-        // then the next component.
         HYBM_AICORE_KERNEL bool Advance()
         {
             if (cur_.offset + KV_EXCHANGE_UB_BUFFER_SIZE < MergedWidth()) {
@@ -433,12 +383,6 @@ private:
         int64_t pagePos_ = 0;
         int64_t mergeCount_ = 1;
     };
-
-    // ------------------------------------------------------------------
-    // Mode-independent copy pipeline: two-stage UB double buffering. While
-    // the current slot drains to GM the next slot is already filling, so the
-    // copy latency of consecutive entries overlaps.
-    // ------------------------------------------------------------------
 
     template<typename Walker>
     HYBM_AICORE_KERNEL void RunPipeline(Walker &walker)

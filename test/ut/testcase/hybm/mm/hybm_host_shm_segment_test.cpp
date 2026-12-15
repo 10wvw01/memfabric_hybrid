@@ -295,10 +295,6 @@ TEST_F(HybmHostShmSegmentTest, ReleaseSliceMemory_NullSlice_NoCrash)
     EXPECT_NE(ret, BM_OK);
 }
 
-// ─────────────────────────────────────────────────────────────────
-// 以下用例覆盖真实 POSIX 路径（/dev/shm + mmap），无需设备 mock
-// ─────────────────────────────────────────────────────────────────
-
 namespace {
 class HybmHostShmVaGuard {
 public:
@@ -349,26 +345,21 @@ TEST_F(HybmHostShmSegmentTest, ReserveMemorySpace_FullRealShmFlow)
     // memfd 池为匿名文件，不会生成 /dev/shm 路径文件
     EXPECT_EQ(stat(shmPath.c_str(), &st), segment.useMemfd_ ? -1 : 0);
 
-    // 空 imports_ 时 Mmap 直接成功
     EXPECT_EQ(segment.Mmap(), BM_OK);
 
-    // 真实 AllocLocalMemory + AddVaInfo
     MemSlicePtr slice;
     ASSERT_EQ(segment.AllocLocalMemory(HYBM_LARGE_PAGE_SIZE, slice), BM_OK);
     ASSERT_NE(slice, nullptr);
 
-    // GetMemSlice 命中与未命中（quiet 两种取值）
     EXPECT_EQ(segment.GetMemSlice(slice->ConvertToId(), false), slice);
     EXPECT_EQ(segment.GetMemSlice(reinterpret_cast<hybm_mem_slice_t>(0xDEADBEEF), true), nullptr);
     EXPECT_EQ(segment.GetMemSlice(reinterpret_cast<hybm_mem_slice_t>(0xDEADBEEF), false), nullptr);
 
-    // 内存范围判定
     EXPECT_TRUE(segment.MemoryInRange(slice->vAddress_, 1));
     EXPECT_FALSE(segment.MemoryInRange(reinterpret_cast<void *>(0x1UL), 1));
     EXPECT_TRUE(segment.IsLocalRange(segment.localVirtualBase_, 1));
     EXPECT_FALSE(segment.IsLocalRange(segment.localVirtualBase_ + options.size + 1, 1));
 
-    // 清理：FreeMemory → close fd + unlink + munmap + FreeReserveGva
     EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
     EXPECT_EQ(stat(shmPath.c_str(), &st), -1);
 }
@@ -387,7 +378,6 @@ TEST_F(HybmHostShmSegmentTest, MapImportedShm_WithRealPeerFiles)
     void *addr = nullptr;
     ASSERT_EQ(segment.ReserveMemorySpace(&addr), BM_OK);
 
-    // 通过真实 Import 填充 imports_（rank 0/2）
     ShmExportInfo info0{};
     info0.magic = DRAM_SLICE_EXPORT_INFO_MAGIC;
     info0.rankId = 0U;
@@ -406,7 +396,6 @@ TEST_F(HybmHostShmSegmentTest, MapImportedShm_WithRealPeerFiles)
     ASSERT_EQ(segment.Import({ex0, ex2}, nullptr, HYBM_IMPORT_RANK_INVALID, entryKinds), BM_OK);
     ASSERT_EQ(segment.imports_.size(), 2U);
 
-    // Mmap 真实映射两个 peer shm
     ASSERT_EQ(segment.Mmap(), BM_OK);
     auto expectedGva = [&segment, &options](uint32_t rankId) -> uint64_t {
         return reinterpret_cast<uint64_t>(segment.globalVirtualAddress_) + options.maxSize * rankId;
@@ -416,7 +405,6 @@ TEST_F(HybmHostShmSegmentTest, MapImportedShm_WithRealPeerFiles)
     EXPECT_EQ(segment.importedShmFds_.count(0U), 1U);
     EXPECT_EQ(segment.importedShmFds_.count(2U), 1U);
 
-    // 重复 Mmap 幂等
     ASSERT_EQ(segment.Mmap(), BM_OK);
 
     // 已映射 rank 直接调用 MapImportedShm → 提前返回

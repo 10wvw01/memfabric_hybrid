@@ -17,11 +17,9 @@
 
 namespace zbal {
 namespace bootstrap {
-/* types for bootstrap */
 class Bootstrap;
 using BootstrapPtr = ZRef<Bootstrap>;
 
-/* types for mem bootstrap */
 class MemBootstrap;
 using MemBootstrapPtr = ZRef<MemBootstrap>;
 class MemFabricBoostrap;
@@ -34,14 +32,14 @@ enum MemBoostrapType : uint16_t {
 };
 
 struct MemBootstrapOptions {
-    MemBoostrapType boostrapType = MBT_MEMFABRIC; /* memory init type */
-    uint16_t deviceId = 0;                        /* device id */
-    uint32_t rankCount = 0;                       /* total rank count */
-    uint32_t rankId = 0;                          /* my rank id */
-    uint64_t totalMemSize = 0;                    /* total memory size */
-    uint32_t flags = 0;                           /* optional flags */
-    uint32_t dataOperationType = 0;               /* data operation type, see zbal_data_op_type_t */
-    std::string ipPort;                           /* SHM exchange ip port */
+    MemBoostrapType boostrapType = MBT_MEMFABRIC;
+    uint16_t deviceId = 0;
+    uint32_t rankCount = 0;
+    uint32_t rankId = 0;
+    uint64_t totalMemSize = 0;
+    uint32_t flags = 0;
+    uint32_t dataOperationType = 0; /* data operation type, see zbal_data_op_type_t */
+    std::string ipPort;
 
     friend std::ostream &operator<<(std::ostream &os, const MemBootstrapOptions &options)
     {

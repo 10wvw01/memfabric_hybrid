@@ -269,7 +269,6 @@ def get_item_set(config_file, sign_file_dir, version) -> Tuple[int, Dict, List]:
         if not check_config_item(node):
             return -1, None, None, None
 
-    # 排除不存在的文件
     nodes = []
     for node in origin_nodes:
         input_file = os.path.join(sign_file_dir, node.attrib["input"])
@@ -477,7 +476,6 @@ def add_bios_esbc_header(root_dir, item_size_set, sign_file_dir):
     返回：-1:失败，0：成功
     """
     bios_esbc_header_tool_path = os.path.join(root_dir, "script", "signtool", "esbc_header")
-    # 检查加头工具目录是否存在
     if not os.path.exists(bios_esbc_header_tool_path):
         COMM_LOG.cilog_error(THIS_FILE_NAME, "bios esbc tool dir not exits")
         return -1
@@ -487,7 +485,6 @@ def add_bios_esbc_header(root_dir, item_size_set, sign_file_dir):
 
         if conf_item.nvcnt:
             cmd = f'{os.environ["HI_PYTHON"]} {os.path.join(bios_esbc_header_tool_path, "esbc_header.py")}'
-            # 用esbc_header.py工具脚本添加esbc头
             cmd += f" -raw_img {input_file} -out_img {input_file}"
             cmd += f" -version {conf_item.version} -nvcnt {conf_item.nvcnt} -tag {conf_item.tag}"
 
@@ -515,11 +512,9 @@ def convert_der_file(crl_file: str, der_file: str) -> int:
         1 - 失败（包括文件不存在、OpenSSL 未安装、转换失败等）
     """
     try:
-        # 检查输入文件是否存在
         if not os.path.isfile(crl_file):
             logging.error("Input CRL file not found: %s", crl_file)
             return 1
-        # 调用 openssl 转换
         cmd = f"openssl crl -in {crl_file} -outform DER -out {der_file}"
         result = _run_cmd(cmd)
         if result[0] != 0:
@@ -698,35 +693,28 @@ def _setup_sign_generation(params, sign_tmp_path, product_delivery_path):
 
 def add_bios_header(params: AddHeaderParams) -> int:
     """生成每个镜像的签名并绑定"""
-    # 准备临时目录
     sign_tmp_path = _prepare_sign_environment(params.root_dir)
     product_delivery_path = os.path.join(params.root_dir)
 
-    # 添加ESBC头
     ret_code = add_bios_esbc_header(params.root_dir, params.item_size_set, params.sign_file_dir)
     if ret_code != 0:
         return ret_code
 
-    # 生成ini文件
     ret_code = _setup_ini_generation(params, sign_tmp_path, product_delivery_path)
     if ret_code != 0:
         return ret_code
 
-    # 执行签名
     if params.add_sign == "true":
         ret_code = _setup_sign_generation(params, sign_tmp_path, product_delivery_path)
         if ret_code != 0:
             return ret_code
 
-    # 准备CRL文件
     der_file = _prepare_crl_file(params.root_dir, sign_tmp_path)
 
-    # 处理镜像头部绑定
     ret_code = _process_image_headers(params, der_file, sign_tmp_path, product_delivery_path)
     if ret_code != 0:
         return ret_code
 
-    # 删除中间残留文件
     if os.path.isdir(sign_tmp_path):
         shutil.rmtree(sign_tmp_path)
 
@@ -736,7 +724,6 @@ def add_bios_header(params: AddHeaderParams) -> int:
 
 def check_params(params):
     """检查参数。"""
-    # 检查BIOS配置文件是否存在
     if not os.path.exists(params["config_file"]):
         COMM_LOG.cilog_error(
             THIS_FILE_NAME,
@@ -744,11 +731,9 @@ def check_params(params):
             params["config_file"],
         )
         return -1
-    # 检查BIOS工具是否存在
     if not os.path.exists(params["bios_tool_path"]):
         COMM_LOG.cilog_error(THIS_FILE_NAME, "biostool dir not exits")
         return -1
-    # 检查签名脚本是否存在
     logging.info("sign tool path: %s", params["sgn_tool_path"])
     if not os.path.exists(params["sgn_tool_path"]):
         COMM_LOG.cilog_error(THIS_FILE_NAME, "sign tools script not exits")
@@ -791,7 +776,6 @@ def main(argv=None):
     # 如果add_sign是false，则直接返回，加头&签名均不执行
     if add_sign == "false":
         return 0
-    # 将MY_PATH的父目录赋值给root_dir
     root_dir = os.path.dirname(os.path.dirname(MY_PATH))
 
     # 需要签名的文件清单
@@ -801,7 +785,6 @@ def main(argv=None):
     bios_tool_path = os.path.join(root_dir, "script", "signtool", "image_pack")
 
     sgn_tool_path = os.path.join(root_dir, "script", "sign", "community_sign_build.py")
-    # 判断args.sign_script是否存在值，签名插件脚本路径
     if hasattr(args, "sign_script") and args.sign_script:
         sgn_tool_path = args.sign_script
 

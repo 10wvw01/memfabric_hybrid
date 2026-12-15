@@ -82,7 +82,6 @@ TEST_F(SmemTest, SetConfigStoreTlsKey_ReturnsOk)
 TEST_F(SmemTest, IsValidBackendOp_DefaultOp_ReturnsFalse)
 {
     smem_conf_store_backend_op_t op{};
-    // Zero-initialized op should be invalid (all function pointers are null)
     int32_t ret = smem_config_store_set_backend_op(&op);
     EXPECT_NE(ret, 0);
 }

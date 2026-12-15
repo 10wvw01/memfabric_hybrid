@@ -29,13 +29,11 @@ readonly MF_BUILD_JOBS="${MF_BUILD_JOBS:-32}"
 
 export ENABLE_FUZZ="ON"
 
-# 关键文件列表
 REQUIRED_FILES=(
     "${SECODE_FUZZZ_PATH}/lib/libSecodefuzz.a"
     "${SECODE_FUZZZ_PATH}/include/secodefuzz/secodeFuzz.h"
 )
 
-# 检查文件是否完整
 check_files_exist() {
     for file in "${REQUIRED_FILES[@]}"; do
         if [ ! -f "$file" ]; then
@@ -46,17 +44,14 @@ check_files_exist() {
     return 0
 }
 
-# 如果 secodefuzz 目录不存在，或者文件不完整，则拉取和编译
 if [ ! -d "${SECODE_FUZZZ_PATH}" ] || ! check_files_exist; then
     echo "secodefuzz directory or required files missing. Cloning and building secodefuzz..."
 
-    # 如果目录存在但文件不完整，删除目录以重新拉取和编译
     if [ -d "${SECODE_FUZZZ_PATH}" ]; then
         echo "Removing incomplete secodefuzz directory..."
         rm -rf "${SECODE_FUZZZ_PATH}"
     fi
 
-    # 拉取 secodefuzz 代码
     cd "${TEST_3RD_PATH}"
     git clone secodefuzz.git # use fuzz git repo as neccessary
     if [ $? -ne 0 ]; then
@@ -64,7 +59,6 @@ if [ ! -d "${SECODE_FUZZZ_PATH}" ] || ! check_files_exist; then
         exit 1
     fi
 
-    # 切换到指定版本
     cd secodefuzz
     git checkout -b v2.4.8 v2.4.8
     if [ $? -ne 0 ]; then
@@ -72,14 +66,12 @@ if [ ! -d "${SECODE_FUZZZ_PATH}" ] || ! check_files_exist; then
         exit 1
     fi
 
-    # 编译 secodefuzz
     bash build.sh
     if [ $? -ne 0 ]; then
         echo "Failed to build secodefuzz."
         exit 1
     fi
 
-    # 创建安装目录并复制文件
     mkdir -p "${SECODE_FUZZZ_PATH}/lib"
     cp ./examples/out-bin-x64/out/* "${SECODE_FUZZZ_PATH}/lib"
     cp ./examples/out-bin-x64/libSecodefuzz.a "${SECODE_FUZZZ_PATH}/lib"

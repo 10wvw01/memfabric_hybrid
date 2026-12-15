@@ -184,7 +184,6 @@ Result DlHalApi::LoadLibrary(uint32_t gvaVersion)
         return BM_DL_FUNCTION_FAILED;
     }
 
-    /* load sym */
     auto ret = LoadHybmVmmLibrary(gvaVersion);
     if (ret != 0) {
         dlclose(halHandle);
