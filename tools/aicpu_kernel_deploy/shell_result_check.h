@@ -74,7 +74,7 @@ inline aclError LoadFunction(const std::string &so, const char *function, aclrtF
     return ret;
 }
 
-inline aclError ExecuteShell(const char *command, bool &submitted)
+inline aclError RunShellCommand(const char *command, bool &submitted)
 {
     submitted = false;
     aclrtFuncHandle function = nullptr;
@@ -102,6 +102,43 @@ inline aclError ExecuteShell(const char *command, bool &submitted)
     submitted = true;
     ret = aclrtSynchronizeStream(stream.value);
     printf("cmd='%s' launch=0 sync=%d\n", command, ret);
+    return ret;
+}
+
+inline aclError ExecuteShell(const char *command, bool &submitted)
+{
+    // 校验入口属于调用方 Context，命令异常只能影响临时 Context。
+    submitted = false;
+    aclrtContext caller = nullptr;
+    int32_t device = -1;
+    auto ret = aclrtGetCurrentContext(&caller);
+    if (!ret)
+        ret = aclrtGetDevice(&device);
+    if (ret || !caller) {
+        printf("[E] get caller context or device ret=%d device=%d\n", ret, device);
+        return 1;
+    }
+    aclrtContext deployment = nullptr;
+    ret = aclrtCreateContext(&deployment, device);
+    if (ret) {
+        printf("[E] create deployment context ret=%d device=%d\n", ret, device);
+        return 1;
+    }
+    ret = RunShellCommand(command, submitted);
+    if (submitted && ret == SHELL_RESULT_UNCONFIRMED) {
+        const auto last = aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+        printf("shell_thread_error=%d\n", last);
+        if (last != ACL_SUCCESS && last != SHELL_RESULT_UNCONFIRMED) {
+            printf("[E] unexpected thread error sync=%d last=%d\n", ret, last);
+            ret = 1;
+        }
+    }
+    const auto destroy = aclrtDestroyContext(deployment);
+    const auto restore = aclrtSetCurrentContext(caller);
+    if (destroy || restore) {
+        printf("[E] finish deployment context device=%d destroy=%d restore=%d\n", device, destroy, restore);
+        return 1;
+    }
     return ret;
 }
 
