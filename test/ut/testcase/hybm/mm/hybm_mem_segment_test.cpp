@@ -397,6 +397,45 @@ TEST_F(HybmMemSegmentTest, CanSdmaReaches_SameServer_DiffSuperPod)
     EXPECT_TRUE(ock::mf::MemSegment::CanSdmaReaches(ock::mf::invalidSuperPodId, 0x56, 1));
 }
 
+/**
+ * CanLocalHostReaches_910B_ComparesLocalPhysicalDeviceId
+ *  - 容器把物理设备 8..15 映射为 user 设备 0..7 时，本端 deviceId_=0、devicePhyId_=8；
+ *    对端 export info 携带物理号 9..15，与本端同属一个连接组，0..7 和 16 不属于。
+ */
+TEST_F(HybmMemSegmentTest, CanLocalHostReaches_910B_ComparesLocalPhysicalDeviceId)
+{
+    ock::mf::MemSegment::superPodId_ = 0x12;
+    ock::mf::MemSegment::serverId_ = 0x34;
+    ock::mf::MemSegment::socType_ = ock::mf::AscendSocType::ASCEND_910B;
+    ock::mf::MemSegment::deviceId_ = 0;
+    ock::mf::MemSegment::devicePhyId_ = 8;
+
+    for (uint32_t peerPhyId = 9; peerPhyId < 16; ++peerPhyId) {
+        EXPECT_TRUE(ock::mf::MemSegment::CanLocalHostReaches(0x12, 0x34, peerPhyId)) << "peer phy id " << peerPhyId;
+    }
+    EXPECT_FALSE(ock::mf::MemSegment::CanLocalHostReaches(0x12, 0x34, 0));
+    EXPECT_FALSE(ock::mf::MemSegment::CanLocalHostReaches(0x12, 0x34, 16));
+}
+
+/**
+ * CanSdmaReaches_910B_ComparesLocalPhysicalDeviceId
+ *  - 同 server 的 910B 设备同样按物理号分组，不因 user 设备号与物理号错位而误判不可达。
+ */
+TEST_F(HybmMemSegmentTest, CanSdmaReaches_910B_ComparesLocalPhysicalDeviceId)
+{
+    ock::mf::MemSegment::superPodId_ = 0x12;
+    ock::mf::MemSegment::serverId_ = 0x34;
+    ock::mf::MemSegment::socType_ = ock::mf::AscendSocType::ASCEND_910B;
+    ock::mf::MemSegment::deviceId_ = 0;
+    ock::mf::MemSegment::devicePhyId_ = 8;
+
+    for (uint32_t peerPhyId = 9; peerPhyId < 16; ++peerPhyId) {
+        EXPECT_TRUE(ock::mf::MemSegment::CanSdmaReaches(0x12, 0x34, peerPhyId)) << "peer phy id " << peerPhyId;
+    }
+    EXPECT_FALSE(ock::mf::MemSegment::CanSdmaReaches(0x12, 0x34, 0));
+    EXPECT_FALSE(ock::mf::MemSegment::CanSdmaReaches(0x12, 0x34, 16));
+}
+
 // =========================
 // 4. HybmConnBasedSegment 更深入的行为用例
 // =========================

@@ -232,8 +232,8 @@ public:
     }
 
 public:
-    static bool CanLocalHostReaches(uint32_t superPodId, uint32_t serverId, uint32_t deviceId) noexcept;
-    static bool CanSdmaReaches(uint32_t superPodId, uint32_t serverId, uint32_t deviceId) noexcept;
+    static bool CanLocalHostReaches(uint32_t superPodId, uint32_t serverId, uint32_t remotePhyId) noexcept;
+    static bool CanSdmaReaches(uint32_t superPodId, uint32_t serverId, uint32_t remotePhyId) noexcept;
     static void GetLocalPhysicalInfo(uint32_t &superPodId, uint32_t &serverId, int32_t &devicePhyId) noexcept;
 
 protected:
