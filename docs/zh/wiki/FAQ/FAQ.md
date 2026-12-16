@@ -878,12 +878,13 @@ no usable direct provider link for rank=N
 
 **解决方法**
 
-1. 先恢复物理链路并确认端口状态：
+1. 先恢复物理链路并确认 NPU 端口状态（按实际 NPU 数量调整 `0..7`）：
 
    ```shell
-   ip link show <网卡名>
-   ethtool <网卡名>
+   for i in $(seq 0 7); do echo "==> $i"; hccn_tool -i $i -link -g; done
    ```
+
+   输出 `UP` 表示端口正常，`DOWN` 表示端口 down。
 
 2. 数据面不会自行恢复，需要重建会话。建议在维护窗口内重启链路两端使用 MemFabric 的进程：
    - 独立部署：重启 Provider、Proxy 和业务进程；
