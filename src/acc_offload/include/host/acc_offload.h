@@ -136,7 +136,7 @@ void offload_free(uint64_t ptr, uint64_t flags);
  * equals the malloc address. AIV operators (sparse_copy etc.) must use the DVA.
  * LOCAL AICPU returns the host address on A3 and an independent device mapping on A5 for application MTE access.
  * Its sparse_copy still uses the original host pool address.
- * SHARED AICPU supports entry gather and does not support get_dva.
+ * SHARED AICPU on A5 returns the DVA of an address in the calling rank's local host pool.
  *
  * @param hostPtr  [in] Address returned by offload malloc (or an interior address of it).
  * @param dvaPtr   [out] Device virtual address corresponding to the input address.
@@ -169,7 +169,9 @@ int32_t offload_get_mapped_pool(uint64_t *base, uint64_t *rankStride);
  * metadata, payloads and the pool alive until all referencing graphs are destroyed.
  * A2 SHARED AICPU resolves endpoints through registered pool and external memory regions;
  * register external NPU buffers before capture and use one execution stream per instance.
- * A5 SHARED AICPU uses entry_gather; sparse_copy remains available through LOCAL AICPU.
+ * A5 SHARED AICPU sparse_copy requires exactly one rank with a nonempty host pool.
+ * Use the contributor's original host addresses and the submitting device's HBM addresses.
+ * The LOCAL AICPU metadata, replay and lifetime requirements above also apply.
  * An invalid entry stops its AICPU kernel. Other lanes and already submitted transfers may still complete.
  *
  * @param srcPtr            [in] Array of source addresses.

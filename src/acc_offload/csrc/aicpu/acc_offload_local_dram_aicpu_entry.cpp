@@ -171,7 +171,7 @@ int32_t AccOffloadLocalDramAicpuEntry::SparseCopy(uint64_t *srcPtrs, uint64_t *d
     AccOffloadAicpuParam param{deviceEntity_ != nullptr ? deviceEntity_ : entity_, srcPtrs, dstPtrs, lenPtrs, sizePtr};
     auto callback = [](const AccOffloadAicpuParam &input, void *stream) {
         hybm_device_copy_params params{input.srcPtrs, input.dstPtrs, input.lenPtrs, input.sizePtr, 0, stream, {}};
-        return hybm_data_device_copy(input.entity, &params);
+        return hybm_data_device_copy(input.context, &params);
     };
     return AccOffloadLaunchApi::AccOffloadAicpuLaunch(callback, param, devIdx);
 }

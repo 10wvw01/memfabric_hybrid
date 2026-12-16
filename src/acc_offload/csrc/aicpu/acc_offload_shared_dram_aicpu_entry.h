@@ -58,6 +58,7 @@ private:
     int32_t SelectLocalPeers(const std::vector<PoolBacking> &pools);
 
     int32_t InitializePoolUrma(const offload_config_t &config);
+    int32_t CreateUrmaEntities(hybm_mem_slice_t &hostSlice);
     int32_t RegisterEntryTableUrma(uint32_t entryBytes, uint32_t rowsPerSlot);
     int32_t EntryGatherUrma(uint64_t dstPtr, uint64_t idsPtr, uint64_t countPtr, uint8_t devIdx);
     int32_t GatherExchangeInfo(const hybm_exchange_info &info, std::vector<uint8_t> &bytes,
@@ -73,6 +74,7 @@ private:
     uint32_t nextPeerRank_{UINT32_MAX};
     uint64_t peerPoolSize_{0};
     hybm_entity_t hostEntity_{nullptr};
+    uint64_t dvaBase_{0};
     std::vector<hybm_device_gather_peer> contributors_;
 };
 

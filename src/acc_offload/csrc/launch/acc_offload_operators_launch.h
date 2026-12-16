@@ -7,7 +7,7 @@
 #include <cstdint>
 
 struct AccOffloadAicpuParam {
-    void *entity;
+    void *context;
     uint64_t *srcPtrs;
     uint64_t *dstPtrs;
     uint32_t *lenPtrs;

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# coding=utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 # MemFabric_Hybrid is licensed under Mulan PSL v2.
 """多卡 AICPU 图模式：按字节数和记录数测试 H2D/D2H 性能与正确性。"""
@@ -13,6 +12,7 @@ import torch
 import torch.multiprocessing as mp
 import torch_npu  # noqa: F401
 
+# isort: split
 import memfabric_hybrid as mf
 from memfabric_hybrid import offload
 
@@ -34,11 +34,11 @@ ONE_GIB = 1 << 30
 WARMUP_ITERS = 1
 
 
-def _verify_graph(graph, stream, source, destination, expected, generator, record_bytes, label):
+def _verify_copy(submit, stream, source, destination, expected, generator, record_bytes, label):
     expected.random_(0, 256, generator=generator)
     source.copy_(expected)
     destination.copy_(expected.bitwise_not())
-    graph.replay()
+    submit()
     stream.synchronize()
     actual = destination.cpu()
     if not torch.equal(actual, expected):
@@ -49,14 +49,10 @@ def _verify_graph(graph, stream, source, destination, expected, generator, recor
         )
 
 
-def run_graph(pool, device, record_bytes, args, sync):
+def benchmark_graph(pool, device, record_bytes, args, sync, host_ptr, npu_data, verify):
     total_bytes = record_bytes * args.records
-    cpu_data = pool.empty([total_bytes], dtype=torch.uint8).zero_()
-    npu_data = torch.empty(total_bytes, dtype=torch.uint8, device=device)
-    expected = torch.empty(total_bytes, dtype=torch.uint8)
-    generator = torch.Generator().manual_seed(device.index)
     offsets = torch.arange(args.records, dtype=torch.int64, device=device) * record_bytes
-    host_addresses = offsets + cpu_data.data_ptr()
+    host_addresses = offsets + host_ptr
     device_addresses = offsets + npu_data.data_ptr()
     src_ptrs = host_addresses.clone()
     dst_ptrs = device_addresses.clone()
@@ -77,25 +73,27 @@ def run_graph(pool, device, record_bytes, args, sync):
     graph = torch.npu.NPUGraph()
     try:
         with torch.npu.stream(stream):
-            for _ in range(args.warmup_iters):
-                copy_once()
+            if args.warmup_iters:
+                for _ in range(args.warmup_iters - 1):
+                    copy_once()
+                stream.synchronize()
+                verify(copy_once, stream, "H2D", count_ptr)
             stream.synchronize()
             with torch.npu.graph(graph, stream=stream, capture_error_mode="global"):
                 copy_once()
             stream.synchronize()
 
             for label in ("H2D", "D2H"):
-                source, destination = (cpu_data, npu_data) if label == "H2D" else (npu_data, cpu_data)
                 src_ptrs.copy_(host_addresses if label == "H2D" else device_addresses)
                 dst_ptrs.copy_(device_addresses if label == "H2D" else host_addresses)
                 for _ in range(args.warmup_iters):
                     graph.replay()
                 stream.synchronize()
-                _verify_graph(graph, stream, source, destination, expected, generator, record_bytes, label)
+                verify(graph.replay, stream, label, count_ptr)
                 sync.wait()
                 elapsed = time_with_npu_event(replay_many)
                 sync.wait()
-                _verify_graph(graph, stream, source, destination, expected, generator, record_bytes, label)
+                verify(graph.replay, stream, label, count_ptr)
                 report_timing(
                     device.index - args.device,
                     f"graph_copy device={device.index} {label} bytes={record_bytes} "
@@ -106,6 +104,22 @@ def run_graph(pool, device, record_bytes, args, sync):
     finally:
         stream.synchronize()
         graph.reset()
+
+
+def run_graph(pool, device, record_bytes, args, sync):
+    total_bytes = record_bytes * args.records
+    cpu_data = pool.empty([total_bytes], dtype=torch.uint8).zero_()
+    try:
+        npu_data = torch.empty(total_bytes, dtype=torch.uint8, device=device)
+        expected = torch.empty(total_bytes, dtype=torch.uint8)
+        generator = torch.Generator().manual_seed(device.index)
+
+        def verify(submit, stream, label, _count):
+            source, destination = (cpu_data, npu_data) if label == "H2D" else (npu_data, cpu_data)
+            _verify_copy(submit, stream, source, destination, expected, generator, record_bytes, label)
+
+        benchmark_graph(pool, device, record_bytes, args, sync, cpu_data.data_ptr(), npu_data, verify)
+    finally:
         ret = pool.free(cpu_data.data_ptr())
         if ret != 0:
             raise RuntimeError(f"pool.free failed: ptr={cpu_data.data_ptr()} bytes={total_bytes} ret={ret}")
@@ -156,8 +170,8 @@ def _run_device(rank_id, args, sync):
         raise
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_args(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--device", type=int, default=0, help="first logical NPU device ID (default: 0)")
     parser.add_argument("--num-devices", type=int, default=4, help="number of consecutive NPU devices (default: 4)")
     parser.add_argument(
@@ -197,6 +211,11 @@ def main():
         logger.error(error)
         parser.error(error)
 
+    return args
+
+
+def main():
+    args = parse_args(__doc__)
     sync = mp.get_context("spawn").Barrier(args.num_devices)
     mp.spawn(_run_device, args=(args, sync), nprocs=args.num_devices, join=True)
     print(f"AICPU graph: all {args.num_devices} devices passed H2D and D2H", flush=True)

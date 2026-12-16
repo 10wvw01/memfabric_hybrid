@@ -452,6 +452,10 @@ protected:
             .with(any(), eq(static_cast<void *>(gPools.data())))
             .will(returnValue(BM_OK));
         MOCKER(hybm_mmap).expects(once()).with(eq(device), eq(0U)).will(returnValue(BM_OK));
+        MOCKER(hybm_prepare_device_copy)
+            .expects(once())
+            .with(eq(device), eq(0U), eq(reinterpret_cast<uint64_t>(host)), eq(POOL_SIZE))
+            .will(returnValue(OFFLOAD_OK));
     }
 
     void TearDown() override
@@ -493,6 +497,18 @@ TEST_F(SharedA5EngramTest, ConnectsHostAndDeviceAndImportsTheWeightShard)
     EXPECT_EQ(std::count(gAicpuConnections.begin(), gAicpuConnections.end(), hostConnection), 1);
     EXPECT_EQ(std::count(gAicpuConnections.begin(), gAicpuConnections.end(), deviceConnection), 1);
     EXPECT_EQ(pool.MallocHost(BLOCK_SIZE), host);
+    uint64_t sources[] = {reinterpret_cast<uint64_t>(host)};
+    uint64_t destinations[] = {0x800000U};
+    uint32_t lengths[] = {BLOCK_SIZE};
+    uint32_t count = 1;
+    ASSERT_EQ(pool.SparseCopy(sources, destinations, lengths, &count, TEST_DEVICE), OFFLOAD_OK);
+    EXPECT_EQ(gCopyEntity, device);
+    EXPECT_EQ(gCopyParams.rankId, 0U);
+    EXPECT_EQ(gCopyParams.srcPtrs, sources);
+    EXPECT_EQ(gCopyParams.dstPtrs, destinations);
+    EXPECT_EQ(gCopyParams.lenPtrs, lengths);
+    EXPECT_EQ(gCopyParams.sizePtr, &count);
+    EXPECT_EQ(gCopyParams.stream, reinterpret_cast<void *>(0x1234U));
     pool.UnInitialize();
     EXPECT_EQ(gDestroyed, (std::vector<hybm_entity_t>{device, host}));
 }

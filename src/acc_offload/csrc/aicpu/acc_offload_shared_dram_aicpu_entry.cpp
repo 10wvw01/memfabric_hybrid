@@ -115,13 +115,41 @@ int32_t AccOffloadSharedDramAicpuEntry::EntryGather(uint64_t dstPtr, uint64_t id
 
 int32_t AccOffloadSharedDramAicpuEntry::GetDva(uint64_t hostPtr, uint64_t *dvaPtr)
 {
-    return OFFLOAD_FUNCTION_FAILED;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (socType_ != ASCEND_950) {
+        OFFLOAD_LOG_ERROR("shared AICPU GetDva unsupported, soc=" << socType_ << " rank=" << options_.rankId);
+        return OFFLOAD_FUNCTION_FAILED;
+    }
+
+    if (ValidateHostPointer(hostPtr) != OFFLOAD_OK) {
+        return OFFLOAD_ERROR;
+    }
+    *dvaPtr = dvaBase_ + (hostPtr - reinterpret_cast<uint64_t>(base_));
+    return OFFLOAD_OK;
 }
 
 int32_t AccOffloadSharedDramAicpuEntry::SparseCopy(uint64_t *srcPtrs, uint64_t *dstPtrs, uint32_t *lenPtrs,
                                                    uint32_t *sizePtr, uint8_t devIdx)
 {
-    return OFFLOAD_FUNCTION_FAILED;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!inited_ || devIdx != options_.devId) {
+        OFFLOAD_LOG_ERROR("shared sparse copy requires an initialized pool on device="
+                          << devIdx << ", poolDevice=" << options_.devId << ", initialized=" << inited_);
+        return OFFLOAD_ERROR;
+    }
+    if (socType_ != ASCEND_950 || contributors_.size() != 1) {
+        OFFLOAD_LOG_ERROR("shared AICPU sparse copy requires A5 and one DRAM contributor, soc="
+                          << socType_ << ", contributors=" << contributors_.size());
+        return OFFLOAD_FUNCTION_FAILED;
+    }
+    const AccOffloadAicpuParam param{this, srcPtrs, dstPtrs, lenPtrs, sizePtr};
+    auto submit = [](const AccOffloadAicpuParam &input, void *stream) {
+        const auto &pool = *static_cast<const AccOffloadSharedDramAicpuEntry *>(input.context);
+        hybm_device_copy_params args{
+            input.srcPtrs, input.dstPtrs, input.lenPtrs, input.sizePtr, pool.contributors_.front().rankId, stream, {}};
+        return hybm_data_device_copy(pool.entity_, &args);
+    };
+    return AccOffloadLaunchApi::AccOffloadAicpuLaunch(submit, param, devIdx);
 }
 
 void AccOffloadSharedDramAicpuEntry::ReleaseBackendResources()
@@ -435,14 +463,44 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePoolUrma(const offload_config_
     options_.maxDRAMSize = (config.reserveSize + gibMask) & ~gibMask;
     options_.hostVASpace = (config.allocSize + gibMask) & ~gibMask;
     options_.dramShmFd = -1;
+    hybm_mem_slice_t hostSlice = nullptr;
+    ret = CreateUrmaEntities(hostSlice);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    // Importing the slice into the device entity can replace its local GVA record.
+    if (size_ != 0) {
+        ret = hybm_gva_to_va(reinterpret_cast<uint64_t>(base_), HYBM_MEM_TYPE_DEVICE, &dvaBase_);
+        if (ret != OFFLOAD_OK) {
+            OFFLOAD_LOG_ERROR("query shared A5 pool device mapping failed, rank="
+                              << options_.rankId << " base=" << static_cast<void *>(base_) << " ret=" << ret);
+            return ret;
+        }
+    }
+    ret = BootstrapUrmaGroup(hostSlice);
+    if (ret != OFFLOAD_OK) {
+        return ret;
+    }
+    if (size_ != 0) {
+        memMng_ = std::make_shared<AccOffloadMemManager>(base_, size_);
+    }
+    if (contributors_.size() == 1) {
+        const auto &owner = contributors_.front();
+        return hybm_prepare_device_copy(entity_, owner.rankId, owner.poolBase, owner.poolSize);
+    }
+    return OFFLOAD_OK;
+}
+
+int32_t AccOffloadSharedDramAicpuEntry::CreateUrmaEntities(hybm_mem_slice_t &hostSlice)
+{
     uint16_t deviceEntityId = 0;
-    ret = AccOffloadEntryManager::AllocateEntityId(deviceEntityId);
+    auto ret = AccOffloadEntryManager::AllocateEntityId(deviceEntityId);
     if (ret != OFFLOAD_OK) {
         return ret;
     }
     auto option = options_;
-    option.rankCount = 2 * config.worldSize;
-    option.rankId = config.worldSize + config.rankId;
+    option.rankCount = 2 * options_.rankCount;
+    option.rankId = options_.rankCount + options_.rankId;
     option.bmDataOpType = HYBM_DOP_TYPE_DEVICE_URMA;
     option.hostVASpace = 0;
     entity_ = hybm_create_entity(deviceEntityId, &option, 0);
@@ -455,7 +513,7 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePoolUrma(const offload_config_
         OFFLOAD_LOG_ERROR("reserve shared A5 device entity failed, ret=" << ret);
         return ret;
     }
-    option.rankId = config.rankId;
+    option.rankId = options_.rankId;
     option.bmDataOpType = HYBM_DOP_TYPE_HOST_URMA;
     option.hostVASpace = options_.hostVASpace;
     hostEntity_ = hybm_create_entity(entityId_, &option, 0);
@@ -469,7 +527,7 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePoolUrma(const offload_config_
         return ret;
     }
     size_ = options_.hostVASpace;
-    auto hostSlice = hybm_alloc_local_memory(hostEntity_, HYBM_MEM_TYPE_HOST, size_, 0);
+    hostSlice = hybm_alloc_local_memory(hostEntity_, HYBM_MEM_TYPE_HOST, size_, 0);
     if (hostSlice == nullptr) {
         OFFLOAD_LOG_ERROR("allocate shared A5 host slice failed, size=" << size_);
         return OFFLOAD_ERROR;
@@ -479,11 +537,7 @@ int32_t AccOffloadSharedDramAicpuEntry::InitializePoolUrma(const offload_config_
         OFFLOAD_LOG_ERROR("get shared A5 host slice address failed, rank=" << options_.rankId);
         return OFFLOAD_ERROR;
     }
-    ret = BootstrapUrmaGroup(hostSlice);
-    if (ret == OFFLOAD_OK && size_ != 0) {
-        memMng_ = std::make_shared<AccOffloadMemManager>(base_, size_);
-    }
-    return ret;
+    return OFFLOAD_OK;
 }
 
 int32_t AccOffloadSharedDramAicpuEntry::GatherExchangeInfo(const hybm_exchange_info &info, std::vector<uint8_t> &bytes,
