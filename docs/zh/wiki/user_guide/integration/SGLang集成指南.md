@@ -49,8 +49,8 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 ### 基础环境变量
 
 ```bash
-# 配置存储地址（必须，所有节点指向同一地址）
-export ASCEND_MF_STORE_URL="tcp://<PREFILL_IP>:<PORT>"
+# 配置存储地址（可选；PD 分离由 MemFabric 自建存储，仅 Offload 等场景需要）
+# export ASCEND_MF_STORE_URL="tcp://<PREFILL_IP>:<PORT>"
 
 # 传输协议（可选，默认 SDMA）
 #   A2 推荐: device_rdma
@@ -534,7 +534,7 @@ export ENABLE_ASCEND_TRANSFER_WITH_MOONCAKE=true
 export ASCEND_NPU_PHY_ID=0
 ```
 
-Mooncake 模式下 `ASCEND_MF_STORE_URL` 仍然需要设置，但主要用于 SGLang 内部路由判断；Mooncake 自身通过 `mooncake-transfer-engine` 建立连接。
+Mooncake 模式无需设置 `ASCEND_MF_STORE_URL`：该变量只在 `--disaggregation-transfer-backend ascend` 时由 Prefill 节点读取；Mooncake 自身通过 `mooncake-transfer-engine` 建立连接，MemFabric 仅作为其传输后端。
 
 ---
 
@@ -544,7 +544,7 @@ Mooncake 模式下 `ASCEND_MF_STORE_URL` 仍然需要设置，但主要用于 SG
 
 | 错误现象 | 排查步骤 |
 |---------|---------|
-| `TransferEngine initialize failed` | 1. 检查 `ASCEND_MF_STORE_URL` 是否正确且可路由<br>2. 确认端口未被占用（使用 `netstat -tlnp \| grep PORT`）<br>3. 验证 `session_id` 是否唯一（所有实例端口不冲突） |
+| `TransferEngine initialize failed` | 1. 确认端口未被占用（使用 `netstat -tlnp \| grep PORT`）<br>2. 验证 `session_id` 是否唯一（所有实例端口不冲突）<br>3. 设置 `MF_LOG_LEVEL=0` 查看 MemFabric debug 日志 |
 | `initialize` 返回非 0 | 1. 设置 `MF_LOG_LEVEL=0` 查看 MemFabric debug 日志<br>2. 检查 CANN 环境和 NPU 驱动是否正确加载 |
 | Config Store 连接超时 | 1. 使用 `telnet <ip> <port>` 验证连通性<br>2. 检查防火墙是否拦截了 Config Store 端口 |
 
@@ -601,7 +601,7 @@ export SGLANG_LOG=debug
 
 | 变量 | 说明 |
 |------|------|
-| `ASCEND_MF_STORE_URL` | MemFabric Config Store 地址，格式 `tcp://ip:port` |
+| `ASCEND_MF_STORE_URL` | 可选。MemFabric Config Store 地址，格式 `tcp://ip:port`；PD 分离无需设置，仅 Offload 等场景需要 |
 | `ASCEND_MF_TRANSFER_PROTOCOL` | 传输协议，可选 `sdma` / `host_rdma` / `device_rdma` |
 | `ASCEND_MF_HCOM_URL` | HCOM 带外地址，格式 `tcp://<RoCE IP>:<base port>`（`host_rdma` / `device_rdma` 使用） |
 | `ASCEND_NPU_PHY_ID` | 容器内 NPU 物理 ID |

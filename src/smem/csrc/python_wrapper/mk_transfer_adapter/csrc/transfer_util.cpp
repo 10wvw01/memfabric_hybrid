@@ -22,6 +22,10 @@ namespace adapter {
 
 int32_t pytransfer_create_config_store(const char *storeUrl)
 {
+    if (storeUrl == nullptr || storeUrl[0] == '\0') {
+        ADAPTER_LOG_WARN("store url is empty, skip creating config store");
+        return 0;
+    }
     const std::string &mfLevel = mf::env::MF_LOG_LEVEL;
     if (mfLevel.size() == 1) {
         unsigned char c = static_cast<unsigned char>(mfLevel[0]);

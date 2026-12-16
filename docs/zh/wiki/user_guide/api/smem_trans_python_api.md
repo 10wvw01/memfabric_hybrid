@@ -37,7 +37,7 @@ def create_config_store(store_url: str) -> int
 
 |参数/返回值|含义|
 |-|-|
-|store_url|业务面地址，格式支持 `tcp://ip:port`、`etcd://ip:port`、`etcd://ip:port#instanceId`（etcd 多集群隔离）|
+|store_url|业务面地址，格式支持 `tcp://ip:port`、`etcd://ip:port`、`etcd://ip:port#instanceId`（etcd 多集群隔离）；为空时不创建 config store|
 |返回值|成功返回0，其他为错误码|
 
 ### 3. 日志设置
