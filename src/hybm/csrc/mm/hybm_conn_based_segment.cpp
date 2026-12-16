@@ -677,7 +677,7 @@ void *HybmConnBasedSegment::AllocMemory(void *sliceAddr, uint64_t lvOffset, uint
 {
     void *mapped;
     auto prot = PROT_READ | PROT_WRITE;
-    int mmapFd = options_.shmFd < 0 ? -1 : options_.shmFd;
+    const int mmapFd = std::max(options_.shmFd, -1);
     int mmapFlags =
         options_.shmFd < 0 ? (MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE) : (MAP_FIXED | MAP_SHARED | MAP_POPULATE);
     uint64_t mmapOffset = options_.shmFd < 0 ? 0 : lvOffset;
@@ -711,7 +711,8 @@ void *HybmConnBasedSegment::AllocMemory(void *sliceAddr, uint64_t lvOffset, uint
     }
 
     static const bool enable4KPage = MfEnvUtil::GetOptionalUintOrDefault(env::MF_HYBM_ENABLE_4K_PAGE, 0u) != 0u;
-    if (enable4KPage) {
+    const bool use4KPage = enable4KPage || (options_.scene == HYBM_SCENE_OFFLOAD);
+    if (use4KPage) {
         mapped = mmap(sliceAddr, size, prot, mmapFlags, mmapFd, mmapOffset);
         if (mapped == sliceAddr) {
             allocMethod = MemAllocMethod::MMAP;
