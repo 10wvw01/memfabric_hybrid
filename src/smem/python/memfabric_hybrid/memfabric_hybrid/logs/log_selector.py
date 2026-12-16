@@ -89,10 +89,14 @@ def _select_ascend_files(
             selected.append(record)
             missing.discard(match.group(1))
     if missing and selected:
-        warning = f"No logs for PIDs {', '.join(sorted(missing, key=int))} in {source}. {ASCEND_PATH_HINT}"
-        print(f"WARNING: {warning}", file=sys.stderr)
+        note = (
+            f"no Ascend logs for PIDs {', '.join(sorted(missing, key=int))} in {source}; "
+            "processes without NPU runtime (e.g. MetaService) produce none. "
+            "If these processes used NPU, check ASCEND_PROCESS_LOG_PATH."
+        )
+        print(f"[INFO]  {label}: {note}")
         with summary.open("a", encoding="utf-8") as summary_file:
-            summary_file.write(f"{label} warning: {warning}\n")
+            summary_file.write(f"{label} note: {note}\n")
     return selected
 
 
