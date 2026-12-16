@@ -18,6 +18,9 @@
 constexpr uint64_t DATA_CACHE_LINE_SIZE = 64;
 constexpr uint32_t NUM_CQE_PER_POLL_CQ = 100;
 constexpr uint32_t DEPTH_SEVEN = 7;
+constexpr uint32_t MAX_CQE_POLL_RETRIES = 1000000;
+constexpr uint32_t RDMA_STATUS_INVALID_PARAM = 0xFFFFFFFE;
+constexpr uint32_t RDMA_STATUS_CQE_TIMEOUT = 0xFFFFFFFF;
 
 SMEM_SHM_INLINE_AICORE void cacheWriteThrough(__gm__ uint8_t *sourceAddr, uint64_t length)
 {
@@ -119,6 +122,113 @@ struct HybmDeviceMeta {
     uint64_t reserved[12]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
 };
 
+/* Advance CQ tail, ring CQ doorbell and refresh the matched SQ tail after poll_cq has
+ * observed all expected completions. Extracted from smem_shm_roce_poll_cq to keep that
+ * function under the lizard NLOC limit. */
+SMEM_SHM_INLINE_AICORE void updateCqWqTailAfterPoll(__gm__ AIVRDMAInfo *RDMAInfo, uint32_t remoteRankId, uint32_t qpNum,
+                                                    uint32_t qpIdx, __gm__ CQCtx *cqCtxEntry, uint32_t curTail,
+                                                    __gm__ uint64_t *curHardwareTailAddr,
+                                                    AscendC::LocalTensor<uint64_t> ubLocal64,
+                                                    AscendC::LocalTensor<uint32_t> ubLocal32)
+{
+    AscendC::DataCopyExtParams copyParamsTail{1, 1 * sizeof(uint32_t), 0, 0, 0};
+
+    ubLocal32.SetValue(0, curTail);
+    AscendC::GlobalTensor<uint32_t> TailGlobalTensor;
+    TailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareTailAddr);
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::DataCopyPad(TailGlobalTensor, ubLocal32, copyParamsTail);
+    AscendC::PipeBarrier<PIPE_ALL>();
+    cacheWriteThrough((__gm__ uint8_t *)curHardwareTailAddr, 8);
+
+    auto cqDBAddr = cqCtxEntry->dbAddr;
+    if (cqCtxEntry->dbMode == DBMode::SW_DB) {
+        ubLocal32.SetValue(0, curTail & 0xFFFFFF);
+        AscendC::GlobalTensor<uint32_t> CQDBGlobalTensor;
+        CQDBGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)cqDBAddr);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        AscendC::DataCopyPad(CQDBGlobalTensor, ubLocal32, copyParamsTail);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        cacheWriteThrough((__gm__ uint8_t *)cqDBAddr, 8);
+    } else if (cqCtxEntry->dbMode == DBMode::HW_DB) {
+        uint64_t doorBellInfo = cqCtxEntry->cqn | (3ULL << 24) | ((uint64_t)(curTail & 0xFFFFFF) << 32) | (1ULL << 56);
+        ubLocal64.SetValue(0, doorBellInfo);
+        AscendC::GlobalTensor<uint64_t> DBGlobalTensor;
+        DBGlobalTensor.SetGlobalBuffer((__gm__ uint64_t *)cqDBAddr);
+        AscendC::DataCopyExtParams copyParams{1, 1 * sizeof(uint64_t), 0, 0, 0};
+        AscendC::PipeBarrier<PIPE_ALL>();
+        AscendC::DataCopyPad(DBGlobalTensor, ubLocal64, copyParams);
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+
+    __gm__ WQCtx *wqCtxEntry = (__gm__ WQCtx *)(RDMAInfo->sqPtr + (remoteRankId * qpNum + qpIdx) * sizeof(WQCtx));
+    auto curWQTailAddr = wqCtxEntry->tailAddr;
+    cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
+    ubLocal32.SetValue(0, curTail);
+    AscendC::GlobalTensor<uint32_t> WQTailGlobalTensor;
+    WQTailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curWQTailAddr);
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::DataCopyPad(WQTailGlobalTensor, ubLocal32, copyParamsTail);
+    AscendC::PipeBarrier<PIPE_ALL>();
+    cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
+}
+
+/* Write WQE + SGE to SQ ring buffer and flush cache. Extracted from smem_shm_rdma_post_send
+ * to keep that function under the lizard NLOC limit. */
+SMEM_SHM_INLINE_AICORE void writeWqeAndSge(__gm__ uint8_t *wqeAddr, uint32_t curHead, uint32_t shift, OPCODE opcode,
+                                           uint64_t messageLen, __gm__ memInfo *remoteMemInfo,
+                                           __gm__ uint8_t *remoteAddr, __gm__ memInfo *localMemInfo,
+                                           __gm__ uint8_t *localAddr)
+{
+    uint64_t ownBit = (curHead >> shift) & 0x1;
+    uint32_t byte4 = (uint32_t)opcode & 0x1F;
+    byte4 |= ((~ownBit) << 7) & (1 << 7);
+    byte4 |= 1 << 8;
+    *(__gm__ uint32_t *)(wqeAddr) = byte4;
+    *(__gm__ uint32_t *)(wqeAddr + 4) = messageLen;
+    *(__gm__ uint32_t *)(wqeAddr + 8) = 0;
+    *(__gm__ uint32_t *)(wqeAddr + 12) = 1 << 24;
+    *(__gm__ uint32_t *)(wqeAddr + 16) = 0;
+    *(__gm__ uint32_t *)(wqeAddr + 20) = remoteMemInfo->rkey;
+    *(__gm__ uint64_t *)(wqeAddr + 24) = (uint64_t)remoteAddr;
+
+    __gm__ uint8_t *sgeAddr = wqeAddr + sizeof(wqeCtx);
+    *(__gm__ uint32_t *)(sgeAddr) = messageLen;
+    *(__gm__ uint32_t *)(sgeAddr + 4) = localMemInfo->lkey;
+    *(__gm__ uint64_t *)(sgeAddr + 8) = (uint64_t)localAddr;
+
+    cacheWriteThrough(wqeAddr, sizeof(wqeCtx) + sizeof(segCtx));
+}
+
+/* Ring SQ doorbell and publish the new SQ head to hardware. Extracted from
+ * smem_shm_rdma_post_send to keep that function under the lizard NLOC limit. */
+SMEM_SHM_INLINE_AICORE void ringSqDoorbellAndUpdateHead(__gm__ const WQCtx *qpCtxEntry, uint32_t curHead,
+                                                        __gm__ uint64_t *curHardwareHeadAddr,
+                                                        AscendC::LocalTensor<uint64_t> ubLocal64,
+                                                        AscendC::LocalTensor<uint32_t> ubLocal32)
+{
+    uint64_t doorBellInfo = qpCtxEntry->wqn | (((uint64_t)curHead % 65536) << 32) | ((uint64_t)qpCtxEntry->sl << 48);
+
+    __gm__ uint64_t *doorBellAddr = (__gm__ uint64_t *)(qpCtxEntry->dbAddr);
+    AscendC::PipeBarrier<PIPE_ALL>();
+
+    ubLocal64.SetValue(0, doorBellInfo);
+    AscendC::GlobalTensor<uint64_t> DBGlobalTensor;
+    DBGlobalTensor.SetGlobalBuffer(doorBellAddr);
+    AscendC::DataCopyExtParams copyParams{1, 1 * sizeof(uint64_t), 0, 0, 0};
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::DataCopyPad(DBGlobalTensor, ubLocal64, copyParams);
+    AscendC::PipeBarrier<PIPE_ALL>();
+
+    ubLocal32.SetValue(0, curHead);
+    AscendC::GlobalTensor<uint32_t> HeadGlobalTensor;
+    HeadGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareHeadAddr);
+    AscendC::DataCopyExtParams copyParamsHead{1, 1 * sizeof(uint32_t), 0, 0, 0};
+    AscendC::PipeBarrier<PIPE_ALL>();
+    AscendC::DataCopyPad(HeadGlobalTensor, ubLocal32, copyParamsHead);
+    AscendC::PipeBarrier<PIPE_ALL>();
+}
+
 /**
  * @brief RDMA Poll Completion Queue (CQ) function. Return status: 0 means success, non-zero means error.
  *
@@ -137,6 +247,9 @@ SMEM_SHM_INLINE_AICORE uint32_t smem_shm_roce_poll_cq(uint32_t remoteRankId, uin
         (__gm__ HybmDeviceMeta *)(SMEM_SHM_DEVICE_META_ADDR + SMEM_SHM_DEVICE_GLOBAL_META_SIZE);
     __gm__ AIVRDMAInfo *RDMAInfo = (__gm__ AIVRDMAInfo *)(metaPtr->qpInfoAddress);
     uint32_t qpNum = RDMAInfo->qpNum;
+    if (remoteRankId >= metaPtr->rankSize || qpIdx >= qpNum) {
+        return RDMA_STATUS_INVALID_PARAM;
+    }
     __gm__ CQCtx *cqCtxEntry = (__gm__ CQCtx *)(RDMAInfo->scqPtr + (remoteRankId * qpNum + qpIdx) * sizeof(CQCtx));
     auto cqBaseAddr = cqCtxEntry->bufAddr;
     auto cqeSize = cqCtxEntry->cqeSize;
@@ -145,68 +258,28 @@ SMEM_SHM_INLINE_AICORE uint32_t smem_shm_roce_poll_cq(uint32_t remoteRankId, uin
     cacheWriteThrough((__gm__ uint8_t *)curHardwareTailAddr, 8);
     uint32_t curTail = *(__gm__ uint32_t *)(curHardwareTailAddr);
 
-    AscendC::DataCopyExtParams copyParamsTail{1, 1 * sizeof(uint32_t), 0, 0, 0};
     while (curTail != idx) {
+        uint32_t retries = 0;
         __gm__ cqeCtx *cqeAddr = (__gm__ cqeCtx *)(cqBaseAddr + cqeSize * (curTail & (depth - 1)));
         uint32_t cqeByte4 = *(__gm__ uint32_t *)cqeAddr;
         while (((cqeByte4 & (1 << DEPTH_SEVEN)) != 0) == ((curTail & depth) != 0)) {
+            if (retries++ >= MAX_CQE_POLL_RETRIES) {
+                return RDMA_STATUS_CQE_TIMEOUT;
+            }
             int64_t tmp = AscendC::GetSystemCycle();
+            (void)tmp;
             cacheWriteThrough((__gm__ uint8_t *)cqeAddr, 32);
             cqeByte4 = *(__gm__ uint32_t *)cqeAddr;
         }
         curTail++;
-        uint32_t wqn = cqeAddr->byte16 & 0xFFFFFF;
-
         uint32_t status = (cqeAddr->byte4 >> 8) & 0xFF;
         if (status) {
             return status;
         }
     }
 
-    ubLocal32.SetValue(0, (uint32_t)curTail);
-    AscendC::GlobalTensor<uint32_t> TailGlobalTensor;
-    TailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareTailAddr);
-    AscendC::PipeBarrier<PIPE_ALL>();
-    AscendC::DataCopyPad(TailGlobalTensor, ubLocal32, copyParamsTail);
-    AscendC::PipeBarrier<PIPE_ALL>();
-    cacheWriteThrough((__gm__ uint8_t *)curHardwareTailAddr, 8);
-
-    // Ring CQ Doorbell
-    auto cqDBAddr = cqCtxEntry->dbAddr;
-    if (cqCtxEntry->dbMode == DBMode::SW_DB) {
-        ubLocal32.SetValue(0, (uint32_t)(curTail & 0xFFFFFF));
-        AscendC::GlobalTensor<uint32_t> CQDBGlobalTensor;
-        CQDBGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)cqDBAddr);
-        AscendC::PipeBarrier<PIPE_ALL>();
-        AscendC::DataCopyPad(CQDBGlobalTensor, ubLocal32, copyParamsTail);
-        AscendC::PipeBarrier<PIPE_ALL>();
-        cacheWriteThrough((__gm__ uint8_t *)cqDBAddr, 8);
-    } else if (cqCtxEntry->dbMode == DBMode::HW_DB) {
-        uint64_t doorBellInfo = 0;
-        doorBellInfo |= cqCtxEntry->cqn;                      // [0:23] DB_TAG = qp_num
-        doorBellInfo |= 3 << 24;                              // [24:27] DB_CMD = HNS_ROCE_V2_CQ_DB_PTR(3)
-        doorBellInfo |= (uint64_t)(curTail & 0xFFFFFF) << 32; // [32:55] DB_CQ_CI = cq.tail
-        doorBellInfo |= (uint64_t)1 << 56;                    // [56:56] DB_CQ_CMD_SN = 1
-        ubLocal64.SetValue(0, doorBellInfo);
-        AscendC::GlobalTensor<uint64_t> DBGlobalTensor;
-        DBGlobalTensor.SetGlobalBuffer((__gm__ uint64_t *)cqDBAddr);
-        AscendC::DataCopyExtParams copyParams{1, 1 * sizeof(uint64_t), 0, 0, 0};
-        AscendC::PipeBarrier<PIPE_ALL>();
-        AscendC::DataCopyPad(DBGlobalTensor, ubLocal64, copyParams);
-        AscendC::PipeBarrier<PIPE_ALL>();
-    }
-
-    __gm__ WQCtx *wqCtxEntry = (__gm__ WQCtx *)(RDMAInfo->sqPtr + (remoteRankId * qpNum + qpIdx) * sizeof(WQCtx));
-    auto curWQTailAddr = wqCtxEntry->tailAddr;
-    cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
-    uint32_t curWQTail = *(__gm__ uint32_t *)(curWQTailAddr);
-    ubLocal32.SetValue(0, curTail);
-    AscendC::GlobalTensor<uint32_t> WQTailGlobalTensor;
-    WQTailGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curWQTailAddr);
-    AscendC::PipeBarrier<PIPE_ALL>();
-    AscendC::DataCopyPad(WQTailGlobalTensor, ubLocal32, copyParamsTail);
-    AscendC::PipeBarrier<PIPE_ALL>();
-    cacheWriteThrough((__gm__ uint8_t *)curWQTailAddr, 8);
+    updateCqWqTailAfterPoll(RDMAInfo, remoteRankId, qpNum, qpIdx, cqCtxEntry, curTail,
+                            reinterpret_cast<__gm__ uint64_t *>(curHardwareTailAddr), ubLocal64, ubLocal32);
     return 0;
 }
 
@@ -232,6 +305,10 @@ SMEM_SHM_INLINE_AICORE void smem_shm_rdma_post_send(__gm__ uint8_t *remoteAddr, 
         (__gm__ HybmDeviceMeta *)(SMEM_SHM_DEVICE_META_ADDR + SMEM_SHM_DEVICE_GLOBAL_META_SIZE);
     __gm__ AIVRDMAInfo *RDMAInfo = (__gm__ AIVRDMAInfo *)(metaPtr->qpInfoAddress);
     uint32_t qpNum = RDMAInfo->qpNum;
+    uint32_t localRankId = smem_shm_get_global_rank(0);
+    if (destRankId >= metaPtr->rankSize || qpIdx >= qpNum || localRankId >= metaPtr->rankSize) {
+        return;
+    }
     __gm__ WQCtx *qpCtxEntry = (__gm__ WQCtx *)(RDMAInfo->sqPtr + (destRankId * qpNum + qpIdx) * sizeof(WQCtx));
     auto memInfoTable = RDMAInfo->memPtr;
     auto sqBaseAddr = qpCtxEntry->bufAddr;
@@ -252,54 +329,14 @@ SMEM_SHM_INLINE_AICORE void smem_shm_rdma_post_send(__gm__ uint8_t *remoteAddr, 
     }
 
     __gm__ uint8_t *wqeAddr = (__gm__ uint8_t *)(sqBaseAddr + wqeSize * (curHead % depth));
-    uint64_t ownBit = (curHead >> shift) & 0x1;
-    uint32_t byte4 = (uint32_t)opcode & 0x1F;       // [0:4] opcode
-    byte4 |= ((~ownBit) << 7) & (1 << 7);           // [7] owner_bit
-    byte4 |= 1 << 8;                                // [8] IBV_SEND_SINGNALED
-    *(__gm__ uint32_t *)(wqeAddr) = byte4;          // control set by local parameter, see above lines
-    *(__gm__ uint32_t *)(wqeAddr + 4) = messageLen; // message size in bytes
-    *(__gm__ uint32_t *)(wqeAddr + 8) = 0;          // immtdata is always 0 till we provide poll CQ flow in AIV
-    *(__gm__ uint32_t *)(wqeAddr + 12) = 1 << 24;   // [120:127] num_sge = 1
-    *(__gm__ uint32_t *)(wqeAddr + 16) = 0;         // [128:151] start_sge_index = 0
     __gm__ memInfo *remoteMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * destRankId);
-    *(__gm__ uint32_t *)(wqeAddr + 20) = remoteMemInfo->rkey;  // rkey
-    *(__gm__ uint64_t *)(wqeAddr + 24) = (uint64_t)remoteAddr; // remote VA
-
-    __gm__ uint8_t *sgeAddr = wqeAddr + sizeof(wqeCtx);
-    *(__gm__ uint32_t *)(sgeAddr) = messageLen; // message size in bytes
-    __gm__ memInfo *localMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * smem_shm_get_global_rank(0));
-    *(__gm__ uint32_t *)(sgeAddr + 4) = localMemInfo->lkey;  // lkey
-    *(__gm__ uint64_t *)(sgeAddr + 8) = (uint64_t)localAddr; // local VA
-
-    // WQE & SGE cache flush
-    cacheWriteThrough(wqeAddr, sizeof(wqeCtx) + sizeof(segCtx));
+    __gm__ memInfo *localMemInfo = (__gm__ memInfo *)(memInfoTable + sizeof(memInfo) * localRankId);
+    writeWqeAndSge(wqeAddr, curHead, shift, opcode, messageLen, remoteMemInfo, remoteAddr, localMemInfo, localAddr);
     AscendC::PipeBarrier<PIPE_ALL>();
     curHead++;
 
-    uint64_t doorBellInfo = 0;
-    doorBellInfo |= qpCtxEntry->wqn;                   // [0:23] DB_TAG = qp_num
-    doorBellInfo |= 0 << 24;                           // [24:27] DB_CMD = HNS_ROCE_V2_SQ_DB(0)
-    doorBellInfo |= ((uint64_t)curHead % 65536) << 32; // [32:47] DB_PI = sq.head
-    doorBellInfo |= (uint64_t)(qpCtxEntry->sl) << 48;  // [48:50] DB_SL = qp.sl
-
-    __gm__ uint64_t *doorBellAddr = (__gm__ uint64_t *)(qpCtxEntry->dbAddr);
-    AscendC::PipeBarrier<PIPE_ALL>();
-
-    ubLocal64.SetValue(0, doorBellInfo);
-    AscendC::GlobalTensor<uint64_t> DBGlobalTensor;
-    DBGlobalTensor.SetGlobalBuffer(doorBellAddr);
-    AscendC::DataCopyExtParams copyParams{1, 1 * sizeof(uint64_t), 0, 0, 0};
-    AscendC::PipeBarrier<PIPE_ALL>();
-    AscendC::DataCopyPad(DBGlobalTensor, ubLocal64, copyParams);
-    AscendC::PipeBarrier<PIPE_ALL>();
-
-    ubLocal32.SetValue(0, (uint32_t)curHead);
-    AscendC::GlobalTensor<uint32_t> HeadGlobalTensor;
-    HeadGlobalTensor.SetGlobalBuffer((__gm__ uint32_t *)curHardwareHeadAddr);
-    AscendC::DataCopyExtParams copyParamsHead{1, 1 * sizeof(uint32_t), 0, 0, 0};
-    AscendC::PipeBarrier<PIPE_ALL>();
-    AscendC::DataCopyPad(HeadGlobalTensor, ubLocal32, copyParamsHead);
-    AscendC::PipeBarrier<PIPE_ALL>();
+    ringSqDoorbellAndUpdateHead(qpCtxEntry, curHead, reinterpret_cast<__gm__ uint64_t *>(curHardwareTailAddr),
+                                ubLocal64, ubLocal32);
 }
 
 /**
@@ -363,6 +400,9 @@ SMEM_SHM_INLINE_AICORE void smem_shm_roce_quiet(uint32_t remoteRankId, uint32_t 
         (__gm__ HybmDeviceMeta *)(SMEM_SHM_DEVICE_META_ADDR + SMEM_SHM_DEVICE_GLOBAL_META_SIZE);
     __gm__ AIVRDMAInfo *RDMAInfo = (__gm__ AIVRDMAInfo *)(metaPtr->qpInfoAddress);
     uint32_t qpNum = RDMAInfo->qpNum;
+    if (remoteRankId >= metaPtr->rankSize || qpIdx >= qpNum) {
+        return;
+    }
     __gm__ WQCtx *qpCtxEntry = (__gm__ WQCtx *)(RDMAInfo->sqPtr + (remoteRankId * qpNum + qpIdx) * sizeof(WQCtx));
     auto curHardwareHeadAddr = qpCtxEntry->headAddr;
     cacheWriteThrough((__gm__ uint8_t *)curHardwareHeadAddr, 8);

@@ -635,8 +635,8 @@ int64_t SmemMessage::UnpackAckBatch(const SmemMessage &msg, ControlOp &ackOp, ui
     std::copy_n(data, sizeof(net), static_cast<uint8_t *>(static_cast<void *>(&net)));
     uint32_t count = ntohl(net);
     const size_t entrySize = sizeof(uint32_t) + sizeof(uint8_t);
-    if (len < sizeof(uint32_t) + count * entrySize) {
-        if (len < sizeof(uint32_t) * (count + 1)) {
+    if (len < sizeof(uint32_t) + static_cast<size_t>(count) * entrySize) {
+        if (len < sizeof(uint32_t) * (static_cast<size_t>(count) + 1)) {
             return -1;
         }
         targetRankIds.resize(count);

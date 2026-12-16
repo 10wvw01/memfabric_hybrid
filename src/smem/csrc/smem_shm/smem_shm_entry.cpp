@@ -162,6 +162,10 @@ int32_t SmemShmEntry::InitStepReserveMemory()
     }
 
     gva_ = hybm_get_memory_ptr(entity_, HYBM_MEM_TYPE_DEVICE);
+    if (gva_ == nullptr) {
+        SM_LOG_ERROR("hybm_get_memory_ptr failed, rankId: " << options_.rankId);
+        return SM_ERROR;
+    }
     return SM_OK;
 }
 

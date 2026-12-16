@@ -35,6 +35,11 @@ inline uint32_t ThreadRand()
     return static_cast<uint32_t>(gen());
 }
 
+inline uint64_t ThreadRand64()
+{
+    return (static_cast<uint64_t>(ThreadRand()) << 32) | static_cast<uint64_t>(ThreadRand());
+}
+
 inline size_t Log2BucketIndex(uint32_t x)
 {
     if (x <= BUCKET_0_UPPER_BOUND) {
@@ -47,12 +52,12 @@ inline size_t Log2BucketIndex(uint32_t x)
 }
 
 /* Return 1 with probability a/b; used for reservoir sampling replacement decisions. */
-inline uint32_t RoundOfExpectation(uint32_t a, uint32_t b)
+inline uint32_t RoundOfExpectation(uint64_t a, uint64_t b)
 {
     if (b == 0) {
         return 0;
     }
-    return a / b + (static_cast<uint32_t>(ThreadRand()) % b < a % b ? 1u : 0u);
+    return static_cast<uint32_t>(a / b + ((ThreadRand64() % b < a % b) ? 1u : 0u));
 }
 
 template<size_t CAP>
@@ -241,7 +246,7 @@ public:
     }
 
 private:
-    uint32_t numAdded_;  /* total samples ever added (including replaced ones) */
+    uint64_t numAdded_;  /* total samples ever added (including replaced ones) */
     uint32_t numStored_; /* currently stored samples (<= CAP) */
     bool sorted_;
     uint32_t samples_[CAP];

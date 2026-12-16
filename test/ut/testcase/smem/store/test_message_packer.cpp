@@ -11,6 +11,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <arpa/inet.h>
 #include "smem_message_packer.h"
 
@@ -579,6 +580,24 @@ TEST(PackAckBatch, ValueTooSmall_ReturnsMinus1)
     std::vector<uint32_t> gotTargets;
     std::vector<uint8_t> gotResults;
     EXPECT_EQ(SmemMessage::UnpackAckBatch(msg, ackOp, senderRankId, gotTargets, gotResults), -1);
+}
+
+TEST(PackAckBatch, MaxCountWithoutPayload_ReturnsMinus1)
+{
+    SmemMessage msg{MessageType::CONTROL};
+    msg.keys.emplace_back(std::to_string(CONTROL_ESTABLISH_CONNECTION_ACK));
+    msg.keys.emplace_back("0");
+    std::vector<uint8_t> data(sizeof(uint32_t), 0);
+    uint32_t net = htonl(0xFFFFFFFFU);
+    std::copy_n(reinterpret_cast<const uint8_t *>(&net), sizeof(net), data.data());
+    msg.values.emplace_back(std::move(data));
+
+    ControlOp ackOp = CONTROL_ADD_TO_WHITELIST_ACK;
+    uint32_t senderRankId = 0;
+    std::vector<uint32_t> gotTargets;
+    std::vector<uint8_t> gotResults;
+    EXPECT_EQ(SmemMessage::UnpackAckBatch(msg, ackOp, senderRankId, gotTargets, gotResults), -1);
+    EXPECT_TRUE(gotTargets.empty());
 }
 
 TEST(PackAckBatch, InvalidMessageType)

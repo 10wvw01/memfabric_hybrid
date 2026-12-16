@@ -19,6 +19,9 @@ public:
     static inline int32_t DefaultDecrypter(const char *cipherText, const size_t cipherTextLen, char *plainText,
                                            const size_t plainTextLen)
     {
+        if (cipherText == nullptr || plainText == nullptr || plainTextLen > cipherTextLen) {
+            return -1;
+        }
         std::copy_n(cipherText, plainTextLen, plainText);
         return 0;
     }
