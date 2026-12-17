@@ -90,6 +90,7 @@ class Offload(offload._Offload):
     Scene = offload.Scene
     Executor = offload.Executor
     OFFLOAD_FLAG_GIANT_PAGE = offload.OFFLOAD_FLAG_GIANT_PAGE
+    OFFLOAD_FLAG_HOST_SHM = offload.OFFLOAD_FLAG_HOST_SHM
 
     def empty(self, sizes, dtype=None, pin_memory=False):
         return _empty(self, sizes, dtype, pin_memory)

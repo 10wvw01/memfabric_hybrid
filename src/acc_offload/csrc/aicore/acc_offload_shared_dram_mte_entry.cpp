@@ -21,11 +21,13 @@ int32_t AccOffloadSharedDramMteEntry::RegisterMemory(const void *, uint64_t)
     return OFFLOAD_OK;
 }
 
-int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &config)
+int32_t AccOffloadSharedDramMteEntry::CreatePoolEntity(const offload_config_t &config)
 {
-    socType_ = mf::VendorApi::Api()->GetSocName();
+    const auto socType = mf::VendorApi::Api()->GetSocName();
+    useHostShm_ =
+        socType == mf::ASCEND_910B || (socType == mf::ASCEND_950 && (config.flags & OFFLOAD_FLAG_HOST_SHM) != 0U);
     // Bind custom AICPU before importing A3 REMOTE_MAP mappings into the device address space.
-    if (socType_ == mf::ASCEND_910C) {
+    if (socType == mf::ASCEND_910C) {
         auto ret = AccOffloadLaunchApi::InitializeAicpu(config.deviceId);
         if (ret != OFFLOAD_OK) {
             OFFLOAD_LOG_WARN("initialize A3 custom AICPU failed, deviceId: " << config.deviceId << ", ret: " << ret);
@@ -41,7 +43,7 @@ int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &con
     options_.bmType = HYBM_TYPE_HOST_INITIATE;
     options_.memType = HYBM_MEM_TYPE_HOST;
     options_.bmDataOpType = HYBM_DOP_TYPE_MTE;
-    if (socType_ == mf::ASCEND_910B) {
+    if (useHostShm_) {
         options_.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_MTE | HYBM_DOP_TYPE_HOST_SHM);
     }
     options_.rankCount = config.worldSize;
@@ -59,7 +61,12 @@ int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &con
     }
     std::copy_n(storeUrl_.c_str(), storeUrl_.size(), options_.transUrl);
 
-    ret = CreateEntity();
+    return CreateEntity();
+}
+
+int32_t AccOffloadSharedDramMteEntry::InitializePool(const offload_config_t &config)
+{
+    auto ret = CreatePoolEntity(config);
     if (ret != OFFLOAD_OK) {
         return ret;
     }
@@ -91,7 +98,7 @@ void AccOffloadSharedDramMteEntry::GetMappedPool(uint64_t &base, uint64_t &rankS
     std::lock_guard<std::mutex> lock(mutex_);
     base = 0;
     rankStride = 0;
-    if (mf::VendorApi::Api()->GetSocName() == mf::ASCEND_910C) {
+    if (!useHostShm_ && mf::VendorApi::Api()->GetSocName() == mf::ASCEND_910C) {
         base = reinterpret_cast<uint64_t>(hostGva_);
         rankStride = options_.maxDRAMSize;
     }
@@ -105,7 +112,7 @@ int32_t AccOffloadSharedDramMteEntry::GetDva(uint64_t hostPtr, uint64_t *dvaPtr)
         return OFFLOAD_ERROR;
     }
 
-    if (socType_ == mf::ASCEND_910B) {
+    if (useHostShm_) {
         return hybm_gva_to_va(hostPtr, HYBM_MEM_TYPE_DEVICE, dvaPtr);
     }
 
@@ -150,7 +157,8 @@ int32_t AccOffloadSharedDramMteEntry::EntryGather(uint64_t dstPtr, uint64_t idsP
         return OFFLOAD_ERROR;
     }
 
-    if (socType_ == mf::ASCEND_910B) {
+    if (useHostShm_) {
+        OFFLOAD_LOG_ERROR("entry gather requires a contiguous device mapping, host SHM rankId: " << options_.rankId);
         return OFFLOAD_ERROR;
     }
 

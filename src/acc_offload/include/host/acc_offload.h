@@ -37,8 +37,13 @@ typedef enum {
  * DEVICE_URMA for cross-node remote writes. LOCAL + MTE only. In this mode
  * AIV operators must use the device address from offload_get_dva() instead
  * of the malloc address.
+ *
+ * OFFLOAD_FLAG_HOST_SHM: use same-node host shared memory for SHARED + MTE
+ * (default on A2, optional on A5). A3 ignores this flag and uses VMM.
+ * Use offload_get_dva() on each rank for device access.
  */
 #define OFFLOAD_FLAG_GIANT_PAGE (1U << 0)
+#define OFFLOAD_FLAG_HOST_SHM   (1U << 1)
 
 /* Upper bound on the entry_gather entry size: one entry must fit one UB
  * ping-pong slot inside the AIV kernel (ENTRY_GATHER_UB_ONCE_SIZE / 2 —
@@ -146,7 +151,7 @@ int32_t offload_get_dva(uint64_t hostPtr, uint64_t *dvaPtr);
 
 /**
  * Query the device-readable shared pool base and byte stride between rank slots.
- * Currently supported for A3 SHARED MTE pools. Unsupported backends and devices
+ * Currently supported for A3 SHARED MTE pools using VMM. Unsupported backends and devices
  * return success with both outputs zero. Only allocated
  * slices may be accessed. Addresses remain valid until offload_uninit(); callers
  * must complete all device work, including graph replay, before uninitializing.

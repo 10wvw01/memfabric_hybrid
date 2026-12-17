@@ -24,7 +24,7 @@ tensor_b = pool_b.empty([512, 1])
 ```
 
 原有 `offload.initialize(config)` 等调用仍操作默认实例，默认实例与显式创建的实例相互独立。
-实例也提供 `OffloadConfig`、`Scene`、`Executor` 和 `OFFLOAD_FLAG_GIANT_PAGE`，可以将原有代码中的 `offload`
+实例也提供 `OffloadConfig`、`Scene`、`Executor`、`OFFLOAD_FLAG_GIANT_PAGE` 和 `OFFLOAD_FLAG_HOST_SHM`，可以将原有代码中的 `offload`
 变量替换为实例后继续使用。`OffloadConfig.executor` 默认使用 MTE。
 
 LOCAL要求GB对齐后的 `alloc_size` 与 `reserve_size` 相等；SHARED以 `reserve_size` 作为各rank一致的槽位步长，
@@ -217,7 +217,7 @@ def get_mapped_pool() -> (int, int)
 |-|-|
 |返回值|(base, rankStride)：全池 GVA 基址与 rank 槽位字节步长|
 
-仅 A3 的 `SHARED + MTE` 池返回有效值；A2、A5 及其他后端返回 (0, 0)。
+仅 A3 使用 VMM 的 `SHARED + MTE` 池返回有效值，其他情况均返回 (0, 0)。
 只能访问已分配的 slice，地址在 `uninitialize` 前有效；查询失败时抛出 RuntimeError。
 
 #### register_entry_table
@@ -321,5 +321,8 @@ class OffloadConfig:
 |rank_id属性|本地rank id（SHARED场景使用）|
 |scene属性|内存池场景，取值参考Scene枚举，默认LOCAL|
 |executor属性|拷贝执行方式，默认Executor.MTE；Executor.AICPU支持LOCAL A3/A5、SHARED A2 RDMA及A5 URMA Engram|
-|flags属性|默认0；OFFLOAD_FLAG_GIANT_PAGE仅适用于LOCAL + MTE|
+|flags属性|默认 0。`OFFLOAD_FLAG_GIANT_PAGE` 仅适用于 LOCAL + MTE。`OFFLOAD_FLAG_HOST_SHM` 仅适用于单机 SHARED + MTE。|
 |store_url属性|SHARED共享池的store地址。同组rank一致，不同实例独立；为空时先读取ASCEND_MF_STORE_URL，再推导单机回环端口。多机需配置所有节点可达的地址；A5 Shared AICPU 多 rank 要求显式 URL|
+
+使用 Host SHM时，在所有 rank 调用 `offload.initialize(config)` 前设置 `config.flags |= offload.OFFLOAD_FLAG_HOST_SHM`。
+各 rank 需在本地调用 `offload.get_dva` 获取设备地址。

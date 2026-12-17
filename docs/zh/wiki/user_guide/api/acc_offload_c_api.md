@@ -280,10 +280,11 @@ typedef struct {
 |rankId|本地rank id（SHARED场景使用）|
 |scene|内存池场景，取值参考offload_scene_t，默认OFFLOAD_SCENE_LOCAL|
 |storeUrl|SHARED场景下共享池建立时的显式config store地址（如`tcp://127.0.0.1:8500`），同组各rank需保持一致；为空时先读取ASCEND_MF_STORE_URL，再推导单机回环端口。多机需配置所有节点可达的地址|
-|flags|可选标志，默认0；OFFLOAD_FLAG_GIANT_PAGE仅适用于LOCAL + MTE|
+|flags|默认 0。`OFFLOAD_FLAG_GIANT_PAGE` 仅适用于 LOCAL + MTE。`OFFLOAD_FLAG_HOST_SHM` 仅适用于单机 SHARED + MTE。|
 |executor|拷贝执行方式，默认OFFLOAD_EXECUTOR_MTE；LOCAL AICPU支持A3/A5，SHARED AICPU支持A2 RDMA及A5 URMA Engram|
 
 LOCAL/SHARED 不设置 executor 时默认使用 MTE。
+使用 Host SHM 时，本 rank 需调用 `offload_get_dva` 获取设备地址。
 
 ### 2. 初始化/退出
 
@@ -423,7 +424,7 @@ int32_t offload_get_mapped_pool(uint64_t *base, uint64_t *rankStride);
 |rankStride|输出 rank 槽位字节步长，等于 reserveSize|
 |返回值|成功返回0，其他为错误码|
 
-仅 A3 的 `SHARED + MTE` 池返回有效值；A2、A5 及其他后端返回成功且两个输出均为 0。
+仅 A3 使用 VMM 的 `SHARED + MTE` 池返回有效值，其他情况均返回成功且两个输出均为 0。
 只能访问已分配的 slice，地址在 `offload_uninit` 前有效；销毁前需完成所有图重放。
 
 ## 环境变量

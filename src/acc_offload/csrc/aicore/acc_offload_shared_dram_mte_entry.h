@@ -44,7 +44,9 @@ protected:
     int32_t InitializePool(const offload_config_t &config) override;
 
 private:
-    uint32_t socType_{0};
+    int32_t CreatePoolEntity(const offload_config_t &config);
+
+    bool useHostShm_{false};
 };
 
 } // namespace ock::offload

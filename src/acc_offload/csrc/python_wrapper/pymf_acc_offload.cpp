@@ -70,6 +70,7 @@ void DefineAccOffloadConfig(py::module_ &m)
             "to world_size)")
         .def_readwrite("flags", &offload_config_t::flags, "optional flags, see OFFLOAD_FLAG_xxx");
     m.attr("OFFLOAD_FLAG_GIANT_PAGE") = py::int_(OFFLOAD_FLAG_GIANT_PAGE);
+    m.attr("OFFLOAD_FLAG_HOST_SHM") = py::int_(OFFLOAD_FLAG_HOST_SHM);
 }
 
 void DefineAccOffloadApi(py::module_ &m)
