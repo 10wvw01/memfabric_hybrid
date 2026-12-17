@@ -14,7 +14,7 @@ jobs:
     select: selected_by_default
     runs-on: [ self-hosted, "memfabric", "npu=2" ]
     container:
-      image: quay.nju.edu.cn/ascend/vllm-ascend:nightly-main
+      image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:mf_a2_v3
     env:
       py_version: "cp312-cp312"
     steps:
@@ -68,7 +68,7 @@ jobs:
     select: selected_by_default
     runs-on: [ self-hosted, default, "910C=2" ]
     container:
-      image: quay.nju.edu.cn/ascend/vllm-ascend:nightly-main-a3
+      image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:mf_a3_v3
     env:
       py_version: "cp312-cp312"
     steps:
