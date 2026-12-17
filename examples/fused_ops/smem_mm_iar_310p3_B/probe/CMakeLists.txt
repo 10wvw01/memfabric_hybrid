@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+find_package(ASC REQUIRED)
+project(iar_core_probe LANGUAGES ASC CXX)
+add_executable(iar_core_probe core_probe.asc)
+target_compile_options(iar_core_probe PRIVATE $<$<COMPILE_LANGUAGE:ASC>:--npu-arch=dav-2002>)
