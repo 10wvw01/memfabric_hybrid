@@ -354,8 +354,8 @@ static int32_t SmemBmFillNodeIdentity(const SmemBmEntryManager &manager, hybm_op
 static bool SmemBmNeedsLocalShm(bool isStandalone, uint32_t dataOpType)
 {
     // 纯 device_rdma 的独立部署表示同机也走 RDMA（A2），不补 host_shm；
-    // URMA/HOST_RDMA/SDMA 仍保留本地 host_shm 数据面（A5 等）。
-    constexpr uint32_t localShmRequiredMask = SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA | SMEMB_DATA_OP_SDMA;
+    // URMA/HOST_RDMA 仍保留本地 host_shm 数据面（A5 等）。
+    constexpr uint32_t localShmRequiredMask = SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
     return isStandalone && (dataOpType & SMEMB_DATA_OP_HOST_SHM) == 0U && (dataOpType & localShmRequiredMask) != 0U;
 }
 
@@ -368,7 +368,7 @@ static int32_t SmemBmValidateDataOp(const smem_bm_create_option_t *option, smem_
         dataOpType = static_cast<smem_bm_data_op_type>(dataOpType | SMEMB_DATA_OP_HOST_SHM);
     }
     constexpr uint32_t standaloneTransportMask =
-        SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
+        SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_SDMA | SMEMB_DATA_OP_HOST_RDMA;
     const bool isHostShm = (dataOpType & SMEMB_DATA_OP_HOST_SHM) != 0;
     const uint32_t standaloneTransport = dataOpType & standaloneTransportMask;
     if (isStandalone && standaloneTransport == 0U) {

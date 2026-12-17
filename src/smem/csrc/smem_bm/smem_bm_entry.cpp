@@ -482,12 +482,15 @@ bool SmemBmEntry::IsStandaloneProvider() const
 
 Result SmemBmEntry::CheckProviderCopy(hybm_data_copy_direction direction, void *stream, uint32_t flags) const
 {
-    if ((coreOptions_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U && direction == HYBM_GLOBAL_HOST_TO_GLOBAL_HOST &&
-        stream == nullptr && flags == 0U) {
+    const bool urmaG2GCopy =
+        (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U && direction == HYBM_GLOBAL_HOST_TO_GLOBAL_HOST;
+    const bool sdmaCopy = (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U;
+    if ((urmaG2GCopy || sdmaCopy) && stream == nullptr && flags == 0U) {
         return SM_OK;
     }
     SM_LOG_AND_SET_LAST_ERROR_CODE(SMEM_INVALID_PARAM,
-                                   "Standalone Provider only supports synchronous Device URMA G2G copies, rankId="
+                                   "Standalone Provider supports only synchronous Device URMA G2G or device_sdma host "
+                                   "copies, rankId="
                                        << coreOptions_.rankId << ", bmDataOpType=" << coreOptions_.bmDataOpType
                                        << ", direction=" << direction << ", flags=" << flags);
     return SMEM_INVALID_PARAM;

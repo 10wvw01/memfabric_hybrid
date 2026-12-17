@@ -1375,6 +1375,9 @@ TEST_F(SmemBmProviderCopyTest, RejectsUnsupportedMigrationBeforeDispatch)
     EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2G, ASYNC_COPY_FLAG), SMEM_INVALID_PARAM);
     push.stream = handle;
     EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_G2G, SMEM_BM_FLAG_USE_EXTERNAL_STREAM), SMEM_INVALID_PARAM);
+    entry->coreOptions_.bmDataOpType = HYBM_DOP_TYPE_SDMA;
+    EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2G, ASYNC_COPY_FLAG), SMEM_INVALID_PARAM);
+    EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_G2G, SMEM_BM_FLAG_USE_EXTERNAL_STREAM), SMEM_INVALID_PARAM);
     entry->coreOptions_.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
     EXPECT_EQ(smem_bm_copy(handle, &pull, SMEMB_COPY_G2G, 0U), SMEM_INVALID_PARAM);
     EXPECT_EQ(smem_bm_copy_batch(handle, &push, SMEMB_COPY_AUTO, 0U), SMEM_INVALID_PARAM);

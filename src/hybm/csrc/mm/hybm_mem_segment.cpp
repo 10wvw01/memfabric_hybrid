@@ -158,16 +158,16 @@ MemSegment::DramSegmentKind MemSegment::SelectDramSegmentKind(const MemSegmentOp
     const bool hasHostShm = (options.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U;
     const bool isProxy = options.clusterRole == HYBM_CLUSTER_ROLE_PROXY;
     const bool standalone = options.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE;
+    const bool standaloneSdma = standalone && (options.dataOpType & HYBM_DOP_TYPE_SDMA) != 0U;
 
-    // Standalone deployment always uses the conn-based segment (provider/proxy shared pool). HOST_SHM alone
-    // means an in-process same-node shared-memory segment; the proxy role only falls back when neither applies.
-    if (standalone) {
+    // Standalone SDMA uses the default segment selection; other standalone modes use the provider/proxy shared pool.
+    if (standalone && !standaloneSdma) {
         return DramSegmentKind::ConnBased;
     }
     if (hasHostShm) {
         return DramSegmentKind::HostShm;
     }
-    if (isProxy) {
+    if (isProxy && !standaloneSdma) {
         return DramSegmentKind::ConnBased;
     }
     return IsVmmSupported(options, socType) ? DramSegmentKind::Vmm : DramSegmentKind::ConnBased;
