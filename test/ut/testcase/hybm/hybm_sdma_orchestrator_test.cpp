@@ -593,6 +593,50 @@ TEST_F(SdmaDeployTest, CleanupKeepsFileWhenVerifierCannotExecute)
     prep.Cleanup();
 }
 
+static int32_t GetCallerContext(void **context)
+{
+    *context = reinterpret_cast<void *>(1);
+    return BM_OK;
+}
+
+static int32_t CreateDeploymentContext(void **context, int32_t)
+{
+    *context = reinterpret_cast<void *>(2);
+    return BM_OK;
+}
+
+TEST_F(SdmaDeployTest, RestoreCallerBeforeCheckingUnconfirmedCommand)
+{
+    MOCKER(DlAclApi::AclrtGetCurrentContext).expects(once()).will(invoke(GetCallerContext));
+    MOCKER(DlAclApi::AclrtCreateContext).expects(once()).will(invoke(CreateDeploymentContext));
+    MOCKER_CPP(&SdmaOrchestrator::RunKfcCommand, int32_t(*)(SdmaOrchestrator *, const std::string &))
+        .expects(once()).will(returnValue(507018));
+    MOCKER(DlAclApi::AclrtDestroyContext).expects(once()).with(eq(reinterpret_cast<void *>(2)))
+        .will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSetCurrentContext).expects(once()).with(eq(reinterpret_cast<void *>(1)))
+        .will(returnValue(BM_OK));
+    EXPECT_EQ(prep.KfcExec("true"), 507018);
+}
+
+TEST_F(SdmaDeployTest, ContextCreationFailureNeverRunsCommandOnCaller)
+{
+    MOCKER(DlAclApi::AclrtGetCurrentContext).expects(once()).will(invoke(GetCallerContext));
+    MOCKER(DlAclApi::AclrtCreateContext).expects(once()).will(returnValue(507018));
+    MOCKER_CPP(&SdmaOrchestrator::RunKfcCommand, int32_t(*)(SdmaOrchestrator *, const std::string &)).expects(never());
+    EXPECT_EQ(prep.KfcExec("true"), BM_ERROR);
+}
+
+TEST_F(SdmaDeployTest, RestoreCallerEvenWhenDeploymentContextDestructionFails)
+{
+    MOCKER(DlAclApi::AclrtGetCurrentContext).expects(once()).will(invoke(GetCallerContext));
+    MOCKER(DlAclApi::AclrtCreateContext).expects(once()).will(invoke(CreateDeploymentContext));
+    MOCKER_CPP(&SdmaOrchestrator::RunKfcCommand, int32_t(*)(SdmaOrchestrator *, const std::string &))
+        .expects(once()).will(returnValue(507018));
+    MOCKER(DlAclApi::AclrtDestroyContext).expects(once()).will(returnValue(BM_ERROR));
+    MOCKER(DlAclApi::AclrtSetCurrentContext).expects(once()).will(returnValue(BM_OK));
+    EXPECT_EQ(prep.KfcExec("true"), BM_ERROR);
+}
+
 TEST_F(SdmaDeployTest, LaunchFailureIsNotAnUnconfirmedCommand)
 {
     MOCKER_CPP(&SdmaOrchestrator::LoadKfcChannel, int32_t(*)(SdmaOrchestrator *, aclrtFuncHandle &))
@@ -601,7 +645,7 @@ TEST_F(SdmaDeployTest, LaunchFailureIsNotAnUnconfirmedCommand)
     MOCKER(DlAclApi::AclrtCreateStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtLaunchKernelWithHostArgs).stubs().will(returnValue(507018));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
-    EXPECT_EQ(prep.KfcExec("true"), BM_ERROR);
+    EXPECT_EQ(prep.RunKfcCommand("true"), BM_ERROR);
 }
 
 TEST_F(SdmaDeployTest, SyncExceptionKeepsUnconfirmedCommandStatus)
@@ -614,7 +658,7 @@ TEST_F(SdmaDeployTest, SyncExceptionKeepsUnconfirmedCommandStatus)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(507018));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(once()).with(eq(0)).will(returnValue(507018));
-    EXPECT_EQ(prep.KfcExec("true"), 507018);
+    EXPECT_EQ(prep.RunKfcCommand("true"), 507018);
 }
 
 class SdmaArtifactDirectoryTest : public ::testing::Test {
@@ -1016,7 +1060,7 @@ TEST_F(SdmaDeployTest, SuccessfulShellPreservesThreadError)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(0));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(never());
-    EXPECT_EQ(prep.KfcExec("true"), BM_OK);
+    EXPECT_EQ(prep.RunKfcCommand("true"), BM_OK);
 }
 
 TEST_F(SdmaDeployTest, OtherSyncFailurePreservesThreadError)
@@ -1029,7 +1073,7 @@ TEST_F(SdmaDeployTest, OtherSyncFailurePreservesThreadError)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(507001));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(never());
-    EXPECT_EQ(prep.KfcExec("true"), 507001);
+    EXPECT_EQ(prep.RunKfcCommand("true"), 507001);
 }
 
 TEST_F(SdmaDeployTest, UnexpectedThreadErrorRejectsUnconfirmedShell)
@@ -1042,7 +1086,7 @@ TEST_F(SdmaDeployTest, UnexpectedThreadErrorRejectsUnconfirmedShell)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(507018));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(once()).with(eq(0)).will(returnValue(507001));
-    EXPECT_EQ(prep.KfcExec("true"), BM_ERROR);
+    EXPECT_EQ(prep.RunKfcCommand("true"), BM_ERROR);
 }
 
 TEST_F(SdmaDeployTest, MissingErrorApiRejectsUnconfirmedShell)
@@ -1055,7 +1099,7 @@ TEST_F(SdmaDeployTest, MissingErrorApiRejectsUnconfirmedShell)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(507018));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(once()).with(eq(0)).will(returnValue(BM_DL_FUNCTION_FAILED));
-    EXPECT_EQ(prep.KfcExec("true"), BM_ERROR);
+    EXPECT_EQ(prep.RunKfcCommand("true"), BM_ERROR);
 }
 
 TEST_F(SdmaDeployTest, ConsumedThreadErrorKeepsUnconfirmedStatus)
@@ -1068,7 +1112,7 @@ TEST_F(SdmaDeployTest, ConsumedThreadErrorKeepsUnconfirmedStatus)
     MOCKER(DlAclApi::AclrtSynchronizeStream).stubs().will(returnValue(507018));
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(once()).with(eq(0)).will(returnValue(0));
-    EXPECT_EQ(prep.KfcExec("true"), 507018);
+    EXPECT_EQ(prep.RunKfcCommand("true"), 507018);
 }
 
 TEST_F(SdmaDeployTest, RunningEpochQueriesStreamWithoutSynchronizingPendingTask)

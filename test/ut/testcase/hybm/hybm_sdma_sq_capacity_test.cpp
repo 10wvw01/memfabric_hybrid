@@ -97,6 +97,7 @@ protected:
         context.sqDepth = 8;
         context.sqHead = 0;
         context.sqTail = 7;
+        context.pendingDoorbell = true;
         std::memset(ring.data(), 0xA5, ring.size());
         std::memset(sqe, 0x3C, sizeof(sqe));
     }
@@ -191,6 +192,34 @@ TEST_F(SdmaSqCapacityTest, DoorbellFailureDoesNotWriteAnotherDescriptor)
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
 }
 
+TEST_F(SdmaSqCapacityTest, EmptyFlushDoesNotRingDoorbell)
+{
+    context.pendingDoorbell = false;
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(configCount, 0U);
+}
+
+TEST_F(SdmaSqCapacityTest, SuccessfulFlushSubmitsEachTailOnce)
+{
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(publishedTail, 7U);
+    EXPECT_FALSE(context.pendingDoorbell);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(configCount, 1U);
+}
+
+TEST_F(SdmaSqCapacityTest, FailedFlushKeepsDescriptorsPendingForRetry)
+{
+    configResult = 1;
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 1390);
+    EXPECT_TRUE(context.pendingDoorbell);
+    configResult = 0;
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(configCount, 2U);
+    EXPECT_EQ(publishedTail, 7U);
+    EXPECT_FALSE(context.pendingDoorbell);
+}
+
 TEST_F(SdmaSqCapacityTest, QueueWithSpaceDoesNotPublishEarly)
 {
     context.sqTail = 6;
@@ -237,6 +266,7 @@ protected:
         param.resBase = reinterpret_cast<uint64_t>(reserved.data());
         context.sqTail = 0;
         context.sqHead = 0;
+        context.pendingDoorbell = false;
     }
 
     void SetMail(bool isGet, uint64_t imm = 0)
@@ -254,6 +284,18 @@ protected:
         return value;
     }
 };
+
+TEST_F(SdmaDirectionTest, DisabledDiagnosticsLeaveWorkspaceUntouched)
+{
+    workspace.fill(0xA5);
+    const auto snapshot = workspace;
+    SetMail(false);
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(workspace, snapshot);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 1U);
+}
 
 TEST_F(SdmaDirectionTest, GetUsesRemoteSourceAndLocalCompletion)
 {
@@ -401,6 +443,18 @@ protected:
         storeCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_TAIL + queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE, count);
     }
 
+    void PublishNotify(uint32_t queue)
+    {
+        Publish(queue, 1);
+        auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING +
+                                                                  queue * SMEM_SHM_SDMA_RS_REQ_RING_STRIDE);
+        mail->len = 1ULL << 63;
+        mail->imm = SMEM_SHM_SDMA_SIGNAL_FLAG;
+        const uint64_t params = param.resBase + SMEM_SHM_SDMA_RS_SIGNAL + queue * SMEM_SHM_SDMA_RS_SIGNAL_STRIDE;
+        storeCell(params, mail->dst + 128);
+        storeCell(params + 8, 1);
+    }
+
     int32_t Run()
     {
         return consumeBatch(&param, &context, 0, scan, batch, [this](uint32_t queue) {
@@ -423,6 +477,53 @@ TEST_F(SdmaBatchTest, EmptyPassDoesNotSubmitRequests)
     EXPECT_EQ(reads, 8U);
     EXPECT_EQ(context.sqTail, 0U);
     EXPECT_EQ(configCount, 0U);
+}
+
+TEST_F(SdmaBatchTest, NotifyIsSubmittedBeforeScanningNextQueue)
+{
+    PublishNotify(0);
+    ASSERT_EQ(consumeBatch(&param, &context, 0, scan, batch,
+                           [this](uint32_t queue) {
+                               if (queue == 1) {
+                                   EXPECT_EQ(configCount, 1U);
+                                   EXPECT_EQ(publishedTail, 2U);
+                               }
+                               return loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_TAIL +
+                                               queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE);
+                           }),
+              0);
+    EXPECT_EQ(batch, 1U);
+    EXPECT_FALSE(context.pendingDoorbell);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(configCount, 1U);
+}
+
+TEST_F(SdmaBatchTest, PayloadAfterNotifyIsSubmittedAtBatchEnd)
+{
+    PublishNotify(0);
+    Publish(1, 1);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 2U);
+    EXPECT_EQ(configCount, 1U);
+    EXPECT_EQ(publishedTail, 2U);
+    EXPECT_EQ(context.sqTail, 4U);
+    EXPECT_TRUE(context.pendingDoorbell);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(configCount, 2U);
+    EXPECT_EQ(publishedTail, 4U);
+}
+
+TEST_F(SdmaBatchTest, NotifyDoorbellFailureStopsTheBatch)
+{
+    PublishNotify(0);
+    Publish(1, 1);
+    configResult = 1;
+    EXPECT_EQ(Run(), 1390);
+    EXPECT_EQ(configCount, 1U);
+    EXPECT_EQ(batch, 1U);
+    EXPECT_EQ(scan.heads[0], 1U);
+    EXPECT_EQ(scan.heads[1], 0U);
+    EXPECT_TRUE(context.pendingDoorbell);
 }
 
 TEST_F(SdmaBatchTest, SingleLowQueueNeedsOnePass)
@@ -753,6 +854,7 @@ protected:
     void SetUp() override
     {
         SdmaSqCapacityTest::SetUp();
+        context.pendingDoorbell = false;
         param.resBase = reinterpret_cast<uint64_t>(pool.data());
         param.stopAddr = reinterpret_cast<uint64_t>(&stop);
         param.hostLeaseMs = 10000;
@@ -829,7 +931,7 @@ TEST_F(SdmaServiceTest, SubmittedCompletionPermitsFailureConfirmation)
 TEST_F(SdmaServiceTest, UnpublishedSqesKeepCompletionUncertain)
 {
     uint64_t heads[SMEM_SHM_SDMA_QUEUE_COUNT]{};
-    context.pending = true;
+    context.pendingDoorbell = true;
     EXPECT_FALSE(finishService(&param, &context, 0, heads, true));
 }
 

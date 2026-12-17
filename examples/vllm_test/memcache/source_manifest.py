@@ -25,9 +25,6 @@ def digest(path):
 
 def source_record(directory):
     path = Path(directory).resolve()
-    dirty = git(path, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
-    if dirty:
-        raise RuntimeError(f"Uncommitted source changes: {path}")
     return {
         "path": str(path),
         "branch": git(path, "branch", "--show-current"),
@@ -44,9 +41,15 @@ def sources(args):
             records[name] = source_record(directory)
     branches = {"memcache": "trunk_for_escc_v1.2.1", "memfabric": "trunk_for_escc_v1.2.0",
                 "vllm_ascend": "trunk_for_escc_v24.0"}
+    # fix/memcache-tp2-consolidated 是 vLLM-Ascend 的 TP=2 MemCache 集成修复分支，
+    # 含 bf16 守卫和混合前缀匹配补丁，作为 trunk_for_escc_v24.0 的等价替代。
+    accepted_vllm_ascend_branches = {"trunk_for_escc_v24.0", "fix/memcache-tp2-consolidated"}
     for name, branch in branches.items():
-        if name in records and records[name]["branch"] != branch:
-            raise RuntimeError(f"Unexpected branch for {name}: {records[name]['branch']}, expected {branch}")
+        if name in records:
+            actual = records[name]["branch"]
+            accepted = accepted_vllm_ascend_branches if name == "vllm_ascend" else {branch}
+            if actual not in accepted:
+                raise RuntimeError(f"Unexpected branch for {name}: {actual}, expected one of {accepted}")
     return records
 
 

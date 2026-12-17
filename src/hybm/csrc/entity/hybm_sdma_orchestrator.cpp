@@ -557,10 +557,6 @@ Result SdmaOrchestrator::MigrateViaCustChannel(const std::string &dir, uint64_t 
  * 与扩展名冲突, 故用 pid+计数排它创建; CWD 可能只读, 用 /tmp) */
 Result SdmaOrchestrator::LoadKfcChannel(aclrtFuncHandle &fh)
 {
-    if (kfcFuncHandle_ != nullptr) { // 已缓存(首次装载后复用)
-        fh = kfcFuncHandle_;
-        return BM_OK;
-    }
     fh = nullptr;
     char path[64] = {0};
     int fd = -1;
@@ -598,9 +594,7 @@ Result SdmaOrchestrator::LoadKfcChannel(aclrtFuncHandle &fh)
         return ret;
     }
     ret = DlAclApi::AclrtBinaryGetFunction(bh, "K", &fh);
-    if (ret == BM_OK) {
-        kfcFuncHandle_ = fh; // 缓存句柄(部署链全程复用)
-    } else {
+    if (ret != BM_OK) {
         BM_LOG_ERROR("kfc getfunc failed, ret: " << ret);
     }
     return ret;
@@ -612,6 +606,32 @@ Result SdmaOrchestrator::KfcExec(const std::string &cmd)
         BM_LOG_ERROR("kfc cmd too long, len: " << cmd.size());
         return BM_INVALID_PARAM;
     }
+    // 应用流启用遇错即停时，部署命令异常会中止整个 Context。复制和删除分别使用独立 Context。
+    void *caller = nullptr;
+    auto ret = DlAclApi::AclrtGetCurrentContext(&caller);
+    if (ret != BM_OK || caller == nullptr) {
+        BM_LOG_ERROR("get caller context failed, devId: " << devId_ << " ret: " << ret);
+        return BM_ERROR;
+    }
+    void *deployment = nullptr;
+    ret = DlAclApi::AclrtCreateContext(&deployment, devId_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("create deployment context failed, devId: " << devId_ << " ret: " << ret);
+        return BM_ERROR;
+    }
+    ret = RunKfcCommand(cmd);
+    const auto destroy = DlAclApi::AclrtDestroyContext(deployment);
+    const auto restore = DlAclApi::AclrtSetCurrentContext(caller);
+    if (destroy != BM_OK || restore != BM_OK) {
+        BM_LOG_ERROR("finish deployment context failed, devId: " << devId_ << " destroy: " << destroy
+                                                               << " restore: " << restore << " command: " << ret);
+        return BM_ERROR;
+    }
+    return ret;
+}
+
+Result SdmaOrchestrator::RunKfcCommand(const std::string &cmd)
+{
     aclrtFuncHandle fh = nullptr;
     auto ret = LoadKfcChannel(fh);
     if (ret != BM_OK) {
@@ -1361,7 +1381,6 @@ void SdmaOrchestrator::Cleanup()
     binHandle_ = nullptr;
     funcHandle_ = nullptr;
     custBinHandle_ = nullptr;
-    kfcFuncHandle_ = nullptr;
     refCount_ = 0;
     sqId_ = 0;
     streamId_ = 0;

@@ -40,8 +40,8 @@ VLLM_PORT=8010
 VLLM_TIMEOUT=360
 MOONCAKE_REPO="https://gitcode.com/openFuyao/mooncake.git"
 MOONCAKE_BRANCH="of-dev/v0.3.13.post1"
-MEMFABRIC_REPO="https://gitcode.com/cnk700i/memfabric_hybrid.git"
-MEMFABRIC_BRANCH="ljr-dev"
+MEMFABRIC_REPO="https://gitcode.com/GDD_ESCC/memfabric_hybrid.git"
+MEMFABRIC_BRANCH="trunk_for_escc_v1.2.0"
 YLT_REPO="https://github.com/alibaba/yalantinglibs.git"
 YLT_COMMIT="7801bc9ad9021781f15217552214e325a1cf7373"
 
@@ -129,6 +129,28 @@ MEMFABRIC_OUTPUT="${MEMFABRIC_DIR}/output"
 log() { echo -e "\033[32m[TEST]\033[0m $*"; }
 warn() { echo -e "\033[33m[WARN]\033[0m $*"; }
 err() { echo -e "\033[31m[ERROR]\033[0m $*" >&2; }
+
+# ============================================================================
+# 清理函数和 trap：杀残留 vLLM/EngineCore/mooncake_master 进程和共享内存
+# ============================================================================
+readonly CLEAN_SCRIPT="${TEST_ROOT}/aux_scripts/clean_stale_env.sh"
+
+cleanup_env() {
+    log "========== 清理残留进程和 IPC 资源 =========="
+    if [[ -f "$CLEAN_SCRIPT" ]]; then
+        bash "$CLEAN_SCRIPT" 2>&1 | while IFS= read -r line; do log "$line"; done
+    else
+        # 兜底：直接 pkill
+        pkill -9 -f 'vllm.entrypoints' 2>/dev/null || true
+        pkill -9 -f 'VLLM::' 2>/dev/null || true
+        pkill -9 -f 'mooncake_master' 2>/dev/null || true
+        rm -f /dev/shm/mf_dram_* /dev/shm/memfabric_hybrid_* /dev/shm/mf_pd 2>/dev/null || true
+        log "兜底清理完成（clean_stale_env.sh 未找到）"
+    fi
+}
+
+# trap 确保任何退出（正常/异常/Ctrl-C）都清理残留进程
+trap cleanup_env EXIT INT TERM
 
 # ============================================================================
 # 1. 拉取源码
@@ -269,12 +291,14 @@ step_test() {
         return 0
     fi
     log "========== 步骤 5/5: 运行测试 =========="
-    local demo="${TEST_ROOT}/tests/demo_pd_transfer.py"
+    local demo="${TEST_ROOT}/cases/python/mooncake/workload/pd_transfer_test.py"
     if [[ ! -f "$demo" ]]; then
         err "测试脚本不存在: $demo"
         return 1
     fi
 
+    # 测试前清理残留进程和 IPC 资源，避免 NPU context 占用导致启动失败
+    cleanup_env
     export MEMFABRIC_OUTPUT="$MEMFABRIC_OUTPUT"
     export MOONCAKE_BUILD="${MOONCAKE_DIR}/build"
     export PYTHONPATH="${MOONCAKE_PKG}:${PYTHONPATH:-}"
@@ -327,11 +351,14 @@ step_vllm_test() {
         return 0
     fi
     log "========== 运行 vLLM 集成测试 =========="
-    local demo="${TEST_ROOT}/tests/demo_vllm_pd.py"
+    local demo="${TEST_ROOT}/cases/python/mooncake/integration/vllm_integration_test.py"
     if [[ ! -f "$demo" ]]; then
         err "vLLM 测试脚本不存在: $demo"
         return 1
     fi
+
+    # 测试前清理残留 vLLM/EngineCore 进程，避免 NPU context 占用
+    cleanup_env
 
     # 检查 vLLM 是否可用
     if ! python3 -c "import vllm" 2>/dev/null; then
@@ -342,6 +369,16 @@ step_vllm_test() {
     # 自动修复 vLLM 混合注意力 KV cache tuple 处理 bug
     # (vLLM 0.26.0 get_transfer_cache_regions 对 tuple cache 的兼容性)
     _patch_vllm_hybrid_kv
+
+    # 修复 vLLM mooncake connector 不支持 hybrid attention 模型
+    # (get_current_attn_backend 取到 SSM backend 导致 NotImplementedError)
+    _patch_vllm_hybrid_attn_backend
+
+    # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
+    _patch_vllm_ascend_310p_connector
+
+    # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
+    _patch_vllm_mooncake_skip_linear_attn
 
     # 修复 MooncakeStore 相关问题（store.so 缺失符号 + client_service 不支持 mf 协议）
     _fix_mooncake_store
@@ -393,11 +430,14 @@ step_ttft_test() {
         return 0
     fi
     log "========== 运行 TTFT 基准测试 =========="
-    local demo="${TEST_ROOT}/tests/demo_vllm_ttft.py"
+    local demo="${TEST_ROOT}/cases/python/mooncake/integration/vllm_ttft_test.py"
     if [[ ! -f "$demo" ]]; then
         err "TTFT 测试脚本不存在: $demo"
         return 1
     fi
+
+    # 测试前清理残留 vLLM/EngineCore 进程，避免 NPU context 占用
+    cleanup_env
 
     # 检查 vLLM 是否可用
     if ! python3 -c "import vllm" 2>/dev/null; then
@@ -407,6 +447,9 @@ step_ttft_test() {
 
     # 应用与 vLLM 集成测试相同的补丁（函数内部幂等，已打补丁则跳过）
     _patch_vllm_hybrid_kv
+    _patch_vllm_hybrid_attn_backend
+    _patch_vllm_ascend_310p_connector
+    _patch_vllm_mooncake_skip_linear_attn
     _fix_mooncake_store
     _patch_vllm_store_worker
 
@@ -502,6 +545,50 @@ if old in src:
 else:
     print('pattern not found, skipping')
 " 2>&1 | tail -1
+}
+
+_patch_vllm_hybrid_attn_backend() {
+    # 修复 vLLM mooncake connector 不支持 hybrid attention 模型的问题
+    # Hybrid attention 模型（如 Qwen3.5，linear_attn + self_attn 混合）有多个 backend:
+    #   - linear_attn → GDNAttentionBackend (SSM, 未实现 get_kv_cache_shape)
+    #   - self_attn   → AscendAttentionBackend (full attention, 有 get_kv_cache_shape)
+    # 原 get_current_attn_backend 返回第一个 layer 的 backend (linear_attn/GDN),
+    # MooncakeConnector 用它探测 KV cache 布局时触发 NotImplementedError。
+    # 修复: 优先返回实现了 get_kv_cache_shape 且非 SSM 的 backend。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_hybrid_attn_backend.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vLLM hybrid attention backend 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_ascend_310p_connector() {
+    # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
+    # 310P model_runner_310p.py 的 initialize_kv_cache_tensors 入口检查拒绝
+    # MooncakeConnector / MooncakeStoreConnector，但 _allocate_kv_cache_tensors
+    # 实际能处理 KV cache tensor 分配。放宽检查允许 mooncake connector。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_ascend_310p_connector.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vllm_ascend 310P connector 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_mooncake_skip_linear_attn() {
+    # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
+    # Hybrid attention 模型的 linear_attn (SSM state) 与 self_attn (KV cache) 有不同
+    # block 数量，register_kv_caches 要求相同 num_blocks，跳过 linear_attn layers。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_mooncake_skip_linear_attn.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vLLM mooncake skip linear_attn 修复: $patch_script"
+    python3 "$patch_script"
 }
 
 _fix_mooncake_store() {

@@ -1,52 +1,62 @@
 #!/bin/bash
 # run_test.sh — Unified vLLM TTFT test runner
 #
-# Run MemCache workloads, vLLM integration tests, and benchmarks.
+# Run MemCache workloads and vLLM integration tests.
 #
 # Usage:
 #   bash run_test.sh --memcache-dir <DIR> [options]
 #
+# Environment variables:
+#   MMC_TEST_VLLM_MODEL_PATH <PATH>          W8A8 model path (required for integration/
+#                                           puredram; not needed for workload)
+#
 # Options:
 #   --memcache-dir <DIR>                    memcache repo dir (required)
-#   --type workload|integration|largecap|bench|puredram  test type (default: workload)
-#                                           puredram: pure-DRAM (host_shm, 0 HBM) 4-rank
-#   --rank 1|2|4                            rank count: 1-rank (TP=1), 2-rank (TP=2) or 4-rank (TP=4) (integration/bench, required for integration)
-#   --suite workload|integration|all       large-capacity test selection (default: all)
-#   --protocol host_shm|device_sdma         protocol (integration only, default: config default)
-#   --device-ids <a,b,...>                  NPU device IDs (default: 0 for 1-rank, 6,7 for 2-rank, 0,1,2,3 for 4-rank, 4,5,6,7 for largecap/puredram)
-#   --filter <name>                         pytest -m marker filter (e.g. rank2, rank4, throughput, hitdecode)
+#   --type workload|integration|puredram  test type (default: workload)
+#                                           integration: 2 specs (integration/puredram) TP=2
+#                                           puredram: only puredram spec, TP=2
+#   --rank 2                                rank count; integration uses TP=2 only (default: 2)
+#   --device-ids <a,b>                      NPU device IDs, 2 devices for TP=2 (必选，同一张
+#                                           Duo 卡的两个 die)
+#   --filter <name>                         pytest -m marker filter (e.g. rank2)
+#   --corpus <PATH>                         prefix_cache_ratio_test 语料 jsonl（integration 可选；
+#                                           未提供则跳过 prefix_cache_ratio_test）
+#   --result-dir <DIR>                      prefix_cache_ratio_test 结果目录（integration 可选；
+#                                           各 mode 写入 <DIR>/<mode>/）
+#   --test-filter <a,b>                     integration 下指定测试文件（逗号分隔，仅 integration 生效）：
+#                                           vllm_simple_test, prefix_cache_ratio_test
+#                                           未指定则跑全部
+#   --model <PATH>                          W8A8 模型路径（integration/puredram 必填，workload 不需要）；
+#                                           未指定时透传环境变量 MMC_TEST_VLLM_MODEL_PATH
+#   --prefix-output-tokens <N>              prefix_cache_ratio_test 每条请求输出 token 数（默认 10，
+#                                           功能验证规模；正式性能测试可传 2048）
 #   --log                                   enable file logging to retest_logs/
-#   --gpu-mem-util <float>                  GPU mem util (default: 0.80, largecap: 0.70, puredram: 0.60)
 #   --skip-clean                            skip env cleanup before tests
-#   --split                                 4-rank integration/puredram: run each test separately
-#                                           with NPU cleanup between (recommended for 310P3)
-#   --bench-num-prompts <N>                 bench: prompts per round (default: 20)
-#   --bench-request-rate <N>                bench: requests per second (default: 5)
-#   --bench-input-len <N>                   bench: input token length (default: 1024)
-#   --bench-output-len <N>                  bench: output token length (default: 32)
+#   --split                                 run each integration test separately with NPU cleanup
+#                                           between (recommended for 310P3)
+#   --gpu-mem-util <float>                  GPU memory utilization for vLLM (default: per-spec built-in:
+#                                           integration 0.80 / puredram 0.60).
+#                                           指定后覆盖两规格默认值，统一使用该值。
 #   --help                                  show help
 #
 # Examples:
 #   # MemCache workload tests
 #   bash run_test.sh --memcache-dir /path/to/memcache --type workload --device-ids 6,7
 #
-#   # vLLM 集成测试 1-rank (TP=1)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 1 --protocol device_sdma --device-ids 0 --log
+#   # 2 规格 TP=2 命中率可调 TTFT 功能验证（vllm_simple_test + prefix_cache_ratio_test）
+#   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --device-ids 6,7 \
+#       --corpus /path/to/prefix75.jsonl --result-dir /path/to/results --log
 #
-#   # vLLM 集成测试 2-rank (TP=2)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --protocol host_shm --device-ids 6,7 --log
+#   # 仅跑 vllm_simple_test（不提供 corpus/result-dir 自动跳过 prefix_cache_ratio_test）
+#   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 2 --device-ids 6,7 --log
 #
-#   # vLLM 集成测试 4-rank (TP=4)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type integration --rank 4 --protocol device_sdma --device-ids 0,1,2,3 --log
+#   # 仅跑 prefix_cache_ratio_test（跳过 vllm_simple_test，指定设备）
+#   bash run_test.sh --memcache-dir /path/to/memcache --type integration \
+#       --test-filter prefix_cache_ratio_test --device-ids 6,7 \
+#       --corpus /path/to/prefix75.jsonl --result-dir /path/to/results --log
 #
-#   # Throughput benchmark (2-rank)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type bench --rank 2 --device-ids 6,7
-#
-#   # Large-capacity test (TP=4, large HBM + DRAM)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type largecap --suite integration --device-ids 4,5,6,7 --log
-#
-#   # Pure-DRAM test (TP=4, host_shm, 0 HBM, 10GB DRAM)
-#   bash run_test.sh --memcache-dir /path/to/memcache --type puredram --device-ids 4,5,6,7 --log
+#   # 单独跑 puredram 规格
+#   bash run_test.sh --memcache-dir /path/to/memcache --type puredram --device-ids 6,7 --log
 
 set -euo pipefail
 
@@ -57,37 +67,41 @@ readonly PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
 # ============================================================================
 MEMCACHE_DIR=""
 TEST_TYPE="workload"
-RANK=""
-LARGECAP_SUITE="all"
-PROTOCOL=""
+RANK="2"
 DEVICE_IDS=""
 TEST_FILTER=""
+CORPUS=""
+RESULT_DIR_BASE=""
 ENABLE_LOG=0
-GPU_MEM_UTIL=""
 SKIP_CLEAN=0
 SPLIT_TESTS=0
-BENCH_NUM_PROMPTS="20"
-BENCH_REQUEST_RATE="5"
-BENCH_INPUT_LEN="1024"
-BENCH_OUTPUT_LEN="32"
+TEST_FILE_FILTER=""
+# integration 两规格统一 GPU 显存利用率默认值：puredram 配 10GB DRAM，
+# 需留足 headroom；35B 大模型共享设备时也按此默认。0.75 为两规格共用安全值。
+GPU_MEM_UTIL=""
+# W8A8 模型路径：未指定 --model 时透传环境变量 MMC_TEST_VLLM_MODEL_PATH；
+# 两者均未设置时 integration 的 prefix_cache_ratio_test 与 vllm_simple_test 会跳过。
+VLLM_MODEL="${MMC_TEST_VLLM_MODEL_PATH:-}"
+# prefix_cache_ratio_test 每条请求输出 token 数；未指定时用脚本默认 10（功能验证规模），
+# 不再沿用环境变量旧默认 2048（正式性能测试规模，耗时极长）。
+PREFIX_OUTPUT_TOKENS=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --memcache-dir)       MEMCACHE_DIR="$2"; shift 2 ;;
         --type)               TEST_TYPE="$2"; shift 2 ;;
         --rank)               RANK="$2"; shift 2 ;;
-        --suite|--layer)      LARGECAP_SUITE="$2"; shift 2 ;;
-        --protocol)           PROTOCOL="$2"; shift 2 ;;
         --device-ids)         DEVICE_IDS="$2"; shift 2 ;;
         --filter)             TEST_FILTER="$2"; shift 2 ;;
-        --log)                ENABLE_LOG=1; shift ;;
+        --corpus)             CORPUS="$2"; shift 2 ;;
+        --result-dir)         RESULT_DIR_BASE="$2"; shift 2 ;;
         --gpu-mem-util)       GPU_MEM_UTIL="$2"; shift 2 ;;
+        --model)              VLLM_MODEL="$2"; shift 2 ;;
+        --prefix-output-tokens) PREFIX_OUTPUT_TOKENS="$2"; shift 2 ;;
+        --log)                ENABLE_LOG=1; shift ;;
         --skip-clean)         SKIP_CLEAN=1; shift ;;
         --split)              SPLIT_TESTS=1; shift ;;
-        --bench-num-prompts)  BENCH_NUM_PROMPTS="$2"; shift 2 ;;
-        --bench-request-rate) BENCH_REQUEST_RATE="$2"; shift 2 ;;
-        --bench-input-len)    BENCH_INPUT_LEN="$2"; shift 2 ;;
-        --bench-output-len)   BENCH_OUTPUT_LEN="$2"; shift 2 ;;
+        --test-filter)        TEST_FILE_FILTER="$2"; shift 2 ;;
         --help|-h)            sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "[ERROR] 未知参数: $1"; exit 1 ;;
     esac
@@ -96,58 +110,63 @@ done
 [[ -z "$MEMCACHE_DIR" ]] && { echo "[ERROR] --memcache-dir <DIR> 是必选参数"; exit 1; }
 [[ ! -d "$MEMCACHE_DIR" ]] && { echo "[ERROR] 目录不存在: $MEMCACHE_DIR"; exit 1; }
 
+# --gpu-mem-util 指定后覆盖 integration 两规格默认显存利用率；未指定时由测试按规格内置默认。
+# 通过环境变量 MMC_TEST_GPU_MEM_UTIL_OVERRIDE 透传给 vllm_simple_test.py。
+if [[ -n "$GPU_MEM_UTIL" ]]; then
+    export MMC_TEST_GPU_MEM_UTIL_OVERRIDE="$GPU_MEM_UTIL"
+else
+    unset MMC_TEST_GPU_MEM_UTIL_OVERRIDE
+fi
+
+# --model 透传给 vllm_simple_test.py 与 prefix_cache_ratio_test.py；
+# integration/puredram 必填，workload 不需要（直连存储 API，不经模型）。
+if [[ -n "$VLLM_MODEL" ]]; then
+    export MMC_TEST_VLLM_MODEL_PATH="$VLLM_MODEL"
+fi
+# --prefix-output-tokens 指定后透传给 prefix_cache_ratio_test.py；未指定时用默认 10。
+# 仅在 run_prefix_cache_ratio 内引用，不导出到环境变量，避免影响 vllm_simple_test.py。
+
 case "$TEST_TYPE" in
-    workload|integration|largecap|bench|puredram) ;;
-    *) echo "[ERROR] --type 只能是 workload, integration, largecap, bench 或 puredram"; exit 1 ;;
+    workload|integration|puredram) ;;
+    *) echo "[ERROR] --type 只能是 workload, integration 或 puredram"; exit 1 ;;
 esac
 
-# --rank validation (required for integration and bench)
-if [[ "$TEST_TYPE" == "integration" || "$TEST_TYPE" == "bench" ]]; then
-    if [[ -z "$RANK" ]]; then
-        echo "[ERROR] --type $TEST_TYPE 需要指定 --rank 1、2 或 --rank 4"
-        exit 1
-    fi
-fi
-if [[ -n "$RANK" && "$RANK" != "1" && "$RANK" != "2" && "$RANK" != "4" ]]; then
-    echo "[ERROR] --rank 只能是 1、2 或 4"
+# integration/puredram 需要 W8A8 模型路径；workload 直连存储 API 不经模型，不强制。
+# 用 ${VAR:-} 形式安全引用，避免 set -u 下环境变量未定义时报错。
+if [[ "$TEST_TYPE" != "workload" && -z "${MMC_TEST_VLLM_MODEL_PATH:-}" ]]; then
+    echo "[ERROR] --model <PATH> 是必选参数（--type=$TEST_TYPE 需要 W8A8 模型）" >&2
     exit 1
 fi
 
-# Device ID count must match rank count (for integration and bench)
-if [[ "$TEST_TYPE" == "integration" || "$TEST_TYPE" == "bench" ]]; then
-    DEV_COUNT=$(echo "$DEVICE_IDS" | tr ',' '\n' | wc -l)
-    if [[ -n "$DEVICE_IDS" && "$DEV_COUNT" -ne "$RANK" ]]; then
-        echo "[ERROR] --device-ids 设备数 ($DEV_COUNT) 与 --rank ($RANK) 不匹配"
-        exit 1
-    fi
+if [[ -n "$RANK" && "$RANK" != "2" ]]; then
+    echo "[ERROR] --rank 当前只支持 2 (TP=2); 得到: $RANK"
+    exit 1
 fi
 
-# Type-dependent defaults
-if [[ -z "$DEVICE_IDS" ]]; then
-    if [[ "$TEST_TYPE" == "largecap" || "$TEST_TYPE" == "puredram" ]]; then
-        DEVICE_IDS="4,5,6,7"
-    elif [[ "$TEST_TYPE" == "integration" || "$TEST_TYPE" == "bench" ]]; then
-        if [[ "$RANK" == "4" ]]; then
-            DEVICE_IDS="0,1,2,3"
-        elif [[ "$RANK" == "1" ]]; then
-            DEVICE_IDS="0"
-        else
-            DEVICE_IDS="6,7"
+# --test-filter 仅对 integration 生效；校验文件名合法性。
+readonly VALID_TEST_FILES="vllm_simple_test prefix_cache_ratio_test"
+if [[ -n "$TEST_FILE_FILTER" && "$TEST_TYPE" != "integration" ]]; then
+    echo "[WARN] --test-filter 仅对 --type integration 生效，当前 --type=$TEST_TYPE，忽略"
+    TEST_FILE_FILTER=""
+fi
+if [[ -n "$TEST_FILE_FILTER" ]]; then
+    IFS=',' read -ra _filters <<< "$TEST_FILE_FILTER"
+    for _f in "${_filters[@]}"; do
+        if [[ " $VALID_TEST_FILES " != *" $_f "* ]]; then
+            echo "[ERROR] --test-filter 非法文件名: $_f; 只支持: $VALID_TEST_FILES"
+            exit 1
         fi
-    else
-        DEVICE_IDS="6,7"
-    fi
-fi
-if [[ -z "$GPU_MEM_UTIL" ]]; then
-    case "$TEST_TYPE" in
-        largecap)    GPU_MEM_UTIL="0.70" ;;
-        puredram)    GPU_MEM_UTIL="0.60" ;;
-        *)           GPU_MEM_UTIL="0.80" ;;
-    esac
+    done
 fi
 
-if [[ -n "$PROTOCOL" && "$PROTOCOL" != "host_shm" && "$PROTOCOL" != "device_sdma" ]]; then
-    echo "[ERROR] --protocol 只能是 host_shm 或 device_sdma"
+# Device ID count must match rank count (TP=2 → 2 devices)
+DEV_COUNT=$(echo "$DEVICE_IDS" | tr ',' '\n' | wc -l)
+if [[ -z "$DEVICE_IDS" ]]; then
+    echo "[ERROR] --device-ids <a,b> 是必选参数（TP=2 需同一张 Duo 卡的两个 die）"
+    exit 1
+fi
+if [[ "$DEV_COUNT" -ne "$RANK" ]]; then
+    echo "[ERROR] --device-ids 设备数 ($DEV_COUNT) 与 --rank ($RANK) 不匹配"
     exit 1
 fi
 
@@ -214,45 +233,11 @@ case "$TEST_TYPE" in
     workload)
         export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-workload.conf"
         ;;
-    integration|bench|hitdecode)
-        if [[ "$RANK" == "4" ]]; then
-            BASE_CONFIG="$PKG_DIR/cases/config/mmc-local-integration-4rank.conf"
-            export MMC_TEST_TENSOR_PARALLEL_SIZE="4"
-        elif [[ "$RANK" == "1" ]]; then
-            BASE_CONFIG="$PKG_DIR/cases/config/mmc-local-integration-1rank.conf"
-            export MMC_TEST_TENSOR_PARALLEL_SIZE="1"
-        else
-            BASE_CONFIG="$PKG_DIR/cases/config/mmc-local-integration.conf"
-            export MMC_TEST_TENSOR_PARALLEL_SIZE="2"
-        fi
-        export MMC_TEST_GPU_MEM_UTIL="$GPU_MEM_UTIL"
-        if [[ -n "$PROTOCOL" ]]; then
-            TEMP_CONF="$PKG_DIR/cases/config/.mmc-local-integration-${PROTOCOL}.conf"
-            if [[ "$PROTOCOL" == "host_shm" ]]; then
-                sed -e "s/^ock\.mmc\.local_service\.protocol.*/ock.mmc.local_service.protocol = host_shm/" \
-                    -e "s/^ock\.mmc\.local_service\.hbm\.size.*/ock.mmc.local_service.hbm.size = 0/" \
-                    -e "s/^ock\.mmc\.local_service\.dram\.size.*/ock.mmc.local_service.dram.size = 2GB/" \
-                    "$BASE_CONFIG" > "$TEMP_CONF"
-            else
-                sed -e "s/^ock\.mmc\.local_service\.protocol.*/ock.mmc.local_service.protocol = device_sdma/" \
-                    "$BASE_CONFIG" > "$TEMP_CONF"
-            fi
-            export MMC_LOCAL_CONFIG_PATH="$TEMP_CONF"
-        else
-            export MMC_LOCAL_CONFIG_PATH="$BASE_CONFIG"
-        fi
-        ;;
-    largecap)
-        resize_shm_for_dram 50 100
-        export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-largecap-4rank.conf"
-        export MMC_TEST_TENSOR_PARALLEL_SIZE="4"
-        export MMC_TEST_GPU_MEM_UTIL="$GPU_MEM_UTIL"
-        ;;
-    puredram)
-        resize_shm_for_dram 50 100
-        export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-puredram-4rank.conf"
-        export MMC_TEST_TENSOR_PARALLEL_SIZE="4"
-        export MMC_TEST_GPU_MEM_UTIL="$GPU_MEM_UTIL"
+    integration|puredram)
+        # 两种规格的 100% 命中 TTFT 功能验证用例各自管理 MetaService 与配置，
+        # shell 层只设置 TP=2 和设备号；/dev/shm 需容纳 puredram 的 10GB×2。
+        resize_shm_for_dram 30 100
+        export MMC_TEST_TENSOR_PARALLEL_SIZE="$RANK"
         ;;
 esac
 
@@ -273,11 +258,12 @@ log "[INFO]   MEMCACHE_DIR     = $MEMCACHE_DIR"
 log "[INFO]   TEST_TYPE        = $TEST_TYPE"
 log "[INFO]   RANK             = ${RANK:-<n/a>}"
 log "[INFO]   DEVICE_IDS       = $DEVICE_IDS"
-log "[INFO]   PROTOCOL         = ${PROTOCOL:-<config default>}"
 log "[INFO]   FILTER           = ${TEST_FILTER:-<none>}"
+log "[INFO]   TEST_FILE_FILTER = ${TEST_FILE_FILTER:-<all>}"
 log "[INFO]   TP               = ${MMC_TEST_TENSOR_PARALLEL_SIZE:-<auto>}"
-log "[INFO]   GPU_MEM_UTIL     = $GPU_MEM_UTIL"
-log "[INFO]   MMC_LOCAL_CONFIG = $MMC_LOCAL_CONFIG_PATH"
+log "[INFO]   GPU_MEM_UTIL     = ${GPU_MEM_UTIL:-<per-spec default>}"
+log "[INFO]   VLLM_MODEL       = ${MMC_TEST_VLLM_MODEL_PATH:-<unset>}"
+log "[INFO]   PREFIX_OUT_TOKENS= ${PREFIX_OUTPUT_TOKENS:-<default 10>}"
 log "[INFO]   ASCEND_HOME_PATH = ${ASCEND_HOME_PATH:-<unset>}"
 [[ -n "$LOG_FILE" ]] && log "[INFO]   LOG_FILE         = $LOG_FILE"
 log ""
@@ -289,7 +275,8 @@ check_npu() {
     local total
     total=$(ls -d /dev/davinci[0-9]* 2>/dev/null | wc -l || true)
     [[ "$total" -eq 0 ]] && return 1
-    command -v npu-smi &>/dev/null && npu-smi info &>/dev/null || return 1
+    # 不用 npu-smi info：驱动异常时该命令会卡死。设备文件存在即认为 NPU 存在，
+    # 设备健康度由后续 check_env.sh 预检判断。
     return 0
 }
 if ! check_npu; then
@@ -298,9 +285,20 @@ if ! check_npu; then
 fi
 log "[INFO] NPU detected"
 
+# ============================================================================
+# Pre-flight: 驱动健康预检
+# 驱动异常时 put_from_layers 的 ioctl 退化数千倍，导致 workload 单次 prefill
+# 从 ~4ms 退化到 ~27s。提前做一次 256MB D2D 拷贝，超 50ms 即中止，避免浪费时间。
+# ============================================================================
+log "[INFO] 预检目标设备驱动健康: $DEVICE_IDS"
+if ! bash "$PKG_DIR/check_env.sh" --device-ids "$DEVICE_IDS" 2>&1 | while IFS= read -r line; do log "$line"; done; then
+    log "[ERROR] 预检失败，中止测试。排查: dmesg | grep 'devmm.*Map address failed'"
+    exit 1
+fi
+
 # Verify the repository revisions and runtime packages before starting tests.
 VERIFY_ARGS=(verify --memcache-dir "$MEMCACHE_DIR")
-if [[ "$TEST_TYPE" == integration || "$TEST_TYPE" == bench || "$TEST_TYPE" == puredram ]]; then
+if [[ "$TEST_TYPE" == integration || "$TEST_TYPE" == puredram ]]; then
     VERIFY_ARGS+=(--require-vllm)
 fi
 python3 "$PKG_DIR/source_manifest.py" "${VERIFY_ARGS[@]}"
@@ -456,39 +454,135 @@ run_workload() {
     fi
 }
 
+run_prefix_cache_ratio() {
+    # prefix_cache_ratio_test 是 CLI 脚本（非 pytest），需要 --corpus/--result-dir/--model。
+    # 未提供 --corpus/--result-dir 或 MMC_TEST_VLLM_MODEL_PATH 时跳过，不影响 integration 主体。
+    if [[ -z "$CORPUS" || -z "$RESULT_DIR_BASE" ]]; then
+        log "[SKIP] prefix_cache_ratio_test: 需要 --corpus 和 --result-dir；未提供，跳过"
+        return 0
+    fi
+    if [[ -z "${MMC_TEST_VLLM_MODEL_PATH:-}" ]]; then
+        log "[SKIP] prefix_cache_ratio_test: MMC_TEST_VLLM_MODEL_PATH 未设置，跳过"
+        return 0
+    fi
+
+    local test_file="$PKG_DIR/cases/python/memcache/integration/prefix_cache_ratio_test.py"
+    local samples="${MMC_TEST_PREFIX_SAMPLES:-3}"
+    # output_tokens 优先级：--prefix-output-tokens > 环境变量 MMC_TEST_PREFIX_OUTPUT_TOKENS > 默认 10。
+    # 默认 10 与 prefix_cache_ratio_test.py 自身默认一致，用于功能验证；
+    # 正式性能测试显式传更大值（如 2048）。
+    local output_tokens="${PREFIX_OUTPUT_TOKENS:-${MMC_TEST_PREFIX_OUTPUT_TOKENS:-10}}"
+    # prefix_cache_ratio_test 的 memcache_dram 模式专用配置：
+    # device_sdma + 2GB DRAM + 0 HBM，与 docs/prefix_cache_ratio_35b.md line 60/114 的测试条件一致。
+    # HBM=0 使 100% 共享场景恢复 3072 tokens（而非 HBM=2GB 时的 4095），首 token 与 seed 一致。
+    # disabled/native 模式不接 MetaService，MMC_LOCAL_CONFIG_PATH 对它们无影响。
+    # 见 docs/prefix_cache_ratio_35b.md。--gpu-mem-util 指定时优先使用，其次 MMC_TEST_GPU_MEM_UTIL。
+    export MMC_LOCAL_CONFIG_PATH="$PKG_DIR/cases/config/mmc-local-prefix-ratio-2rank.conf"
+    if [[ -n "${MMC_TEST_GPU_MEM_UTIL_OVERRIDE:-}" ]]; then
+        export MMC_TEST_GPU_MEM_UTIL="$MMC_TEST_GPU_MEM_UTIL_OVERRIDE"
+    else
+        export MMC_TEST_GPU_MEM_UTIL="${MMC_TEST_GPU_MEM_UTIL:-0.75}"
+    fi
+
+    log ""
+    log "[INFO] === prefix_cache_ratio_test (3 modes, samples=$samples, output_tokens=$output_tokens) ==="
+    local overall=0
+    for mode in disabled native memcache_dram; do
+        log ""
+        log "[INFO] --- prefix_cache_ratio_test mode=$mode ---"
+        if [[ "$mode" == "memcache_dram" ]]; then
+            # memcache_dram 接外部 connector，需 MetaService 以 device_sdma 配置运行。
+            ensure_meta_service
+        fi
+        local mode_dir="$RESULT_DIR_BASE/$mode"
+        mkdir -p "$mode_dir"
+        set +e
+        if [[ -n "$LOG_FILE" ]]; then
+            python3 "$test_file" \
+                --model "$MMC_TEST_VLLM_MODEL_PATH" \
+                --corpus "$CORPUS" \
+                --result-dir "$mode_dir" \
+                --mode "$mode" \
+                --tp "$RANK" \
+                --devices "$DEVICE_IDS" \
+                --samples "$samples" \
+                --output-tokens "$output_tokens" 2>&1 | tee -a "$LOG_FILE"
+        else
+            python3 "$test_file" \
+                --model "$MMC_TEST_VLLM_MODEL_PATH" \
+                --corpus "$CORPUS" \
+                --result-dir "$mode_dir" \
+                --mode "$mode" \
+                --tp "$RANK" \
+                --devices "$DEVICE_IDS" \
+                --samples "$samples" \
+                --output-tokens "$output_tokens"
+        fi
+        local rc=$?
+        set -e
+        log "[INFO] mode=$mode exit code: $rc"
+        [[ $rc -ne 0 ]] && overall=$rc
+        # 清理 vLLM 进程，避免下一 mode 端口/显存残留。
+        pkill -9 -f "vllm serve" 2>/dev/null || true
+        sleep 3
+        pkill -9 -f "VLLM::" 2>/dev/null || true
+    done
+    return $overall
+}
+
 run_integration() {
     if ! python3 -c "import vllm" 2>/dev/null; then
         log "[SKIP] vLLM not available, skipping integration tests"
         exit 0
     fi
-    local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_integration_test.py"
-    if [[ -n "$TEST_FILTER" ]]; then
-        run_pytest "$test_file" -v -s -m "$TEST_FILTER"
-    elif [[ "$RANK" == "1" && "$SPLIT_TESTS" -eq 1 ]]; then
-        # 1-rank: run each test separately with NPU cleanup between.
-        run_pytest_split "$test_file" \
-            "test_full_miss_baseline_1rank" \
-            "test_50pct_hit_1rank" \
-            "test_100pct_hit_1rank" \
-            "test_cache_source_correctness" \
-            "test_native_prefix_cache_benchmark"
-    elif [[ "$RANK" == "4" && "$SPLIT_TESTS" -eq 1 ]]; then
-        # 4-rank: run each test separately with NPU cleanup between,
-        # because 310P3 vLLM exit leaves orphan NPU context (HBM not released).
-        run_pytest_split "$test_file" \
-            "test_full_miss_baseline_4rank" \
-            "test_50pct_hit_4rank" \
-            "test_100pct_hit_4rank" \
-            "test_cache_source_correctness" \
-            "test_native_prefix_cache_benchmark"
-    else
-        local marker="rank2"
-        case "$RANK" in
-            1) marker="rank1" ;;
-            4) marker="rank4" ;;
-        esac
-        run_pytest "$test_file" -v -s -m "$marker"
+
+    # --test-filter 指定时只跑指定文件；未指定则跑全部（向后兼容）。
+    local run_simple=1 run_prefix=1
+    if [[ -n "$TEST_FILE_FILTER" ]]; then
+        run_simple=0
+        run_prefix=0
+        IFS=',' read -ra _filters <<< "$TEST_FILE_FILTER"
+        for _f in "${_filters[@]}"; do
+            case "$_f" in
+                vllm_simple_test)        run_simple=1 ;;
+                prefix_cache_ratio_test) run_prefix=1 ;;
+            esac
+        done
     fi
+
+    # 1) vllm_simple_test: 2 规格 TP=2 命中率可调 TTFT 功能验证
+    local pytest_rc=0
+    if [[ "$run_simple" -eq 1 ]]; then
+        local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
+        if [[ -n "$TEST_FILTER" ]]; then
+            run_pytest "$test_file" -v -s -m "$TEST_FILTER"
+        elif [[ "$SPLIT_TESTS" -eq 1 ]]; then
+            # 每个规格单独跑，中间做 NPU 清理（310P3 vLLM 退出会遗留 NPU context）。
+            run_pytest_split "$test_file" \
+                "test_integration_hit_ttft" \
+                "test_puredram_hit_ttft"
+        else
+            # 2 个规格（integration/puredram）TP=2 命中率可调 TTFT 功能验证。
+            # 命中率由 MMC_TEST_HIT_RATIO 控制（默认 0.5 = 50%）。
+            run_pytest "$test_file" -v -s -m rank2
+        fi
+        pytest_rc=$?
+    else
+        log "[INFO] --test-filter 跳过 vllm_simple_test"
+    fi
+
+    # 2) prefix_cache_ratio_test: disabled/native/memcache_dram 三 mode 共享前缀 TTFT
+    #    未提供 --corpus/--result-dir 时自动跳过。
+    local prefix_rc=0
+    if [[ "$run_prefix" -eq 1 ]]; then
+        run_prefix_cache_ratio || prefix_rc=$?
+    else
+        log "[INFO] --test-filter 跳过 prefix_cache_ratio_test"
+    fi
+
+    # 任一阶段失败则整体失败。
+    [[ $pytest_rc -ne 0 ]] && return $pytest_rc
+    return $prefix_rc
 }
 
 run_puredram() {
@@ -497,129 +591,9 @@ run_puredram() {
         exit 0
     fi
     ensure_meta_service
-    local test_file="$PKG_DIR/cases/python/memcache/integration/pure_dram_vllm_test.py"
-    if [[ -n "$TEST_FILTER" ]]; then
-        log "[INFO] Starting pure-DRAM tests (filter: $TEST_FILTER)..."
-        run_pytest "$test_file" -v -s -m "$TEST_FILTER"
-    elif [[ "$SPLIT_TESTS" -eq 1 ]]; then
-        run_pytest_split "$test_file" \
-            "test_puredram_full_miss_baseline_4rank" \
-            "test_puredram_50pct_hit_4rank" \
-            "test_puredram_100pct_hit_4rank"
-    else
-        log "[INFO] Starting pure-DRAM tests (TP=4, host_shm, 10GB DRAM)..."
-        run_pytest "$test_file" -v -s -m rank4
-    fi
-}
-
-run_largecap_workload() {
-    ensure_meta_service
-    local test_file="$PKG_DIR/cases/python/memcache/largecap/large_capacity_test.py"
-    if [[ -n "$TEST_FILTER" ]]; then
-        log "[INFO] Starting large-capacity MemCache workload tests (filter: $TEST_FILTER)..."
-        run_pytest "$test_file" -v -s -m "$TEST_FILTER"
-    else
-        log "[INFO] Starting large-capacity MemCache workload tests..."
-        run_pytest "$test_file" -v -s -m largecap
-    fi
-}
-
-run_largecap_integration() {
-    if ! python3 -c "import vllm" 2>/dev/null; then
-        log "[SKIP] vLLM not available, skipping vLLM integration tests"
-        return 0
-    fi
-    ensure_meta_service
-    local test_file="$PKG_DIR/cases/python/memcache/integration/large_capacity_vllm_test.py"
-    if [[ -n "$TEST_FILTER" ]]; then
-        log "[INFO] Starting large-capacity vLLM integration tests (filter: $TEST_FILTER)..."
-        run_pytest "$test_file" -v -s -m "$TEST_FILTER"
-    else
-        log "[INFO] Starting large-capacity vLLM integration tests..."
-        run_pytest "$test_file" -v -s -m rank4
-    fi
-    local test_exit=$?
-    pkill -9 -f 'VLLM::' 2>/dev/null || true
-    return "$test_exit"
-}
-
-# ============================================================================
-# Bench: throughput benchmark (cache-miss vs cache-hit)
-# ============================================================================
-run_bench() {
-    if ! python3 -c "import vllm" 2>/dev/null; then
-        log "[SKIP] vLLM not available, skipping benchmark"
-        exit 0
-    fi
-
-    local vllm_port=4077
-    local model_path="/home/models/Qwen3.6-35B-A3B-w8a8"
-    local served_model_name="Qwen3.6-35B-A3B"
-
-    export VLLM_LOGGING_LEVEL=INFO
-    export VLLM_SERVER_DEV_MODE=1
-
-    # Start MetaService + vLLM via start_service.sh
-    log "[INFO] === Starting services (MetaService + vLLM) ==="
-    bash "$PKG_DIR/start_service.sh" \
-        --device-ids "$DEVICE_IDS" \
-        --tp "$MMC_TEST_TENSOR_PARALLEL_SIZE" \
-        --config "$MMC_LOCAL_CONFIG_PATH" \
-        --port "$vllm_port" \
-        --gpu-mem-util "$GPU_MEM_UTIL" \
-        --model "$model_path" \
-        --served-model-name "$served_model_name" \
-        --memcache-dir "$MEMCACHE_DIR" || return $?
-    log "[INFO] Services ready."
-
-    local bench_py="$PKG_DIR/cases/python/memcache/integration/simple_throughput_bench.py"
-    local common_args="--host 127.0.0.1 --port $vllm_port --model $served_model_name \
-  --input-len $BENCH_INPUT_LEN --output-len $BENCH_OUTPUT_LEN \
-  --num-prompts $BENCH_NUM_PROMPTS --request-rate $BENCH_REQUEST_RATE --num-warmups 2"
-
-    local miss_file=/tmp/bench_memcache_miss.json
-    local hit_file=/tmp/bench_memcache_hit.json
-
-    log "[INFO] === Round 1/2: cache-miss baseline (unique prompts) ==="
-    cd "$PKG_DIR"
-    set +e
-    python3 "$bench_py" $common_args \
-      --label memcache-miss --output-file "$miss_file" 2>&1 | { [[ -n "$LOG_FILE" ]] && tee -a "$LOG_FILE" || cat; }
-    local miss_exit=${PIPESTATUS[0]}
-    set -e
-    [[ "$miss_exit" -eq 0 ]] || return "$miss_exit"
-
-    log "[INFO] === Round 2/2: cache-hit (repeated prompts) ==="
-    set +e
-    python3 "$bench_py" $common_args --cache-test \
-      --label memcache-hit --output-file "$hit_file" 2>&1 | { [[ -n "$LOG_FILE" ]] && tee -a "$LOG_FILE" || cat; }
-    local hit_exit=${PIPESTATUS[0]}
-    set -e
-    [[ "$hit_exit" -eq 0 ]] || return "$hit_exit"
-
-    log "[INFO] === MemCache hit benefit ==="
-    python3 - "$miss_file" "$hit_file" <<'PY'
-import json, sys
-miss = json.load(open(sys.argv[1]))
-hit = json.load(open(sys.argv[2]))
-def pct(b, a):
-    return f"{(a - b) / b * 100:+.1f}%" if b else "n/a"
-print(f"{'metric':<24}{'miss':>14}{'hit':>14}{'delta':>12}")
-print("-" * 64)
-rows = [
-    ("total_token_throughput", "tok/s"),
-    ("input_throughput", "tok/s"),
-    ("output_throughput", "tok/s"),
-    ("mean_latency_ms", "ms"),
-    ("p50_latency_ms", "ms"),
-    ("p90_latency_ms", "ms"),
-    ("p99_latency_ms", "ms"),
-    ("cache_hit_rate", "%"),
-]
-for key, unit in rows:
-    m, h = miss.get(key, 0), hit.get(key, 0)
-    print(f"{key:<24}{m:>14.2f}{h:>14.2f}{pct(m, h):>12}")
-PY
+    local test_file="$PKG_DIR/cases/python/memcache/integration/vllm_simple_test.py"
+    log "[INFO] Starting pure-DRAM spec (host_shm, 0 HBM, 10GB DRAM, TP=2)..."
+    run_pytest "$test_file" -v -s -k "test_puredram_hit_ttft"
 }
 
 # ============================================================================
@@ -633,41 +607,6 @@ case "$TEST_TYPE" in
         ;;
     integration)
         run_integration || OVERALL_EXIT=$?
-        ;;
-    bench)
-        run_bench || OVERALL_EXIT=$?
-        # Cleanup vLLM processes after bench
-        pkill -9 -f "vllm serve" 2>/dev/null || true
-        sleep 3
-        pkill -9 -f "VLLM::" 2>/dev/null || true
-        ;;
-    largecap)
-        case "$LARGECAP_SUITE" in
-            workload|layer2|l2)
-                run_largecap_workload || OVERALL_EXIT=$?
-                ;;
-            integration|layer3|l3)
-                run_largecap_integration || OVERALL_EXIT=$?
-                ;;
-            all)
-                run_largecap_workload || OVERALL_EXIT=$?
-                log ""
-                log "[INFO] === MemCache workloads complete, starting vLLM integration tests ==="
-                if [[ -f "$CLEAN_SCRIPT" ]]; then
-                    if [[ -n "$LOG_FILE" ]]; then
-                        bash "$CLEAN_SCRIPT" 2>&1 | tee -a "$LOG_FILE"
-                    else
-                        bash "$CLEAN_SCRIPT"
-                    fi
-                fi
-                stop_meta_service
-                run_largecap_integration || OVERALL_EXIT=$?
-                ;;
-            *)
-                log "[ERROR] Unknown suite: $LARGECAP_SUITE (use: workload, integration, all)"
-                exit 1
-                ;;
-        esac
         ;;
     puredram)
         run_puredram || OVERALL_EXIT=$?

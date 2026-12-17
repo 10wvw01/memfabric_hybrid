@@ -12,7 +12,7 @@
 - **Mooncake 版本**: `of-dev/v0.3.13.post1` + `tag_v0.3.13.patch`（MF transport 支持）
 - **MemFabric 版本**: `memfabric_hybrid` `ljr-dev` 分支
 - **测试工程**: `/tmp/test_workdir`（已编译完成）
-- **测试脚本**: `tests/demo_vllm_ttft.py`
+- **测试脚本**: `cases/python/mooncake/integration/vllm_ttft_test.py`
 - **测试结果**: **3/3 passed**（baseline / store_hit / offload）
 - **缓存隔离验证**: 所有 hit 测试中 `vLLM local hit=0.0%`，确认 cache hit 来自 Mooncake store 而非 vLLM 内置缓存
 
@@ -68,6 +68,8 @@
 | `--kv-transfer-config` | `{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both"}`（store_hit / offload） |
 
 ### 2.5 Mooncake Store 配置
+
+静态配置文件 `cases/config/mooncake_config.json`，内容如下：
 
 | 参数 | 值 |
 |------|---|
@@ -554,12 +556,12 @@ export VLLM_DEVICE=3 VLLM_PORT=8010 VLLM_TIMEOUT=360
 export MEMFABRIC_OUTPUT=/tmp/test_workdir/memfabric_hybrid/output
 export MOONCAKE_PKG=/tmp/test_workdir/mooncake_pkg
 export MOONCAKE_BUILD=/tmp/test_workdir/mooncake/build
-python3 tests/demo_vllm_ttft.py ttft_baseline
-python3 tests/demo_vllm_ttft.py ttft_store_hit
-python3 tests/demo_vllm_ttft.py ttft_offload
+python3 cases/python/mooncake/integration/vllm_ttft_test.py ttft_baseline
+python3 cases/python/mooncake/integration/vllm_ttft_test.py ttft_store_hit
+python3 cases/python/mooncake/integration/vllm_ttft_test.py ttft_offload
 
 # 运行全部 3 个场景
-python3 tests/demo_vllm_ttft.py
+python3 cases/python/mooncake/integration/vllm_ttft_test.py
 ```
 
 ---
@@ -579,5 +581,5 @@ python3 tests/demo_vllm_ttft.py
 
 可通过环境变量调整规模：
 ```bash
-TTFT_PROMPT_TOKENS=4096 TTFT_MEASURED=20 python3 tests/demo_vllm_ttft.py
+TTFT_PROMPT_TOKENS=4096 TTFT_MEASURED=20 python3 cases/python/mooncake/integration/vllm_ttft_test.py
 ```

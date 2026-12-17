@@ -32,7 +32,8 @@ probe()
 for run in 1 2; do
     pids=()
     for rank in 0 1; do
-        timeout --kill-after=10s 180s "$LOG_DIR/shmem_d2d" "$rank" "$((${DEVICE_BASE:-2} + rank))" \
+        DEPLOY_STOP_ON_FAILURE=$((run - 1)) timeout --kill-after=10s 180s \
+          "$LOG_DIR/shmem_d2d" "$rank" "$((${DEVICE_BASE:-2} + rank))" \
           "${STORE_URL:-tcp://127.0.0.1:18792}" "${BYTES:-131072}" "${ROUNDS:-100}" \
           > "$LOG_DIR/run$run-rank$rank.log" 2>&1 &
         pids+=("$!")
