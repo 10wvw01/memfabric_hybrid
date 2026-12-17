@@ -41,7 +41,7 @@ void zbal_pluggable_begin_allocate_to_pool(int device, c10_npu::MempoolId_t memp
                                            std::function<bool(aclrtStream)> filter);
 void zbal_pluggable_end_allocate_to_pool(int device, c10_npu::MempoolId_t mempool_id);
 void zbal_pluggable_release_pool(int device, c10_npu::MempoolId_t mempool_id);
-c10_npu::NPUCachingAllocator::DeviceStats zbal_pluggable_get_device_stats(int device);
+decltype(c10_npu::NPUCachingAllocator::getDeviceStats) zbal_pluggable_get_device_stats;
 c10_npu::NPUCachingAllocator::DeviceStats dma_get_device_stats(int device);
 c10_npu::NPUCachingAllocator::DeviceStats sma_get_device_stats(int device);
 }

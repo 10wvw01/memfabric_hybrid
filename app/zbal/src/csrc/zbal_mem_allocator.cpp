@@ -14,6 +14,7 @@
 #include <c10/util/flat_hash_map.h>
 
 #include <algorithm>
+#include <type_traits>
 
 #include "zbal_defines.h"
 #include "zbal_pytorch_c10_dma.h"
@@ -22,6 +23,13 @@
 
 bool gGVASpaceInited = false;
 ska::flat_hash_set<void *> gDmaBlocks;
+
+namespace {
+template<typename Device>
+Device GetStatsDeviceType(c10_npu::NPUCachingAllocator::DeviceStats (*)(Device));
+
+using StatsDevice = decltype(GetStatsDeviceType(&c10_npu::NPUCachingAllocator::getDeviceStats));
+} // namespace
 
 #ifdef __cplusplus
 extern "C" {
@@ -278,7 +286,7 @@ ZBAL_API void zbal_simulate_init(int64_t addr, int64_t size)
     return;
 }
 
-ZBAL_API c10_npu::NPUCachingAllocator::DeviceStats zbal_pluggable_get_device_stats(int device)
+ZBAL_API c10_npu::NPUCachingAllocator::DeviceStats zbal_pluggable_get_device_stats(StatsDevice device)
 {
     if (zbal::sma::SMAConfig::use_vmm_for_static_memory()) {
         // mix-alloc: aggregate DMA + SMA stats so the framework sees
@@ -290,6 +298,10 @@ ZBAL_API c10_npu::NPUCachingAllocator::DeviceStats zbal_pluggable_get_device_sta
         return sma_get_device_stats(device);
     }
 }
+
+static_assert(
+    std::is_same_v<decltype(&zbal_pluggable_get_device_stats), decltype(&c10_npu::NPUCachingAllocator::getDeviceStats)>,
+    "Device stats callback must match the torch_npu ABI");
 
 #ifdef __cplusplus
 }

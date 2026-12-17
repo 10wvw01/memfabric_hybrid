@@ -24,6 +24,7 @@
 #include <c10/util/flat_hash_map.h>
 #include <c10/util/irange.h>
 #include <c10/util/UniqueVoidPtr.h>
+#include <torch/version.h>
 
 #include "torch_npu/csrc/core/npu/interface/AsyncTaskQueueInterface.h"
 #include "torch_npu/csrc/core/npu/NPURecovery.h"
@@ -2497,12 +2498,52 @@ private:
         }
     }
 
+    bool alloc_expandable_block(AllocParams &p, const std::shared_ptr<c10::GatheredContext> &ctx)
+    {
+        p.block = try_allocate_expandable_block(p.device(), p.stream(), p.pool, p.size(), ctx);
+        if (!p.block) {
+            p.err = zbal::Z_ERROR_ALLOC;
+            return false;
+        }
+        p.err = ACL_ERROR_NONE;
+        if (p.pool->owner_PrivatePool) {
+            p.pool->owner_PrivatePool->npuMalloc_count++;
+        }
+        return true;
+    }
+
+    void *alloc_segment(AllocParams &p)
+    {
+        const size_t size = p.alloc_size;
+#if TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR < 13
+        auto active_pool = MemPoolContext::getActiveMemPool();
+        if (active_pool && active_pool->allocator() && p.pool->owner_PrivatePool) {
+            return active_pool->allocator()->raw_alloc(size);
+        }
+#endif
+        void *ptr = nullptr;
+        if (mem_heap_inited) {
+            if (zbal::adaptor::HeapAlignedAllocate(&ptr, size, mem_heap_pool_) != ACL_ERROR_NONE) {
+                return nullptr;
+            }
+            symm_addrs.insert(ptr);
+        } else {
+            auto policy = zbal::underapi::aclrtMemMallocPolicy::ACL_MEM_MALLOC_HUGE_FIRST;
+            if (IsMallocPage1GMem(p.pool->is_small)) {
+                policy = zbal::underapi::aclrtMemMallocPolicy::ACL_MEM_MALLOC_HUGE1G_ONLY;
+            }
+            if (DlCannApi::AclrtMallocAlign32(&ptr, size, policy) != ACL_ERROR_NONE) {
+                return nullptr;
+            }
+        }
+        return ptr;
+    }
+
     bool alloc_block(AllocParams &p, bool isRetry, const std::shared_ptr<c10::GatheredContext> &ctx,
                      std::unique_lock<std::recursive_mutex> &lock)
     {
         (void)lock;
         size_t size = p.alloc_size;
-        void *ptr = nullptr;
 
         if (isRetry) {
             stats.num_alloc_retries += 1;
@@ -2511,42 +2552,17 @@ private:
         if (set_fraction && total_allocated_memory + size > allowed_memory_maximum) {
             p.err = zbal::Z_ERROR_ALLOC;
             return false;
-        } else if (CachingAllocatorConfig::expandable_segments()) {
-            p.block = try_allocate_expandable_block(p.device(), p.stream(), p.pool, p.size(), ctx);
-            if (p.block) {
-                p.err = ACL_ERROR_NONE;
-                if (p.pool->owner_PrivatePool) {
-                    // The block is for a NPU graph's PrivatePool.
-                    p.pool->owner_PrivatePool->npuMalloc_count++;
-                }
-            } else {
-                p.err = zbal::Z_ERROR_ALLOC;
-            }
-            return bool(p.block);
-        } else {
-            auto active_pool = MemPoolContext::getActiveMemPool();
-            if (active_pool && active_pool->allocator() && p.pool->owner_PrivatePool) {
-                ptr = active_pool->allocator()->raw_alloc(size);
-                p.err = ptr ? ACL_ERROR_NONE : zbal::Z_ERROR_ALLOC;
-            } else {
-                auto policy = zbal::underapi::aclrtMemMallocPolicy::ACL_MEM_MALLOC_HUGE_FIRST;
-                if (IsMallocPage1GMem(p.pool->is_small)) {
-                    policy = zbal::underapi::aclrtMemMallocPolicy::ACL_MEM_MALLOC_HUGE1G_ONLY;
-                }
-                if (mem_heap_inited) {
-                    p.err = zbal::adaptor::HeapAlignedAllocate(&ptr, size, mem_heap_pool_);
-                    if (p.err == ACL_ERROR_NONE) {
-                        symm_addrs.insert(ptr);
-                    }
-                } else {
-                    p.err = DlCannApi::AclrtMallocAlign32(&ptr, size, policy);
-                }
-            }
-            if (p.err != ACL_ERROR_NONE) {
-                p.err = zbal::Z_ERROR_ALLOC;
-                return false;
-            }
         }
+        if (CachingAllocatorConfig::expandable_segments()) {
+            return alloc_expandable_block(p, ctx);
+        }
+
+        void *ptr = alloc_segment(p);
+        if (!ptr) {
+            p.err = zbal::Z_ERROR_ALLOC;
+            return false;
+        }
+        p.err = ACL_ERROR_NONE;
 
         ASCEND_LOGD("DirectMemoryAllocator malloc by AclrtMallocAlign32: size=%zu", size);
 
