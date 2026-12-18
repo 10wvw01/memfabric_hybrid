@@ -18,6 +18,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <utility>
 #include "hybm_def.h"
 #include "hybm_transport_manager.h"
@@ -120,6 +121,14 @@ protected:
     Result UpdateRankMrInfos(const std::unordered_map<uint32_t, TransportRankPrepareInfo> &opt);
 
 private:
+    struct ChannelLock final : ReadWriteLock {
+        ChannelLock() : ReadWriteLock(Policy::PREFER_WRITER) {}
+    };
+
+    bool DisconnectRank(uint32_t rankId, Hcom_Channel brokenChannel = 0);
+
+    void HandleAsyncSubmitFailure(std::shared_lock<ChannelLock> &channelLock);
+
     Result InnerReadRemote(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size);
 
     Result InnerWriteRemote(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size);
@@ -254,7 +263,9 @@ protected:
     // service reference count: the hcom service is really destroyed only after all entities have closed it
     std::mutex openMutex_;
     uint32_t openRefCnt_{0};
-    mutable std::vector<std::mutex> channelMutex_;
+    // I/O shares the per-rank lock until the SDK call returns. Replacement and removal take it exclusively
+    // so new submissions cannot keep the old channel alive while a writer waits.
+    mutable std::vector<ChannelLock> channelMutex_;
     std::vector<std::string> nics_;
     std::vector<Hcom_Channel> channels_;
     std::mutex pendingMutex_;

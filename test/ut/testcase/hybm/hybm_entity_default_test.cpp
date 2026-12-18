@@ -1867,7 +1867,7 @@ TEST_F(HybmEntityDefaultTest, HostProxyReportsOnlyConfiguredProtocolFromHostTran
     auto host = std::make_shared<ock::mf::transport::host::StandaloneHostRdmaTransportManager>();
     host->rankCount_ = 2;
     host->isProxy_ = true;
-    host->channelMutex_ = std::vector<std::mutex>(2);
+    host->channelMutex_ = decltype(host->channelMutex_)(2);
     host->mrMutex_ = std::vector<std::mutex>(2);
     host->mrs_.resize(2);
     host->mrs_[TEST_RANK_1].emplace();

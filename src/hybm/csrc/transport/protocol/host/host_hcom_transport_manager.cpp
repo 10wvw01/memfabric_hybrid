@@ -205,7 +205,7 @@ void HcomTransportManager::InitRankTables()
     mrMutex_ = std::vector<std::mutex>(rankCount_);
     mrs_ = std::vector<std::set<HcomMemoryRegion>>(rankCount_);
     mrRefCnts_ = std::vector<std::map<uint64_t, uint32_t>>(rankCount_);
-    channelMutex_ = std::vector<std::mutex>(rankCount_);
+    channelMutex_ = std::vector<ChannelLock>(rankCount_);
     nics_ = std::vector<std::string>(rankCount_, "");
     channels_ = std::vector<Hcom_Channel>(rankCount_, 0);
 }
@@ -225,9 +225,7 @@ Result HcomTransportManager::CloseDevice()
     reconnect_.Stop();
     auto service = rpcService_;
     for (uint32_t i = 0; i < rankCount_; ++i) {
-        if (channels_[i] != 0) {
-            DisConnectHcomChannel(i, channels_[i]);
-        }
+        DisconnectRank(i);
     }
 
     // destroy all registered MRs first to release UBContext refs before ServiceDestroy
@@ -547,29 +545,11 @@ Result HcomTransportManager::RemoveRanks(const std::vector<uint32_t> &removedRan
                                                                             << ", slots: " << channelMutex_.size());
             continue;
         }
-        Hcom_Channel channel = 0;
         {
-            std::unique_lock<std::mutex> lock(channelMutex_[rank]);
-            channel = channels_[rank];
-            channels_[rank] = 0;
+            std::lock_guard<std::mutex> lock(pendingMutex_);
+            pendingChannels_.erase(nics_[rank]);
         }
-        // The handle is only detached: the data path reads channels_ without the lock and has no per-peer
-        // in-flight barrier, so destroying a live peer channel here would race it. Channels are still
-        // released in CloseDevice.
-        size_t cachedMrs = 0;
-        {
-            std::unique_lock<std::mutex> lock(mrMutex_[rank]);
-            cachedMrs = mrs_[rank].size();
-            mrs_[rank].clear();
-        }
-        size_t pendingRemoved = 0;
-        {
-            std::unique_lock<std::mutex> lock(pendingMutex_);
-            pendingRemoved = pendingChannels_.erase(nics_[rank]);
-        }
-        BM_LOG_INFO("Removed host hcom rank state, rank: " << rank << ", channel: " << (void *)channel
-                                                           << ", cachedMrs: " << cachedMrs
-                                                           << ", pendingRemoved: " << pendingRemoved);
+        DisconnectRank(rank);
     }
     return BM_OK;
 }
@@ -589,7 +569,7 @@ Result HcomTransportManager::WaitChannelReady(uint32_t rankId, uint32_t timeoutM
     auto deadline = startTime + std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
         {
-            std::unique_lock<std::mutex> lock(channelMutex_[rankId]);
+            ReadGuard lock(channelMutex_[rankId]);
             if (channels_[rankId] != 0) {
                 return BM_OK;
             }
@@ -614,7 +594,7 @@ Result HcomTransportManager::ClaimPendingChannel(uint32_t rankId, const std::str
         channel = it->second;
         pendingChannels_.erase(it);
     }
-    std::unique_lock<std::mutex> lock(channelMutex_[rankId]);
+    std::unique_lock lock(channelMutex_[rankId]);
     channels_[rankId] = channel;
     lock.unlock();
     BM_LOG_DEBUG("Claim parked hcom ch, rank: " << rankId << ", ch: " << (void *)channel << ", peer: " << peerNic);
@@ -762,6 +742,7 @@ Result HcomTransportManager::InnerReadRemote(uint32_t rankId, uint64_t lAddr, ui
                              BM_INVALID_PARAM);
     BM_ASSERT_LOG_AND_RETURN(size <= std::numeric_limits<uint32_t>::max(),
                              "size = " << size << " > " << std::numeric_limits<uint32_t>::max(), BM_INVALID_PARAM);
+    ReadGuard channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to write remote, rankId: " << rankId << " is not connect");
@@ -802,6 +783,7 @@ Result HcomTransportManager::InnerWriteRemote(uint32_t rankId, uint64_t lAddr, u
                              BM_INVALID_PARAM);
     BM_ASSERT_LOG_AND_RETURN(size <= std::numeric_limits<uint32_t>::max(),
                              "size = " << size << " > " << std::numeric_limits<uint32_t>::max(), BM_INVALID_PARAM);
+    ReadGuard channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to write remote, rankId: " << rankId << " is not connect");
@@ -837,15 +819,22 @@ Result HcomTransportManager::InnerWriteRemote(uint32_t rankId, uint64_t lAddr, u
 
 int HcomTransportManager::PrepareThreadLocalStream()
 {
-    lock_.LockRead();
-    if (stream_ != nullptr) {
-        lock_.UnLock();
-        return BM_OK;
+    {
+        ReadGuard lockGuard(lock_);
+        if (stream_ != nullptr) {
+            return BM_OK;
+        }
     }
-    lock_.UnLock();
     WriteGuard lockGuard(lock_);
     stream_ = std::make_shared<HostHcomCounterStream>(0);
     return BM_OK;
+}
+
+void HcomTransportManager::HandleAsyncSubmitFailure(std::shared_lock<ChannelLock> &channelLock)
+{
+    channelLock.unlock();
+    stream_->FailedOne(false);
+    Synchronize(rankId_);
 }
 
 Result HcomTransportManager::ReadRemoteAsync(uint32_t rankId, uint64_t lAddr, uint64_t rAddr, uint64_t size)
@@ -853,6 +842,7 @@ Result HcomTransportManager::ReadRemoteAsync(uint32_t rankId, uint64_t lAddr, ui
     BM_ASSERT_LOG_AND_RETURN(rpcService_ != 0, "rpcService_ = " << rpcService_, BM_ERROR);
     BM_ASSERT_LOG_AND_RETURN(rankId < rankCount_, "rankId = " << rankId << " << rankCount_ = " << rankCount_,
                              BM_INVALID_PARAM);
+    std::shared_lock channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to read remote, rankId: " << rankId << " is not connected");
@@ -904,8 +894,7 @@ Result HcomTransportManager::ReadRemoteAsync(uint32_t rankId, uint64_t lAddr, ui
         ret = DlHcomApi::ChannelGet(channel, req, &channelCallback);
         TP_TRACE_END(TP_HYBM_HOST_RDMA_HCOM_CH_GET, ret);
         if (ret != 0) {
-            stream_->FailedOne(false);
-            Synchronize(rankId_);
+            HandleAsyncSubmitFailure(channelLock);
             BM_LOG_ERROR("Failed to submit read task lRank:" << rankId_ << " rRank:" << rankId
                                                              << " lAddr:" << VaToStr(lAddr + offset) << "rAddr:"
                                                              << VaToStr(rAddr + offset) << " size:" << sliceSize);
@@ -922,6 +911,7 @@ Result HcomTransportManager::WriteRemoteAsync(uint32_t rankId, uint64_t lAddr, u
     BM_ASSERT_LOG_AND_RETURN(rpcService_ != 0, "rpcService_ = " << rpcService_, BM_ERROR);
     BM_ASSERT_LOG_AND_RETURN(rankId < rankCount_, "rankId = " << rankId << " << rankCount_ = " << rankCount_,
                              BM_INVALID_PARAM);
+    std::shared_lock channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to write remote, rankId: " << rankId << " is not connect");
@@ -973,8 +963,7 @@ Result HcomTransportManager::WriteRemoteAsync(uint32_t rankId, uint64_t lAddr, u
         stream_->SubmitTasks();
         ret = DlHcomApi::ChannelPut(channel, req, &channelCallback);
         if (ret != BM_OK) {
-            stream_->FailedOne(false);
-            Synchronize(rankId_);
+            HandleAsyncSubmitFailure(channelLock);
             BM_LOG_ERROR("Failed to submit put task lRank:"
                          << rankId_ << " rRank:" << rankId << " lAddr:" << VaToStr(lAddr + offset) << "rAddr:"
                          << VaToStr(rAddr + offset) << " size:" << sliceSize << " rMrAddr:" << VaToStr(mr.addr)
@@ -992,6 +981,7 @@ Result HcomTransportManager::WriteRemoteBatchAsync(uint32_t rankId, const CopyDe
     BM_ASSERT_LOG_AND_RETURN(rpcService_ != 0, "rpcService_ = " << rpcService_, BM_ERROR);
     BM_ASSERT_LOG_AND_RETURN(rankId < rankCount_, "rankId = " << rankId << " << rankCount_ = " << rankCount_,
                              BM_INVALID_PARAM);
+    std::shared_lock channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to write remote, rankId: " << rankId << " is not connect");
@@ -1051,8 +1041,7 @@ Result HcomTransportManager::WriteRemoteBatchAsync(uint32_t rankId, const CopyDe
         BM_LOG_INFO("DlHcomApi::ChannelPutV start, sglReq iocount " << sglReq.iovCount);
         auto ret = DlHcomApi::ChannelPutV(channel, sglReq, &channelCallback);
         if (ret != BM_OK) {
-            stream_->FailedOne(false);
-            Synchronize(rankId_);
+            HandleAsyncSubmitFailure(channelLock);
             BM_LOG_ERROR("Failed to submit put task lRank:" << rankId_ << " rRank:" << rankId);
             return ret;
         }
@@ -1235,8 +1224,14 @@ Result HcomTransportManager::OnNewEndPoint(Hcom_Channel newCh, const char *payLo
 
 bool HcomTransportManager::PublishConnectedChannel(uint32_t rankId, Hcom_Channel ch, bool)
 {
-    std::lock_guard<std::mutex> lock(channelMutex_[rankId]);
-    channels_[rankId] = ch;
+    Hcom_Channel previous;
+    {
+        WriteGuard lock(channelMutex_[rankId]);
+        previous = std::exchange(channels_[rankId], ch);
+    }
+    if (previous != 0 && previous != ch) {
+        DisConnectHcomChannel(rankId, previous);
+    }
     return true;
 }
 
@@ -1244,33 +1239,32 @@ Result HcomTransportManager::OnEndPointBroken(Hcom_Channel ch, const char *payLo
 {
     const char *logPayLoad = (payLoad != nullptr) ? payLoad : "<null>";
     BM_LOG_DEBUG("Broken on hcom ch, ch: " << ch << " payLoad: " << logPayLoad);
-    if (DropPendingChannel(ch)) {
-        return BM_OK;
-    }
-    const size_t slots = std::min(channels_.size(), channelMutex_.size());
-    for (size_t rank = 0; rank < slots; ++rank) {
-        {
-            std::unique_lock<std::mutex> lock(channelMutex_[rank]);
+    HcomPayload payload{};
+    std::string peerNic;
+    const bool decoded = DecodeHcomPayload(payLoad, payload.payload, peerNic);
+    const auto rankId = PeerRankFromPayload(rankId_, payload);
+
+    // BM peers share rank IDs. TRANS peers can assign different ranks to the same connection.
+    if (scene_ == HYBM_SCENE_TRANS || !decoded || rankId >= channelMutex_.size()) {
+        if (DropPendingChannel(ch)) {
+            return BM_OK;
+        }
+        const size_t slots = std::min(channels_.size(), channelMutex_.size());
+        for (size_t rank = 0; rank < slots; ++rank) {
+            std::shared_lock lock(channelMutex_[rank]);
             if (channels_[rank] != ch) {
                 continue;
             }
+            lock.unlock();
+            HcomChannelDisconnected(static_cast<uint32_t>(rank), ch);
+            return BM_OK;
         }
-        HcomChannelDisconnected(static_cast<uint32_t>(rank), ch);
-        return BM_OK;
     }
-
-    uint64_t payloadNum = UINT64_MAX;
-    std::string peerNic;
-    if (!DecodeHcomPayload(payLoad, payloadNum, peerNic)) {
+    if (!decoded) {
         BM_LOG_ERROR("Failed to get rankId payLoad: " << logPayLoad);
         return BM_ERROR;
     }
-
-    HcomPayload payloadUn{};
-    payloadUn.payload = payloadNum;
-    BM_LOG_DEBUG("channel: " << ch << " broken from " << payloadUn.client << " to " << payloadUn.server);
-
-    auto rankId = PeerRankFromPayload(rankId_, payloadUn);
+    BM_LOG_DEBUG("channel: " << ch << " broken from " << payload.client << " to " << payload.server);
     HcomChannelDisconnected(rankId, ch);
     return BM_OK;
 }
@@ -1316,7 +1310,7 @@ Result HcomTransportManager::ConnectHcomChannel(uint32_t rankId, const std::stri
 {
     TP_TRACE_BEGIN(TP_SMEM_GROUP_HCOM_CONNECT_CH);
     {
-        std::unique_lock<std::mutex> lock(channelMutex_[rankId]);
+        ReadGuard lock(channelMutex_[rankId]);
         if (channels_[rankId] != 0) {
             BM_LOG_WARN("Stop connect to hcom service rankId: " << rankId << " url: " << url << " is connected");
             TP_TRACE_END(TP_SMEM_GROUP_HCOM_CONNECT_CH, 0);
@@ -1369,14 +1363,10 @@ void HcomTransportManager::HcomChannelDisconnected(uint32_t rankId, Hcom_Channel
         return;
     }
 
-    std::unique_lock<std::mutex> locker{channelMutex_[rankId]};
-    if (channels_[rankId] != ch) {
-        BM_LOG_DEBUG("Ignore broken channel of a previous generation, rank: "
-                     << rankId << ", broken: " << (void *)ch << ", current: " << (void *)channels_[rankId]);
+    if (ch == 0 || !DisconnectRank(rankId, ch)) {
+        BM_LOG_DEBUG("Ignore broken channel of a previous generation, rank: " << rankId << ", broken: " << (void *)ch);
         return;
     }
-    channels_[rankId] = 0;
-    locker.unlock();
     if (rankId >= rankId_) {
         BM_LOG_TRACE("broken channel local server side:" << rankId_ << ", reconnect by remote side: " << rankId);
         return;
@@ -1386,6 +1376,28 @@ void HcomTransportManager::HcomChannelDisconnected(uint32_t rankId, Hcom_Channel
     if (ret != BM_OK) {
         BM_LOG_ERROR("add reconnect task for rank:" << rankId << " failed: " << ret);
     }
+}
+
+bool HcomTransportManager::DisconnectRank(uint32_t rankId, Hcom_Channel brokenChannel)
+{
+    Hcom_Channel previous;
+    {
+        WriteGuard lock(channelMutex_[rankId]);
+        if (brokenChannel != 0 && channels_[rankId] != brokenChannel) {
+            return false;
+        }
+        if (brokenChannel == 0 && rankId != rankId_) {
+            // Retire the peer keys with the channel. A new channel may be published during SDK disconnect.
+            std::lock_guard<std::mutex> mrLock(mrMutex_[rankId]);
+            mrs_[rankId].clear();
+        }
+        previous = std::exchange(channels_[rankId], 0);
+    }
+    if (previous == 0) {
+        return false;
+    }
+    DisConnectHcomChannel(rankId, previous);
+    return true;
 }
 
 void HcomTransportManager::DisConnectHcomChannel(uint32_t rankId, Hcom_Channel ch)
@@ -1436,6 +1448,7 @@ Result HcomTransportManager::ReadRemoteBatchAsync(uint32_t rankId, const CopyDes
     BM_ASSERT_LOG_AND_RETURN(rpcService_ != 0, "rpcService_ = " << rpcService_, BM_ERROR);
     BM_ASSERT_LOG_AND_RETURN(rankId < rankCount_, "rankId = " << rankId << " << rankCount_ = " << rankCount_,
                              BM_INVALID_PARAM);
+    std::shared_lock channelLock(channelMutex_[rankId]);
     Hcom_Channel channel = channels_[rankId];
     if (channel == 0) {
         BM_LOG_WARN("Unable to write remote, rankId: " << rankId << " is not connect");
@@ -1495,8 +1508,7 @@ Result HcomTransportManager::ReadRemoteBatchAsync(uint32_t rankId, const CopyDes
         auto ret = DlHcomApi::ChannelGetV(channel, sglReq, &channelCallback);
         TP_TRACE_END(TP_HYBM_HOST_RDMA_HCOM_CH_GET, ret);
         if (ret != 0) {
-            stream_->FailedOne(false);
-            Synchronize(rankId_);
+            HandleAsyncSubmitFailure(channelLock);
             BM_LOG_ERROR("Failed to submit read task lRank:" << rankId_ << " rRank:" << rankId);
             return ret;
         }

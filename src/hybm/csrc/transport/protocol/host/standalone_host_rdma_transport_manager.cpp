@@ -122,7 +122,7 @@ void StandaloneHostRdmaTransportManager::ReleaseRankChannel(uint32_t rankId, boo
 {
     Hcom_Channel channel;
     {
-        std::lock_guard<std::mutex> lock(channelMutex_[rankId]);
+        WriteGuard lock(channelMutex_[rankId]);
         if (brokenOnly && channels_[rankId] != 0 && channels_[rankId] != brokenChannels_[rankId]) {
             return;
         }
@@ -141,7 +141,7 @@ void StandaloneHostRdmaTransportManager::HcomChannelDisconnected(uint32_t rankId
         return;
     }
     {
-        std::lock_guard<std::mutex> lock(channelMutex_[rankId]);
+        WriteGuard lock(channelMutex_[rankId]);
         if (channels_[rankId] == ch || (isProxy_ && channels_[rankId] == 0)) {
             brokenChannels_[rankId] = ch;
         }
@@ -158,7 +158,7 @@ bool StandaloneHostRdmaTransportManager::PublishConnectedChannel(uint32_t rankId
 {
     Hcom_Channel previous;
     {
-        std::lock_guard<std::mutex> lock(channelMutex_[rankId]);
+        WriteGuard lock(channelMutex_[rankId]);
         // HCOM can report a broken channel before ServiceConnect returns its handle.
         if (ch == 0 || (!incoming && brokenChannels_[rankId] == ch)) {
             return false;
@@ -177,7 +177,7 @@ bool StandaloneHostRdmaTransportManager::IsPeerReady(uint32_t rankId) const
     if (rankId >= rankCount_) {
         return false;
     }
-    std::lock_guard<std::mutex> channelLock(channelMutex_[rankId]);
+    ReadGuard channelLock(channelMutex_[rankId]);
     if (channels_[rankId] == 0 || channels_[rankId] == brokenChannels_[rankId]) {
         return false;
     }
@@ -197,7 +197,7 @@ std::vector<uint32_t> StandaloneHostRdmaTransportManager::GetPeerRanks() const
 {
     std::vector<uint32_t> peers;
     for (uint32_t rank = 0; rank < rankCount_; ++rank) {
-        std::lock_guard<std::mutex> lock(channelMutex_[rank]);
+        ReadGuard lock(channelMutex_[rank]);
         if (channels_[rank] != 0 || brokenChannels_[rank] != 0) {
             peers.push_back(rank);
         }

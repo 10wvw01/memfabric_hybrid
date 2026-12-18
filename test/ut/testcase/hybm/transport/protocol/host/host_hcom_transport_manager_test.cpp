@@ -12,10 +12,14 @@
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <future>
 #include <limits>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 #define private   public
@@ -241,7 +245,7 @@ void SetupManager(const std::shared_ptr<HcomTransportManager> &mgr, uint32_t ran
     mgr->mrMutex_ = std::vector<std::mutex>(rankCount);
     mgr->mrs_ = std::vector<std::set<HcomMemoryRegion>>(rankCount);
     mgr->mrRefCnts_ = std::vector<std::map<uint64_t, uint32_t>>(rankCount);
-    mgr->channelMutex_ = std::vector<std::mutex>(rankCount);
+    mgr->channelMutex_ = decltype(mgr->channelMutex_)(rankCount);
     mgr->channels_ = std::vector<Hcom_Channel>(rankCount, 0);
     mgr->nics_ = std::vector<std::string>(rankCount, "");
 }
@@ -494,7 +498,7 @@ TEST(HcomTransportManagerTest, EndPointBrokenValidPayloadDisconnectsChannel)
     auto mgr = std::make_shared<HcomTransportManager>();
     mgr->rankId_ = 0;
     mgr->rankCount_ = 2;
-    mgr->channelMutex_ = std::vector<std::mutex>(mgr->rankCount_);
+    mgr->channelMutex_ = decltype(mgr->channelMutex_)(mgr->rankCount_);
     mgr->channels_ = std::vector<Hcom_Channel>(2, 0);
     mgr->channels_[1] = static_cast<Hcom_Channel>(0x123UL);
     mgr->nics_ = std::vector<std::string>(mgr->rankCount_);
@@ -520,6 +524,9 @@ TEST(HcomTransportManagerTest, ChannelDisconnectedStaleHandleKeepsCurrentChannel
 
 TEST(HcomTransportManagerTest, ChannelDisconnectedCurrentHandleClearsChannel)
 {
+    DlHcomApiFnGuard guard;
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    g_serviceDisConnectCalls = 0;
     constexpr uint32_t kBrokenRankCount = 2U;
     constexpr uint32_t kBrokenLocalRank = 0U;
     constexpr uint32_t kBrokenPeerRank = 1U;
@@ -530,6 +537,8 @@ TEST(HcomTransportManagerTest, ChannelDisconnectedCurrentHandleClearsChannel)
     mgr->HcomChannelDisconnected(kBrokenPeerRank, static_cast<Hcom_Channel>(0xAAUL));
 
     EXPECT_EQ(mgr->channels_[kBrokenPeerRank], static_cast<Hcom_Channel>(0));
+    EXPECT_EQ(mgr->RemoveRanks({kBrokenPeerRank}), BM_OK);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
 }
 
 TEST(HcomTransportManagerTest, InnerReadWriteRemoteNotConnectedOrMissingKeysReturnError)
@@ -672,9 +681,178 @@ TEST(HcomTransportManagerTest, RemoveRanksDropsCachedMrAndChannel)
     mgr->channels_[kPeerRank] = static_cast<Hcom_Channel>(0x99UL);
 
     EXPECT_EQ(mgr->RemoveRanks({kPeerRank}), BM_OK);
-    EXPECT_EQ(g_serviceDisConnectCalls, 0);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
     EXPECT_EQ(mgr->channels_[kPeerRank], static_cast<Hcom_Channel>(0));
     EXPECT_TRUE(mgr->mrs_[kPeerRank].empty());
+}
+
+TEST(HcomTransportManagerTest, ReplacingChannelReleasesOnlyThePreviousHandle)
+{
+    DlHcomApiFnGuard guard;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, kRankCount, kLocalRank);
+    static std::vector<Hcom_Channel> released;
+    released.clear();
+    DlHcomApi::gServiceDisConnectFunc = [](Hcom_Service, Hcom_Channel ch) {
+        released.push_back(ch);
+        return 0;
+    };
+
+    HcomPayload payload{};
+    payload.client = kPeerRank;
+    payload.server = kLocalRank;
+    auto text = std::to_string(payload.payload);
+    ASSERT_EQ(mgr->OnNewEndPoint(11, text.c_str()), BM_OK);
+    ASSERT_EQ(mgr->OnNewEndPoint(22, text.c_str()), BM_OK);
+    ASSERT_EQ(mgr->OnNewEndPoint(22, text.c_str()), BM_OK);
+    ASSERT_EQ(mgr->OnEndPointBroken(11, text.c_str()), BM_OK);
+    EXPECT_EQ(released, std::vector<Hcom_Channel>{11});
+    EXPECT_EQ(mgr->channels_[kPeerRank], 22U);
+    EXPECT_EQ(mgr->RemoveRanks({kPeerRank, kPeerRank}), BM_OK);
+    EXPECT_EQ(released, (std::vector<Hcom_Channel>{11, 22}));
+}
+
+static void SetupWritablePeer(const std::shared_ptr<HcomTransportManager> &mgr, Hcom_Channel channel)
+{
+    SetupManager(mgr, kRankCount, kLocalRank);
+    mgr->runtimeConfig_.maxSliceSize = kPeerRegionSize;
+    mgr->channels_[kPeerRank] = channel;
+    HcomMemoryRegion local{};
+    local.addr = local.lva = kLocalRegionAddr;
+    local.size = kLocalRegionSize;
+    local.lKey.ResizeBytes(sizeof(OneSideKey));
+    mgr->mrs_[kLocalRank].insert(local);
+    const auto key = MakePeerMemKey(kPeerGva, kPeerLva, kPeerRegionSize, kFirstGenKey);
+    ASSERT_EQ(mgr->UpdateRankMrInfos(MakeRankOptions(kPeerRank, key)), BM_OK);
+}
+
+TEST(HcomTransportManagerTest, TransReleasesClaimedChannelAfterFailedWrite)
+{
+    DlHcomApiFnGuard guard;
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    DlHcomApi::gChannelPut = &FakeChannelPutFail;
+    g_serviceDisConnectCalls = 0;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupWritablePeer(mgr, 0);
+    mgr->scene_ = HYBM_SCENE_TRANS;
+    mgr->nics_[kPeerRank] = "tcp://127.0.0.1:2049";
+    const auto payload = "0;" + mgr->nics_[kPeerRank];
+    ASSERT_EQ(mgr->OnNewEndPoint(11, payload.c_str()), BM_OK);
+    ASSERT_EQ(mgr->channels_[kPeerRank], 0U);
+    ASSERT_EQ(mgr->ConnectRank(kPeerRank), BM_OK);
+    ASSERT_EQ(mgr->channels_[kPeerRank], 11U);
+    EXPECT_EQ(mgr->WriteRemoteAsync(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_ERROR);
+    EXPECT_EQ(mgr->RemoveRanks({kPeerRank}), BM_OK);
+    EXPECT_EQ(mgr->channels_[kPeerRank], 0U);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+}
+
+TEST(HcomTransportManagerTest, PendingRemoveBlocksNewIOButAllowsActiveIOToFinish)
+{
+    DlHcomApiFnGuard guard;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupWritablePeer(mgr, 11);
+    static std::promise<void> entered, resume;
+    entered = {};
+    resume = {};
+    DlHcomApi::gChannelPut = [](Hcom_Channel ch, Channel_OneSideRequest req, Channel_Callback *) {
+        EXPECT_EQ(ch, 11U);
+        EXPECT_EQ(req.rKey.keys[0], kFirstGenKey);
+        entered.set_value();
+        EXPECT_EQ(resume.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        return 0;
+    };
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    g_serviceDisConnectCalls = 0;
+    auto write = std::async(std::launch::async,
+                            [&] { return mgr->WriteRemote(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize); });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    DlHcomApi::gChannelGet = [](Hcom_Channel ch, Channel_OneSideRequest, Channel_Callback *) {
+        EXPECT_EQ(ch, 11U);
+        return 0;
+    };
+    EXPECT_EQ(mgr->ReadRemote(kPeerRank, kLocalRegionAddr + kPeerRegionSize, kPeerGva, kPeerRegionSize), BM_OK);
+    auto remove = std::async(std::launch::async, [&] { return mgr->RemoveRanks({kPeerRank}); });
+
+    // The active write holds a shared lock. A new reader sees EBUSY once removal is waiting for exclusive access.
+    auto &lock = mgr->channelMutex_[kPeerRank].mLock;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    int ret = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        ret = pthread_rwlock_tryrdlock(&lock);
+        if (ret != 0) {
+            break;
+        }
+        pthread_rwlock_unlock(&lock);
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(ret, EBUSY);
+    EXPECT_EQ(remove.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+    resume.set_value();
+    EXPECT_EQ(mgr->ReadRemote(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_NOT_CONNECTED);
+    EXPECT_EQ(write.get(), BM_OK);
+    EXPECT_EQ(remove.get(), BM_OK);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+    EXPECT_EQ(mgr->WriteRemote(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_NOT_CONNECTED);
+}
+
+TEST(HcomTransportManagerTest, OldDisconnectCannotClearNewChannelMemoryKey)
+{
+    DlHcomApiFnGuard guard;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupWritablePeer(mgr, 11);
+    static std::promise<void> disconnecting, resume;
+    disconnecting = {};
+    resume = {};
+    DlHcomApi::gServiceDisConnectFunc = [](Hcom_Service, Hcom_Channel ch) {
+        EXPECT_EQ(ch, 11U);
+        disconnecting.set_value();
+        EXPECT_EQ(resume.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        return 0;
+    };
+    auto remove = std::async(std::launch::async, [&] { return mgr->RemoveRanks({kPeerRank}); });
+    ASSERT_EQ(disconnecting.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(mgr->WriteRemote(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_NOT_CONNECTED);
+    HybmTransPrepareOptions options{};
+    options.options = MakeRankOptions(kPeerRank, MakePeerMemKey(kPeerGva, kPeerLva, kPeerRegionSize, kSecondGenKey));
+    EXPECT_EQ(mgr->UpdateRankOptions(options), BM_OK);
+    EXPECT_TRUE(mgr->PublishConnectedChannel(kPeerRank, 22, true));
+    resume.set_value();
+    EXPECT_EQ(remove.get(), BM_OK);
+    DlHcomApi::gChannelPut = [](Hcom_Channel ch, Channel_OneSideRequest req, Channel_Callback *) {
+        EXPECT_EQ(ch, 22U);
+        EXPECT_EQ(req.rKey.keys[0], kSecondGenKey);
+        return 0;
+    };
+    EXPECT_EQ(mgr->WriteRemote(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_OK);
+}
+
+TEST(HcomTransportManagerTest, RemoveDisconnectsBeforePendingWriteReportsFailure)
+{
+    DlHcomApiFnGuard guard;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    static constexpr Hcom_Channel channel = 0x99UL;
+    SetupWritablePeer(mgr, channel);
+    static Channel_Callback pending;
+    pending = {};
+    DlHcomApi::gChannelPut = [](Hcom_Channel ch, Channel_OneSideRequest, Channel_Callback *cb) {
+        EXPECT_EQ(ch, channel);
+        pending = *cb;
+        return 0;
+    };
+    DlHcomApi::gContextGetResult = &FakeContextGetResultFail;
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    g_serviceDisConnectCalls = 0;
+
+    ASSERT_EQ(mgr->WriteRemoteAsync(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_OK);
+    ASSERT_NE(pending.cb, nullptr);
+    EXPECT_EQ(mgr->RemoveRanks({kPeerRank}), BM_OK);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+    EXPECT_EQ(mgr->WriteRemoteAsync(kPeerRank, kLocalRegionAddr, kPeerGva, kPeerRegionSize), BM_NOT_CONNECTED);
+    mgr->HcomChannelDisconnected(kPeerRank, channel);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+    pending.cb(pending.arg, 0);
+    EXPECT_EQ(mgr->Synchronize(kPeerRank), BM_ERROR);
 }
 
 TEST(HcomTransportManagerTest, RemoveRanksKeepsLocalMrCache)
@@ -903,7 +1081,7 @@ TEST(HcomTransportManagerTest, NewEndPointCallbackHandlesNullAndNonNull)
 {
     auto mgr = std::make_shared<HcomTransportManager>();
     mgr->rankCount_ = 1;
-    mgr->channelMutex_ = std::vector<std::mutex>(1);
+    mgr->channelMutex_ = decltype(mgr->channelMutex_)(1);
     mgr->channels_ = std::vector<Hcom_Channel>(1, 0);
 
     Hcom_Channel dummyCh = static_cast<Hcom_Channel>(0x1UL);
@@ -975,6 +1153,46 @@ TEST(HcomTransportManagerTest, EndPointBrokenClearsChannelByHandle)
     EXPECT_EQ(mgr->channels_[kLocalSlot], static_cast<Hcom_Channel>(0));
 }
 
+TEST(HcomTransportManagerTest, TransBrokenCallbackUsesLocalSlotDespiteValidPeerRank)
+{
+    DlHcomApiFnGuard guard;
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    g_serviceDisConnectCalls = 0;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 4, kLocalRank);
+    mgr->scene_ = HYBM_SCENE_TRANS;
+    mgr->channels_[1] = 11;
+    mgr->channels_[2] = 22;
+    HcomPayload payload{};
+    payload.client = 3;
+    payload.server = 2;
+    const auto text = std::to_string(payload.payload) + ";tcp://127.0.0.1:2049";
+
+    EXPECT_EQ(mgr->OnEndPointBroken(11, text.c_str()), BM_OK);
+    EXPECT_EQ(mgr->channels_[1], 0U);
+    EXPECT_EQ(mgr->channels_[2], 22U);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+}
+
+TEST(HcomTransportManagerTest, BrokenCallbackDoesNotWaitForUnrelatedRank)
+{
+    DlHcomApiFnGuard guard;
+    DlHcomApi::gServiceDisConnectFunc = &FakeServiceDisConnect;
+    g_serviceDisConnectCalls = 0;
+    auto mgr = std::make_shared<HcomTransportManager>();
+    SetupManager(mgr, 3, kLocalRank);
+    mgr->channels_[1] = 11;
+    mgr->channels_[2] = 22;
+    std::unique_lock busy(mgr->channelMutex_[1]);
+    auto broken = std::async(std::launch::async, [&] { return mgr->OnEndPointBroken(22, "2"); });
+    EXPECT_EQ(broken.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    busy.unlock();
+    EXPECT_EQ(broken.get(), BM_OK);
+    EXPECT_EQ(mgr->channels_[1], 11U);
+    EXPECT_EQ(mgr->channels_[2], 0U);
+    EXPECT_EQ(g_serviceDisConnectCalls, 1);
+}
+
 TEST(HcomTransportManagerTest, EndPointBrokenDropsParkedChannel)
 {
     constexpr uint32_t kLocalSlot = 1U;
@@ -1017,7 +1235,7 @@ TEST(HcomTransportManagerTest, EndPointBrokenCallbackInvalidPayload)
     auto mgr = std::make_shared<HcomTransportManager>();
     mgr->rankId_ = 0;
     mgr->rankCount_ = 1;
-    mgr->channelMutex_ = std::vector<std::mutex>(1);
+    mgr->channelMutex_ = decltype(mgr->channelMutex_)(1);
     mgr->channels_ = std::vector<Hcom_Channel>(1, 0);
     mgr->nics_ = std::vector<std::string>(1);
 

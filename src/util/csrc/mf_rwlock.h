@@ -10,9 +10,23 @@ namespace ock {
 namespace mf {
 class ReadWriteLock {
 public:
-    ReadWriteLock()
+    enum class Policy {
+        DEFAULT,
+        PREFER_WRITER, // Do not acquire a read lock recursively under this policy.
+    };
+
+    explicit ReadWriteLock(Policy policy = Policy::DEFAULT)
     {
-        pthread_rwlock_init(&mLock, nullptr);
+        if (policy == Policy::DEFAULT) {
+            pthread_rwlock_init(&mLock, nullptr);
+            return;
+        }
+
+        pthread_rwlockattr_t attr;
+        pthread_rwlockattr_init(&attr);
+        pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+        pthread_rwlock_init(&mLock, &attr);
+        pthread_rwlockattr_destroy(&attr);
     }
 
     ~ReadWriteLock()
@@ -25,17 +39,22 @@ public:
     ReadWriteLock(ReadWriteLock &&) = delete;
     ReadWriteLock &operator=(ReadWriteLock &&) = delete;
 
-    inline void LockRead()
-    {
-        pthread_rwlock_rdlock(&mLock);
-    }
-
-    inline void LockWrite()
+    void lock()
     {
         pthread_rwlock_wrlock(&mLock);
     }
 
-    inline void UnLock()
+    void unlock()
+    {
+        pthread_rwlock_unlock(&mLock);
+    }
+
+    void lock_shared()
+    {
+        pthread_rwlock_rdlock(&mLock);
+    }
+
+    void unlock_shared()
     {
         pthread_rwlock_unlock(&mLock);
     }
@@ -48,12 +67,12 @@ class WriteGuard {
 public:
     WriteGuard(ReadWriteLock &lock) : lock_(lock)
     {
-        lock_.LockWrite();
+        lock_.lock();
     }
 
     ~WriteGuard()
     {
-        lock_.UnLock();
+        lock_.unlock();
     }
 
     WriteGuard(const WriteGuard &) = delete;
@@ -69,12 +88,12 @@ class ReadGuard {
 public:
     ReadGuard(ReadWriteLock &lock) : lock_(lock)
     {
-        lock_.LockRead();
+        lock_.lock_shared();
     }
 
     ~ReadGuard()
     {
-        lock_.UnLock();
+        lock_.unlock_shared();
     }
 
     ReadGuard(const ReadGuard &) = delete;
