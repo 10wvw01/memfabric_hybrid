@@ -139,8 +139,7 @@ int32_t doorbellViaHal(uint32_t devId, uint32_t sqId, uint32_t newTail)
 
 // SQE 构造(64B, STARS V2 SDMA 布局; 数据与戳 SQE 同构, 仅地址/长度不同)。
 // 逐字段依据 hcomm AddOneMemcpySqeV2 源码与真机成功样本比对; 构造前必须整体清零。
-// sqeOpcode: off16 操作码 — 0x00=CPY 纯搬运(默认); 0x71/0x61=FP32/FP16 ADD(dst+=src,
-//            SDMA inline reduce; 310P3 实测支持域 SUM×{FP32,FP16}, 见 contract 注)。
+// 310P SDMA V2 操作码由 hybm_sdma_contract.h 定义。
 void buildStarsSdmaSqe(uint8_t sqe[kSqeSize], uint16_t streamId, uint16_t taskId, uint64_t src, uint64_t dst,
                        uint32_t len, uint32_t devId, uint64_t overflowAddr, uint16_t ssid,
                        uint8_t sqeOpcode = 0x00)
@@ -169,11 +168,11 @@ void buildStarsSdmaSqe(uint8_t sqe[kSqeSize], uint16_t streamId, uint16_t taskId
     hi = static_cast<uint32_t>(dst >> 32);
     memcpy(&sqe[40], &lo, 4);           // off40: dst.lo
     memcpy(&sqe[44], &hi, 4);           // off44: dst.hi
-    sqe[50] = 0x20;                     // off48-51: 模板位(0x20 在 off50)
+    // 310P V2 的溢出地址紧跟目标地址，最后 8 字节保持为零。
     lo = static_cast<uint32_t>(overflowAddr & 0xFFFFFFFFu);
     hi = static_cast<uint32_t>(overflowAddr >> 32);
-    memcpy(&sqe[52], &lo, 4);           // off52: overflow.lo
-    memcpy(&sqe[56], &hi, 4);           // off56: overflow.hi
+    memcpy(&sqe[48], &lo, 4);
+    memcpy(&sqe[52], &hi, 4);
 }
 
 // 提交上下文: 通道元数据 + 设备号
@@ -186,6 +185,7 @@ struct SqContext {
     uint32_t streamId; // SQE 的 rt_stream_id
     uint32_t devId;   // doorbell HAL 路径用
     uint32_t sqId;    // 目标 SQ
+    uint16_t nextTaskId{0}; // 同一硬件流的所有请求队列共用，按实际入队顺序编号
     bool pendingDoorbell{false}; // SQ 中存在尚未通过 HAL 提交的描述符，提交成功后清零
     bool notifyRequest{false};   // 最近消费的请求为纯信号通知，处理后及时提交
 };
@@ -244,6 +244,7 @@ int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8
     }
     // 每条 SQE 先发出缓存写回，敲铃前由 flushBatchDoorbell 统一等待写回完成。
     c->sqTail = (c->sqTail + 1) % c->sqDepth;
+    ++c->nextTaskId;
     c->pendingDoorbell = true;
     return 0;
 }
@@ -361,7 +362,7 @@ void dbgLogMail(const ock::mf::HybmSdmaOrchParam *p, uint64_t seq, const ock::mf
 #endif
 
 // 数据传输与本端完成按 SQ FIFO 顺序执行。
-int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid, uint16_t taskId,
+int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid,
                       const ock::mf::HybmSdmaReqMail &mail, uint64_t stageSlot, uint64_t quietStampSlot,
                       uint8_t sqeOpcode, uint64_t signalDst = 0)
 {
@@ -376,8 +377,7 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
     // 固件将 doorbell 尾值 0 当作空环；插入自拷贝占位使提交尾值非零。
     if ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) {
         const uint64_t scratch = p->resultAddr + ock::mf::HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF;
-        buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + descriptors),
-                          scratch, scratch, 8,
+        buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId, scratch, scratch, 8,
                           p->devId, p->overflowAddr, ssid);
         int32_t padRet = submitSqe(p, ctx, sqe);
         if (padRet != 0) {
@@ -385,21 +385,21 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
         }
     }
     if (mail.len) {
-        buildStarsSdmaSqe(sqe, streamId, taskId, mail.src, mail.dst, static_cast<uint32_t>(mail.len), p->devId,
-                          p->overflowAddr, ssid, sqeOpcode);
+        buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId, mail.src, mail.dst, static_cast<uint32_t>(mail.len),
+                          p->devId, p->overflowAddr, ssid, sqeOpcode);
         int32_t r = submitSqe(p, ctx, sqe); // 满环活查询在 submitSqe 内自旋(上限 1s)
         if (r != 0) {
             return 1360; // 错误码: SQ 持续满/查询失败
         }
     }
     if (signalDst) {
-        buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + (mail.len ? 1 : 0)),
+        buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId,
                           stageSlot + 8, signalDst, 8, p->devId, p->overflowAddr, ssid);
         if (submitSqe(p, ctx, sqe) != 0) {
             return 1362;
         }
     }
-    buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + descriptors - 1), stageSlot, quietStampSlot, 8,
+    buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId, stageSlot, quietStampSlot, 8,
                       p->devId, p->overflowAddr, ssid); // ③ 完成戳(源=同一暂存槽首, FIFO 序即全部到)
     if (submitSqe(p, ctx, sqe) != 0) {
         return 1362; // 错误码: 完成戳失败
@@ -479,7 +479,7 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     const uint64_t usable = p->physSize - SMEM_SHM_SDMA_RESERVED;
     const uint64_t remoteOffset = remoteAddr - peerSegExpect;
     if (peerSeg != peerSegExpect || remoteOffset >= usable || mail.len > usable - remoteOffset ||
-        (isGet && (dstSeg == peerSegExpect || sqeOpcode != 0)) ||
+        (isGet && dstSeg == peerSegExpect) ||
         (sqeOpcode != 0 && sqeOpcode != HYBM_SDMA_SQE_OP_FP32_ADD &&
          sqeOpcode != HYBM_SDMA_SQE_OP_FP16_ADD)) {
         return 1330;
@@ -519,7 +519,7 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     const uint64_t tailBefore = ctx->sqTail;
 #endif
     auto ret =
-        issueMailSqes(p, ctx, ssid, static_cast<uint16_t>(seq), mail, stageSlot, quietStamp, sqeOpcode, signalDst);
+        issueMailSqes(p, ctx, ssid, mail, stageSlot, quietStamp, sqeOpcode, signalDst);
     if (ret != 0) {
         return ret;
     }
@@ -712,6 +712,8 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
         finishResult(result);
         return 1;
     }
+    const uint64_t nextTaskAddr = p->resultAddr + HYBM_SDMA_ORCH_WS_NEXT_TASK_OFF;
+    ctx.nextTaskId = static_cast<uint16_t>(loadCell(nextTaskAddr));
     ScanContext scan{};
     scan.count = HybmSdmaBuildScanQueues(p->rankCount, p->producerMask, scan.queues);
     const uint16_t ssid = querySsid(p->devId); // ssid 实时查询(严禁硬编码)
@@ -760,6 +762,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
     }
     uint32_t headA = ctx.sqHead; // head 采样初值(查询失败时兜底)
     (void)cp1QueryProp(p->devId, p->sqId, DRV_SQCQ_PROP_SQ_HEAD, &headA, nullptr); // 逐单日志: head 采样
+    storeCell(nextTaskAddr, ctx.nextTaskId);
     result->headAfter = headA;
     finishResult(result);
     return (result->exitReason == HYBM_SDMA_ORCH_EXIT_ERROR) ? 1 : 0;

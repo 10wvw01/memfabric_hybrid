@@ -71,7 +71,8 @@ NBI 成功表示请求已提交；同步接口与 quiet 成功表示 GM 传输�
 get SHALL 由读取端独立发起，源端只需保证数据就绪。
 远端操作数 SHALL 位于可用共享内存中，本端操作数允许普通 GM；地址和长度按 4 字节对齐，
 单条请求长度不得超过 UINT32_MAX，零长度直接成功且不推进任何队列序号。
-put SHALL 支持 COPY、ADD_FP16 和 ADD_FP32，get SHALL 只支持 COPY。
+put 和 get SHALL 支持 COPY、ADD_FP16 和 ADD_FP32，默认执行 COPY。
+get ADD SHALL 读取对端源数据并逐元素累加到本端已初始化的目标。
 
 host 保留 smem_shm_sdma_get_workspace 就绪查询，无效 handle 返回 NULL。
 远端就绪及消费确认由应用协议协调；同一 block 的请求队列由一个执行主体使用。
@@ -85,6 +86,11 @@ host 保留 smem_shm_sdma_get_workspace 就绪查询，无效 handle 返回 NULL
 
 - **WHEN** 源数据已就绪，读取端发起 get 并等待 quiet
 - **THEN** 本端普通 GM 中获得完整数据，源端无需运行配对收发操作
+
+#### Scenario: 目标端发起浮点累加
+
+- **WHEN** 本端目标初值为 7，对端源数据为 100，本端发起 FP32 get ADD 并等待 quiet
+- **THEN** 本端目标值为 107，对端源数据保持为 100
 
 #### Scenario: 执行协议
 
