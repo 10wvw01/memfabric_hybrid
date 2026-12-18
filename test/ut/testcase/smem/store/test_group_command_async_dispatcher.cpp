@@ -35,8 +35,10 @@ constexpr uint32_t K_EXPECTED_ACK_COUNT = 3;
 constexpr uint64_t K_REQ_ID_ADD_WHITELIST = 100;
 constexpr uint64_t K_REQ_ID_REMOVE_WHITELIST = 101;
 constexpr uint64_t K_REQ_ID_ESTABLISH_CONNECTION = 102;
+constexpr uint64_t K_REQ_ID_ESTABLISH_CONNECTION_SECOND = 103;
 constexpr uint64_t K_REQ_ID_QUERY_LINK_STATE = 104;
 constexpr uint64_t K_REQ_ID_ADD_SLICES = 105;
+constexpr uint64_t K_REQ_ID_ESTABLISH_CONNECTION_THIRD = 106;
 constexpr uint64_t K_REQ_ID_ADD_WHITELIST_FIRST = 200;
 constexpr uint64_t K_REQ_ID_ADD_WHITELIST_SECOND = 201;
 constexpr uint64_t K_REQ_ID_QUERY_FIRST = 300;
@@ -320,6 +322,49 @@ TEST_F(AsyncDispatcherTest, EnqueueKeepsReqIdPerRequest)
     dispatcher_->EnqueueQueryLinkState(K_REQ_ID_QUERY_SECOND);
     EXPECT_TRUE(dispatcher_->hasQueryLinkState_);
     EXPECT_EQ(dispatcher_->queryLinkStateReqId_, K_REQ_ID_QUERY_FIRST);
+}
+
+TEST_F(AsyncDispatcherTest, DrainQueuesTakesSingleEstablishPerRound)
+{
+    const std::vector<uint64_t> reqIds{K_REQ_ID_ESTABLISH_CONNECTION, K_REQ_ID_ESTABLISH_CONNECTION_SECOND,
+                                       K_REQ_ID_ESTABLISH_CONNECTION_THIRD};
+    for (const auto reqId : reqIds) {
+        std::vector<RankFullInfo> peers{MakeRankInfo(K_RANK_TWO)};
+        dispatcher_->EnqueueEstablishConnection(1, std::move(peers), reqId);
+    }
+    ASSERT_EQ(dispatcher_->connectionQueue_.size(), reqIds.size());
+
+    for (const auto expectedReqId : reqIds) {
+        SmemGroupCommandAsyncDispatcher::DrainedJobs jobs;
+        dispatcher_->DrainQueues(jobs);
+        ASSERT_EQ(jobs.connJobs.size(), 1U);
+        EXPECT_EQ(jobs.connJobs[0].reqId, expectedReqId);
+    }
+    EXPECT_TRUE(dispatcher_->connectionQueue_.empty());
+}
+
+TEST_F(AsyncDispatcherTest, QueryLinkStateProcessedBeforeEstablish)
+{
+    std::vector<std::string> callbackOrder;
+    dispatcher_->SetLinkStateQueryCallback([&callbackOrder]() {
+        callbackOrder.push_back("query");
+        return std::vector<LinkStateEntry>{};
+    });
+    dispatcher_->SetConnectionCallback([&callbackOrder](uint32_t, const std::vector<RankFullInfo> &, uint64_t) {
+        callbackOrder.push_back("connection");
+        return 0;
+    });
+
+    std::vector<RankFullInfo> peers{MakeRankInfo(K_RANK_TWO)};
+    dispatcher_->EnqueueEstablishConnection(1, std::move(peers), K_REQ_ID_ESTABLISH_CONNECTION);
+    dispatcher_->EnqueueQueryLinkState(K_REQ_ID_QUERY_LINK_STATE);
+
+    SmemGroupCommandAsyncDispatcher::DrainedJobs jobs;
+    dispatcher_->DrainQueues(jobs);
+    dispatcher_->ProcessDrainedJobs(jobs);
+
+    const std::vector<std::string> expectedOrder{"query", "connection"};
+    EXPECT_EQ(callbackOrder, expectedOrder);
 }
 
 TEST_F(AsyncDispatcherTest, DetachCallbacksDropsJobsEnqueuedAfterDetach)

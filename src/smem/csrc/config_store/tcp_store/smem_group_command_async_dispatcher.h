@@ -17,6 +17,7 @@
 #include <atomic>
 #include <mutex>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 
 #include "smem_group_manager.h"
@@ -156,7 +157,7 @@ private:
 
     std::vector<WhitelistRequest> addWhitelistQueue_;
     std::vector<WhitelistRequest> removeWhitelistQueue_;
-    std::vector<ConnEstablishRequest> connectionQueue_;
+    std::deque<ConnEstablishRequest> connectionQueue_;
     std::vector<AddSlicesRequest> addSlicesQueue_;
 
     uint64_t queryLinkStateReqId_{0};

@@ -382,6 +382,9 @@ Result SmemBmEntry::Leave(uint32_t flags)
     }
     joined_ = false;
     std::lock_guard<std::mutex> lock(peerMutex_);
+    // 出组后已无导入的 peer，REMOVE 取消标记与 ADD 实例记录一并清除
+    removedPeers_.clear();
+    addedPeers_.clear();
     if (auto ret = hybm_remove_all_imported(entity_, 0U); ret != SM_OK) {
         SM_LOG_WARN("SmemBmEntry::Leave remove imported peers failed, rank=" << options_.rank << " ret=" << ret);
     }
@@ -883,6 +886,10 @@ int SmemBmEntry::OnAddToWhitelist(uint32_t rankId, const std::vector<RankFullInf
         return sliceRet;
     }
 
+    for (const auto &other : others) {
+        removedPeers_.erase(other.rankId);
+        addedPeers_[other.rankId] = other;
+    }
     SM_LOG_DEBUG("OnAddToWhitelist done, rank=" << rankId << " peers=" << others.size());
     return SMEM_OK;
 }
@@ -961,6 +968,9 @@ int SmemBmEntry::OnRemoveFromWhitelist(uint32_t rankId, const std::vector<RankFu
     (void)rankId;
     (void)reqId;
     for (const auto &other : others) {
+        // 先记录移除标记再执行删除：即使删除失败提前返回，排队中的旧 ESTABLISH 也不会再建该 peer
+        removedPeers_.insert(other.rankId);
+        addedPeers_.erase(other.rankId);
         auto ret = hybm_remove_imported(entity_, other.rankId, 0);
         if (ret != SMEM_OK) {
             if (coreOptions_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
@@ -983,6 +993,14 @@ int SmemBmEntry::OnEstablishConnection(uint32_t rankId, const std::vector<RankFu
         SM_LOG_DEBUG("OnEstablishConnection rankId=" << rankId << " peers empty, skip");
         return SMEM_OK;
     }
+    // REMOVE 与 ESTABLISH 在 dispatcher 中分属两个队列，先入队的 ESTABLISH 可能在 REMOVE 之后执行；
+    // 已移除的 peer、以及同 rank 重新 ADD 后属于旧实例的 peer，不得再建链
+    const auto rankIds = SelectEstablishTargets(peers);
+    if (rankIds.empty()) {
+        // 整批目标都已取消：不再 mmap，避免把已移除 peer 的待导入内存重新映射
+        SM_LOG_INFO("OnEstablishConnection rankId=" << rankId << " all " << peers.size() << " peers canceled, skip");
+        return SMEM_GROUP_P2P_NOT_READY;
+    }
     auto mmapRet = hybm_mmap(entity_, 0);
     if (mmapRet != BM_OK) {
         // P2P 未就绪属启动竞态期瞬态，根因已在 segment 层记 WARN，由 Server 状态机重试补齐
@@ -994,19 +1012,38 @@ int SmemBmEntry::OnEstablishConnection(uint32_t rankId, const std::vector<RankFu
         return SMEM_ERROR;
     }
     TP_TRACE_BEGIN(TP_SMEM_GROUP_ESTABLISH_CONNECTION);
-    std::vector<uint32_t> rankIds;
-    rankIds.reserve(peers.size());
-    for (auto &p : peers)
-        rankIds.push_back(p.rankId);
     auto ret = hybm_transport_connect(entity_, rankIds.data(), static_cast<uint32_t>(rankIds.size()), 0);
     if (ret != SMEM_OK) {
         SM_LOG_ERROR("OnEstablishConnection rankId=" << rankId << " hybm_transport_connect failed: " << ret);
         TP_TRACE_END(TP_SMEM_GROUP_ESTABLISH_CONNECTION, 1);
         return ret;
     }
+    if (rankIds.size() != peers.size()) {
+        // 部分目标被取消：整批 ACK 为聚合结果，不能回成功，否则被移除的 peer 会在服务端被推进
+        TP_TRACE_END(TP_SMEM_GROUP_ESTABLISH_CONNECTION, 1);
+        SM_LOG_INFO("OnEstablishConnection rankId=" << rankId << " canceled peers exist, reply not ready");
+        return SMEM_GROUP_P2P_NOT_READY;
+    }
     TP_TRACE_END(TP_SMEM_GROUP_ESTABLISH_CONNECTION, 0);
     SM_LOG_INFO("OnEstablishConnection rankId=" << rankId << " peers.size=" << peers.size());
     return SMEM_OK;
+}
+
+std::vector<uint32_t> SmemBmEntry::SelectEstablishTargets(const std::vector<RankFullInfo> &peers) const noexcept
+{
+    std::vector<uint32_t> rankIds;
+    rankIds.reserve(peers.size());
+    for (const auto &p : peers) {
+        const auto added = addedPeers_.find(p.rankId);
+        const bool removed = removedPeers_.count(p.rankId) != 0U;
+        // 同 rank 重新 ADD 后，baseInfo 与最近一次 ADD 不一致的请求属于旧实例
+        const bool staleInstance =
+            added != addedPeers_.end() && !p.baseInfo.empty() && added->second.baseInfo != p.baseInfo;
+        if (!removed && !staleInstance) {
+            rankIds.push_back(p.rankId);
+        }
+    }
+    return rankIds;
 }
 
 std::vector<ock::smem::LinkStateEntry> SmemBmEntry::OnQueryLinkState() noexcept

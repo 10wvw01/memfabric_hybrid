@@ -947,6 +947,94 @@ TEST_F(SmemBmEntryTest, OnEstablishConnection_DoesNotImportSlicesAgain)
     EXPECT_EQ(entry_->OnEstablishConnection(peer.rankId, {peer}, 0), SMEM_OK);
 }
 
+TEST_F(SmemBmEntryTest, OnEstablishConnection_SkipsWholeCanceledBatchWithoutMmap)
+{
+    entry_->entity_ = TEST_ENTITY_PTR;
+    RankFullInfo peer;
+    peer.rankId = TEST_RANK_ID + 1;
+    MOCKER_CPP(&hybm_remove_imported, int32_t(*)(hybm_entity_t, uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(static_cast<int32_t>(BM_OK)));
+    // 整批目标都已移除：不得再 mmap，也不得对其建链
+    MOCKER_CPP(&hybm_mmap, int32_t(*)(hybm_entity_t, uint32_t)).expects(never());
+    MOCKER_CPP(&hybm_transport_connect, int32_t(*)(hybm_entity_t, const uint32_t *, uint32_t, uint32_t))
+        .expects(never());
+
+    EXPECT_EQ(entry_->OnRemoveFromWhitelist(TEST_RANK_ID, {peer}, 50), SMEM_OK);
+    // 被取消的目标不能回成功，否则同 rank 复用时服务端会推进错误的实例
+    EXPECT_EQ(entry_->OnEstablishConnection(TEST_RANK_ID, {peer}, 51), SMEM_GROUP_P2P_NOT_READY);
+}
+
+TEST_F(SmemBmEntryTest, OnEstablishConnection_SkipsRemovedPeerAndConnectsTheOthers)
+{
+    entry_->entity_ = TEST_ENTITY_PTR;
+    RankFullInfo removed;
+    removed.rankId = TEST_RANK_ID + 1;
+    RankFullInfo kept;
+    kept.rankId = TEST_RANK_ID + 2;
+    MOCKER_CPP(&hybm_remove_imported, int32_t(*)(hybm_entity_t, uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(static_cast<int32_t>(BM_OK)));
+    MOCKER_CPP(&hybm_mmap, int32_t(*)(hybm_entity_t, uint32_t)).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&hybm_transport_connect, int32_t(*)(hybm_entity_t, const uint32_t *, uint32_t, uint32_t))
+        .expects(once())
+        .will(invoke(+[](hybm_entity_t, const uint32_t *ranks, uint32_t count, uint32_t) -> int32_t {
+            EXPECT_EQ(count, 1U);
+            EXPECT_EQ(ranks[0], TEST_RANK_ID + 2);
+            return SMEM_OK;
+        }));
+
+    EXPECT_EQ(entry_->OnRemoveFromWhitelist(TEST_RANK_ID, {removed}, 60), SMEM_OK);
+    // 部分取消：其余 peer 正常建链，但整批 ACK 为聚合结果，不能回成功
+    EXPECT_EQ(entry_->OnEstablishConnection(TEST_RANK_ID, {removed, kept}, 61), SMEM_GROUP_P2P_NOT_READY);
+}
+
+TEST_F(SmemBmEntryTest, OnEstablishConnection_SkipsQueuedRequestFromPreviousInstance)
+{
+    entry_->entity_ = TEST_ENTITY_PTR;
+    RankFullInfo oldPeer;
+    oldPeer.rankId = TEST_RANK_ID + 1;
+    oldPeer.baseInfo = Bytes{static_cast<uint8_t>(1)};
+    RankFullInfo newPeer;
+    newPeer.rankId = TEST_RANK_ID + 1;
+    newPeer.baseInfo = Bytes{static_cast<uint8_t>(2)};
+    MOCKER_CPP(&hybm_import, int32_t(*)(hybm_entity_t, const hybm_exchange_info[], uint32_t, void *[], uint32_t))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&hybm_mmap, int32_t(*)(hybm_entity_t, uint32_t)).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&hybm_transport_connect, int32_t(*)(hybm_entity_t, const uint32_t *, uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(SMEM_OK));
+
+    EXPECT_EQ(entry_->OnAddToWhitelist(TEST_RANK_ID, {newPeer}, 70), SMEM_OK);
+    // 旧实例的排队请求（baseInfo 与最近一次 ADD 不一致）不得建链
+    EXPECT_EQ(entry_->OnEstablishConnection(TEST_RANK_ID, {oldPeer}, 71), SMEM_GROUP_P2P_NOT_READY);
+    // 新实例的请求正常建链
+    EXPECT_EQ(entry_->OnEstablishConnection(TEST_RANK_ID, {newPeer}, 72), SMEM_OK);
+}
+
+TEST_F(SmemBmEntryTest, OnEstablishConnection_ReestablishAfterAddClearsRemovedMark)
+{
+    entry_->entity_ = TEST_ENTITY_PTR;
+    RankFullInfo peer;
+    peer.rankId = TEST_RANK_ID + 1;
+    MOCKER_CPP(&hybm_remove_imported, int32_t(*)(hybm_entity_t, uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(static_cast<int32_t>(BM_OK)));
+    MOCKER_CPP(&hybm_import, int32_t(*)(hybm_entity_t, const hybm_exchange_info[], uint32_t, void *[], uint32_t))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&hybm_mmap, int32_t(*)(hybm_entity_t, uint32_t)).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&hybm_transport_connect, int32_t(*)(hybm_entity_t, const uint32_t *, uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(SMEM_OK));
+
+    EXPECT_EQ(entry_->OnRemoveFromWhitelist(TEST_RANK_ID, {peer}, 80), SMEM_OK);
+    // 重新 ADD 后移除标记被清除，同一 peer 可以重新建链
+    EXPECT_EQ(entry_->OnAddToWhitelist(TEST_RANK_ID, {peer}, 81), SMEM_OK);
+    EXPECT_EQ(entry_->OnEstablishConnection(TEST_RANK_ID, {peer}, 82), SMEM_OK);
+}
+
 TEST_F(SmemBmEntryTest, DeriveRankRole_FromLocalMemory)
 {
     /* 不申请任何本地内存（DRAM/HBM 均为 0）即为 Proxy：两个 Proxy 之间不建链 */

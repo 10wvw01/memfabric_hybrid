@@ -13,6 +13,8 @@
 #define MEMFABRIC_HYBRID_SMEM_BM_ENTRY_H
 
 #include <future>
+#include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -136,6 +138,8 @@ private:
 
     int ImportPeerEntities(const std::vector<RankFullInfo> &others) noexcept;
     int ImportPeerSlices(const std::vector<RankFullInfo> &others) noexcept;
+    // 过滤掉已 REMOVE、或属于旧实例（baseInfo 与最近一次 ADD 不一致）的 peer，返回可建链的 rank 列表
+    std::vector<uint32_t> SelectEstablishTargets(const std::vector<RankFullInfo> &peers) const noexcept;
 
 private:
     bool inited_ = false;
@@ -162,6 +166,10 @@ private:
 
     std::shared_ptr<std::promise<void>> joinComplete_;
     std::shared_ptr<SmemReconnectManager> reconnectManager_;
+    // REMOVE 移除的 peer：在此之后执行的排队 ESTABLISH 不得再对其建链
+    std::set<uint32_t> removedPeers_;
+    // 每个 peer 最近一次 ADD 的实例描述，用于识别属于旧实例的排队 ESTABLISH
+    std::map<uint32_t, RankFullInfo> addedPeers_;
 };
 using SmemBmEntryPtr = SmRef<SmemBmEntry>;
 

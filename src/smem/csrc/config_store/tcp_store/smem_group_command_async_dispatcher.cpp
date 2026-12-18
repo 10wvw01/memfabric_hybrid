@@ -181,7 +181,11 @@ void SmemGroupCommandAsyncDispatcher::DrainQueues(DrainedJobs &jobs) noexcept
 
     jobs.addJobs.swap(addWhitelistQueue_);
     jobs.rmvJobs.swap(removeWhitelistQueue_);
-    jobs.connJobs.swap(connectionQueue_);
+    // 每轮只出队一个建链任务：慢建链积压时，白名单/查询/切片仍能插空执行，不被批量饿死。
+    if (!connectionQueue_.empty()) {
+        jobs.connJobs.push_back(std::move(connectionQueue_.front()));
+        connectionQueue_.pop_front();
+    }
     jobs.slicesJobs.swap(addSlicesQueue_);
     if (hasQueryLinkState_) {
         jobs.doQuery = true;
@@ -192,6 +196,11 @@ void SmemGroupCommandAsyncDispatcher::DrainQueues(DrainedJobs &jobs) noexcept
 
 void SmemGroupCommandAsyncDispatcher::ProcessDrainedJobs(const DrainedJobs &jobs) noexcept
 {
+    // 先恢复数据面状态，再做较慢的导入/建链；否则建链积压会把链路查询饿死。
+    if (jobs.doQuery) {
+        BackgroundQueryLinkState(jobs.queryReqId);
+    }
+
     for (auto &req : jobs.addJobs) {
         BackgroundAddWhiteList(req, req.reqId);
     }
@@ -202,10 +211,6 @@ void SmemGroupCommandAsyncDispatcher::ProcessDrainedJobs(const DrainedJobs &jobs
 
     for (auto &req : jobs.connJobs) {
         BackgroundEstablishConnection(req, req.reqId);
-    }
-
-    if (jobs.doQuery) {
-        BackgroundQueryLinkState(jobs.queryReqId);
     }
 
     for (auto &req : jobs.slicesJobs) {
