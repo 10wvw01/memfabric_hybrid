@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="430" viewBox="0 0 840 430" role="img" aria-labelledby="title desc">
+  <title id="title">PD 分离时 TransferEngine 和 Acc Offload 共用 Decode 侧 Host KV 池</title>
+  <desc id="desc">Prefill 侧的主 KV 由 TransferEngine 传入 Decode 侧 Host DRAM，Indexer KV 传入 HBM。Acc Offload 映射同一份 Host KV，Decode 侧 NPU 按需读取 KV 2 和 KV 5。</desc>
+  <style>
+    text { font-family: Arial, "Microsoft YaHei", sans-serif; font-size: 18px; font-weight: bold; text-anchor: middle }
+    .frame { fill: none; stroke: #c2c2c2; stroke-width: 2; stroke-dasharray: 6 5 }
+    .cells { fill: #eeece1; stroke: #404040; stroke-width: 2 }
+    .write { fill: #e36d0d }
+    .read { fill: #60497a }
+    .mapping { fill: none; stroke-width: 2; stroke-dasharray: 6 5 }
+    .label { font-size: 21px }
+  </style>
+  <defs>
+    <marker id="write" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#f79646"/>
+    </marker>
+    <marker id="read" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#8064a2"/>
+    </marker>
+  </defs>
+
+  <rect width="840" height="430" fill="white"/>
+  <rect class="frame" x="2" y="3" width="836" height="424"/>
+  <path class="frame" d="M363 4V49 M363 95V330 M363 365V426"/>
+  <text class="label" x="179" y="37">Prefill 节点 · HBM</text>
+  <text class="label" x="603" y="37">Decode 节点 · HBM</text>
+
+  <g class="cells">
+    <rect x="41" y="54" width="224" height="44"/>
+    <rect x="47" y="60" width="224" height="44"/>
+    <rect x="41" y="133" width="224" height="44"/>
+    <rect x="47" y="139" width="224" height="44"/>
+    <rect x="437" y="54" width="340" height="44"/>
+    <rect x="443" y="60" width="340" height="44"/>
+    <rect x="437" y="133" width="340" height="44"/>
+    <rect x="443" y="139" width="340" height="44"/>
+    <path d="M613 139V183"/>
+  </g>
+  <text x="159" y="89">Indexer KV</text>
+  <text x="613" y="89">Indexer KV</text>
+  <text class="write" x="159" y="168">主 KV</text>
+  <text class="read" x="528" y="168">KV 2</text>
+  <text class="read" x="698" y="168">KV 5</text>
+  <path d="M272 82H436" stroke="#f79646" stroke-width="1.8" marker-end="url(#write)"/>
+  <rect x="329" y="51" width="68" height="26" fill="white"/>
+  <text class="write" x="363" y="71">D2D</text>
+
+  <text class="write label" x="218" y="244">TransferEngine</text>
+  <text x="218" y="274">主 KV 直接写入 Host</text>
+  <text x="218" y="305" style="font-size:16px;font-weight:normal">Push (D2RH) / Pull (RD2H)</text>
+
+  <text class="read" x="613" y="217">按需读取 · H2D</text>
+  <path d="M547 253L507 184" stroke="#8064a2" stroke-width="1.7" marker-end="url(#read)"/>
+  <path d="M691 253L722 184" stroke="#8064a2" stroke-width="1.7" marker-end="url(#read)"/>
+  <text x="438" y="240" style="font-size:19px;font-weight:normal">MF GVA</text>
+  <path d="M391 254H823" stroke="black" stroke-width="3"/>
+  <path d="M523 254H571 M667 254H715" stroke="#b3a2c7" stroke-width="3"/>
+  <path d="M427 244V264 M475 244V264 M523 244V264 M571 244V264 M619 244V264 M667 244V264 M715 244V264 M763 244V264 M811 244V264"
+        stroke="black" stroke-width="3"/>
+
+  <rect x="386" y="300" width="439" height="114" fill="none" stroke="#4f81bd" stroke-width="2"/>
+  <rect x="393" y="310" width="425" height="73" rx="14" fill="#bbd2ee"/>
+  <path class="mapping" d="M523 255L547 325L571 255 M667 255L691 325L715 255" stroke="#8064a2"/>
+  <rect x="450" y="258" width="334" height="41" fill="#f6f6f6" fill-opacity=".85"/>
+  <text x="617" y="275" fill="#c0504d">Acc Offload 映射同一份主 KV</text>
+  <text x="617" y="295" fill="#c0504d" style="font-size:16px">同址映射时 HVA = GVA = DVA</text>
+  <g class="cells">
+    <rect x="427" y="325" width="384" height="46"/>
+    <path d="M475 325V371 M523 325V371 M571 325V371 M619 325V371 M667 325V371 M715 325V371 M763 325V371"/>
+  </g>
+  <path d="M80 184V348H423" fill="none" stroke="#f79646" stroke-width="2" marker-end="url(#write)"/>
+  <g transform="translate(451 355)">
+    <text>KV 0</text>
+    <text x="48">KV 1</text>
+    <text class="read" x="96">KV 2</text>
+    <text x="144">KV 3</text>
+    <text x="192">KV 4</text>
+    <text class="read" x="240">KV 5</text>
+    <text x="288">KV 6</text>
+    <text x="336">KV 7</text>
+  </g>
+  <text x="606" y="406">Decode 侧 Host DRAM 共享池</text>
+</svg>

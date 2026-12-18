@@ -13,13 +13,13 @@
 - **方案简介**：根据engram权重占比大、访问量小的特点，将权重卸载到host内存，并映射到全局虚拟地址（GVA），支持算子在device侧读取，访问host内存同时不影响入图。
 - **性能优化**：卸载的host内存使用1G大页申请，并绑定numa，AIV算子double-buffer拷贝，提升离散随机访问带宽。
 - **内存映射关系**：如图所示，原始两个engram权重部署在HBM，新方案切换为部署在host内存上（初始化时拷贝到memfabric_hybrid申请的内存即可），并且host内存映射到连续GVA空间，相当于这个连续的GVA地址空间保存了完整engram权重，且device侧可读。
-- **部署形态支持**：当前支持A3、A5多机部署。
+- **部署形态支持**：当前支持A2、A3、A5多机部署。
 - **Engram读取**：通过AIV小算子（memfabric_hybrid提供entry_gather，也可以自定义开发）根据engram entry id线性寻址GVA空间即可读取。
 
 ## 应用场景1：单实例共享
 
 - 单实例共享是典型的应用场景，例如P/D混部部署共享、单个P实例共享、单个D实例共享，即上一节图里的部署方式，初始化时随每rank主进程调用memfabric_hybrid接口，将engram权重拷贝到host内存即可，接口定义详情可参考[offload shared API](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/src/acc_offload/csrc/python_wrapper/pymf_acc_offload.cpp)。
-- 单实例共享支持A3、A5跨机部署。
+- 单实例共享支持A2、A3、A5跨机部署。
 
 ## 应用场景2：多实例共享
 

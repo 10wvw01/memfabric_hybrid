@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="410" viewBox="0 0 840 410" role="img" aria-labelledby="title desc">
+  <title id="title">MemFabric 共享 Host KV 的地址映射与数据搬移</title>
+  <desc id="desc">两个 rank 通过全局虚拟地址访问同一份 Host DRAM。rank 0 写入 KV 0。rank 1 从 Host 读取 KV 2 和 KV 5，KV 6 已在本地 HBM。</desc>
+  <style>
+    text { font: bold 18px Arial, "Microsoft YaHei", sans-serif; text-anchor: middle }
+    .frame { fill: none; stroke: #c2c2c2; stroke-width: 2; stroke-dasharray: 6 5 }
+    .cells { fill: #eeece1; stroke: #404040; stroke-width: 2 }
+    .write { fill: #e36d0d }
+    .read { fill: #60497a }
+    .mapping { fill: none; stroke-width: 2; stroke-dasharray: 6 5 }
+    .label { font-size: 21px }
+  </style>
+  <defs>
+    <marker id="write" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#f79646"/>
+    </marker>
+    <marker id="read" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#8064a2"/>
+    </marker>
+  </defs>
+
+  <rect width="840" height="410" fill="white"/>
+  <rect class="frame" x="2" y="3" width="836" height="404"/>
+  <text class="label" x="168" y="36">NPU 0 · rank 0</text>
+  <text class="label" x="601" y="36">NPU 1 · rank 1</text>
+  <g class="cells">
+    <rect x="38" y="51" width="252" height="44"/>
+    <rect x="446" y="51" width="352" height="44"/>
+    <rect x="44" y="57" width="252" height="44"/>
+    <rect x="452" y="57" width="352" height="44"/>
+    <path d="M552 57V101 M652 57V101"/>
+  </g>
+  <text class="write" x="170" y="86">新生成的 KV 0</text>
+  <text class="read" x="502" y="86">KV 2</text>
+  <text class="read" x="602" y="86">KV 5</text>
+  <text x="728" y="86">KV 6 已命中</text>
+
+  <path d="M170 102L147 196" stroke="#f79646" stroke-width="1.6" marker-end="url(#write)"/>
+  <path d="M327 196L502 102" stroke="#8064a2" stroke-width="1.6" marker-end="url(#read)"/>
+  <path d="M597 196L602 102" stroke="#8064a2" stroke-width="1.6" marker-end="url(#read)"/>
+  <text class="write" x="264" y="139">D2H 写入 KV 0</text>
+  <text x="264" y="164" style="font-size:16px;font-weight:normal">offload.sparse_copy</text>
+  <text class="read" x="714" y="148">H2D 回填 KV 2 和 KV 5</text>
+
+  <text x="56" y="183" style="font-size:20px;font-weight:normal">MF GVA</text>
+  <path d="M18 197H828" stroke="black" stroke-width="3"/>
+  <path d="M102 197H192" stroke="#f79646" stroke-width="3"/>
+  <path d="M282 197H372 M552 197H642" stroke="#b3a2c7" stroke-width="3"/>
+  <path d="M102 186V208 M192 186V208 M282 186V208 M372 186V208 M462 186V208 M552 186V208 M642 186V208 M732 186V208 M822 186V208"
+        stroke="black" stroke-width="3"/>
+
+  <rect x="16" y="248" width="808" height="148" fill="none" stroke="#4f81bd" stroke-width="2"/>
+  <rect x="23" y="273" width="794" height="81" rx="14" fill="#bbd2ee"/>
+  <g class="mapping">
+    <path d="M102 198L151 290L192 198" stroke="#f79646"/>
+    <path d="M282 198L327 290L372 198 M552 198L591 290L642 198" stroke="#8064a2"/>
+  </g>
+  <rect x="239" y="213" width="420" height="27" fill="#f6f6f6" fill-opacity=".85"/>
+  <text x="449" y="233" fill="#c0504d">MF 将共享 Host KV 映射到 GVA</text>
+  <text x="62" y="322" style="font-size:26px;fill:#376092">MF</text>
+  <g class="cells">
+    <rect x="107" y="290" width="704" height="46"/>
+    <path d="M195 290V336 M283 290V336 M371 290V336 M459 290V336 M547 290V336 M635 290V336 M723 290V336"/>
+  </g>
+  <g transform="translate(151 320)">
+    <text class="write">KV 0</text>
+    <text x="88">KV 1</text>
+    <text class="read" x="176">KV 2</text>
+    <text x="264">KV 3</text>
+    <text x="352">KV 4</text>
+    <text class="read" x="440">KV 5</text>
+    <text x="528">KV 6</text>
+    <text x="616">KV 7</text>
+  </g>
+  <text class="label" x="420" y="384">Host DRAM 共享池（rank 0 分配）</text>
+</svg>

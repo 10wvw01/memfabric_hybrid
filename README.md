@@ -29,6 +29,8 @@ MemFabric是一款开源内存池化软件，提供跨节点DRAM与HBM统一池�
 
 - **2026/12**：MemFabric Engram 权重卸载已合入 vLLM-Ascend 与 SGLang，将大规模 Engram 表从 HBM 卸载到 Host DRAM。
   详见[使用指南][engram-guide]、[vLLM-Ascend 合入PR][vllm-ascend-engram-pr]和[SGLang 合入PR][sglang-engram-pr]。
+- **2026/12**：vLLM-Ascend HiSparse 与 SGLang Sparse KV Offload 均已接入 MemFabric Offload，将稀疏注意力模型的 KV Cache 卸载到 Host DRAM，降低 HBM 占用。
+  详见[使用指南][sparse-kv-offload-guide]。
 - **2026/10**：Mooncake TENT 已合入 MemFabric Transport 后端，可通过 MemFabric 在昇腾 NPU 上进行数据传输。
   详见[使用指南][mooncake-guide]和[合入PR][mooncake-pr]。
 - **2026/09**：MemFabric Offload基于GVA统一编址内存直访，加速离散小数据块从DRAM池加载到HBM，优化SGLang HiCache L2加速。
@@ -164,6 +166,7 @@ MemFabric已用于数据传输、KV Cache池化、权重卸载和分离式训练
 | --- | --- | --- |
 | Mooncake TENT | 通过MemFabric Transport在昇腾NPU上进行数据传输 | [使用指南][mooncake-guide]、[合入PR][mooncake-pr] |
 | SGLang HiCache | L2 KV Cache搬移与基于MemCache的L3缓存池化 | [使用指南][sglang-guide]、[合入PR][sglang-pr] |
+| vLLM-Ascend HiSparse / SGLang Sparse KV Offload | 将稀疏注意力模型的 KV Cache 卸载到 Host DRAM共享池 | [使用指南][sparse-kv-offload-guide] |
 | vLLM-Ascend + MemCache | 通过MemCache后端提供KV Pool | [使用指南][vllm-ascend-kv-pool]、[合入PR][vllm-ascend-pr] |
 | vLLM-Ascend / SGLang Engram | 将Engram表卸载到Host DRAM共享池 | [使用指南][engram-guide]、[vLLM-Ascend PR][vllm-ascend-engram-pr]、[SGLang PR][sglang-engram-pr] |
 | FlowTrain | 多模态训练中编码器与主干网络之间的数据交换 | [技术解读][flowtrain-blog]、[论文][flowtrain-paper] |
@@ -235,6 +238,7 @@ pip install memfabric-hybrid
 [vllm-ascend-kv-pool]:
   https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/kv_cache_pool_ascend_store.html#scenario-2-memcache-backend
 [vllm-ascend-pr]: https://github.com/vllm-project/vllm-ascend/pull/4438
+[sparse-kv-offload-guide]: https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/integration/Sparse-KV-Offload集成指南/
 [engram-guide]: https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/integration/Engram-Offload集成指南/
 [vllm-ascend-engram-pr]: https://github.com/vllm-project/vllm-ascend/pull/23117
 [sglang-engram-pr]: https://github.com/sgl-project/sglang/pull/52723

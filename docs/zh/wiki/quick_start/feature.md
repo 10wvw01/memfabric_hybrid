@@ -108,7 +108,7 @@ LOCAL场景详情参考[local_dram_offload示例](https://gitcode.com/Ascend/mem
 #### 使用简介
 
 A3 场景详情参考[shared_engram_offload示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/shared_dram_offload/shared_engram_offload.py)，
-A5 场景详情参考[shared_engram_aicpu示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/aicpu_offload/shared_engram_aicpu.py)，
+A2、A5 场景详情参考[shared_engram_aicpu示例](https://gitcode.com/Ascend/memfabric_hybrid/blob/master/examples/kv_offload/aicpu_offload/shared_engram_aicpu.py)，
 简单概述如下。
 
 **Python接口使用方式**
