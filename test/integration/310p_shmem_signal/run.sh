@@ -24,4 +24,6 @@ export LD_LIBRARY_PATH="$ROOT/build/src/smem/csrc:$ROOT/build/src/hybm/csrc:"\
 export MF_SDMA_ORCH_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"
 if [[ "${1:-}" == --build-only ]]; then exit 0; fi
 if [[ $# -ne 0 ]]; then echo "ERROR: expected no arguments or --build-only" >&2; exit 1; fi
-"$MPI_RUN" --allow-run-as-root --stdin none -np 2 ./build/signal_api < /dev/null
+TP_SIZE="${TP_SIZE:-2}"
+if [[ "$TP_SIZE" != 2 && "$TP_SIZE" != 4 ]]; then echo "ERROR: TP_SIZE must be 2 or 4" >&2; exit 1; fi
+"$MPI_RUN" --allow-run-as-root --stdin none -np "$TP_SIZE" ./build/signal_api < /dev/null
