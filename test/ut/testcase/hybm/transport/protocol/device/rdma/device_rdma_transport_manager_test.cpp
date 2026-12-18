@@ -23,6 +23,7 @@
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
 #include "hybm_types.h"
+#include "mf_net.h"
 #include "provider_control_io.h"
 
 #define private   public
@@ -1036,6 +1037,32 @@ TEST(ProviderControlPortTest, RequiresACompleteDecimalPortInRange)
     for (const char *invalid : {"65537", "28000abc", "0", "-1", ""}) {
         EXPECT_FALSE(provider_control::ParsePort(invalid, port)) << invalid;
     }
+}
+
+TEST(ProviderControlPortTest, CommonRandomSelectionSkipsExcludedCandidates)
+{
+    const std::unordered_set<uint16_t> allExcluded = {60000U, 60001U};
+    const auto allSkipped = ock::mf::SelectRandomTcpPort(60000U, 60001U, allExcluded, [](uint16_t) { return true; });
+    EXPECT_EQ(allSkipped, 0U);
+
+    const std::unordered_set<uint16_t> firstExcluded = {60000U};
+    const auto onlySecond = ock::mf::SelectRandomTcpPort(60000U, 60001U, firstExcluded, [](uint16_t) { return true; });
+    EXPECT_EQ(onlySecond, 60001U);
+}
+
+TEST(ProviderControlPortTest, AutoSelectionSkipsReservedPorts)
+{
+    for (auto port : provider_control::PROVIDER_CONTROL_RESERVED_PORTS) {
+        EXPECT_EQ(provider_control::PROVIDER_CONTROL_RESERVED_PORTS.count(port), 1U) << port;
+    }
+    EXPECT_EQ(provider_control::PROVIDER_CONTROL_RESERVED_PORTS.count(9000U), 0U);
+    EXPECT_EQ(provider_control::PROVIDER_CONTROL_RESERVED_PORTS.count(28000U), 0U);
+
+    uint16_t port = 0;
+    const int listener = provider_control::CreateListenSocket(port);
+    ASSERT_GE(listener, 0);
+    EXPECT_EQ(provider_control::PROVIDER_CONTROL_RESERVED_PORTS.count(port), 0U) << port;
+    close(listener);
 }
 
 TEST(ProviderControlUrlTest, RandomPortIsReachableAndExplicitPortDoesNotFallBack)

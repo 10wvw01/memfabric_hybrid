@@ -15,9 +15,14 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 namespace ock::mf::transport::device {
 using ProviderDeadline = std::chrono::steady_clock::time_point;
 namespace provider_control {
+// Ports reserved by HCOMM or internal services; provider control-plane auto-selection must skip them.
+inline const std::unordered_set<uint16_t> PROVIDER_CONTROL_RESERVED_PORTS = {60001U, 9966U};
+constexpr uint16_t PROVIDER_CONTROL_AUTO_PORT_MIN = 9000U;
+constexpr uint16_t PROVIDER_CONTROL_AUTO_PORT_MAX = UINT16_MAX;
 bool SendAll(int fd, const void *buf, size_t len, ProviderDeadline deadline);
 bool RecvAll(int fd, void *buf, size_t len, ProviderDeadline deadline);
 int CreateListenSocket(uint16_t &port);

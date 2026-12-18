@@ -15,6 +15,7 @@ Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
 #include <functional>
 #include <cstdint>
 #include <random>
+#include <unordered_set>
 #include <string>
 
 namespace ock {
@@ -34,6 +35,15 @@ uint16_t SelectRandomTcpPort(uint16_t minPort, uint16_t maxPort, TryPort tryPort
         }
     }
     return 0;
+}
+
+template<typename TryPort>
+uint16_t SelectRandomTcpPort(uint16_t minPort, uint16_t maxPort, const std::unordered_set<uint16_t> &excludedPorts,
+                             TryPort tryPort)
+{
+    return SelectRandomTcpPort(minPort, maxPort, [&](uint16_t candidate) {
+        return excludedPorts.count(candidate) == 0 && tryPort(candidate);
+    });
 }
 
 enum class TcpPortProbe {

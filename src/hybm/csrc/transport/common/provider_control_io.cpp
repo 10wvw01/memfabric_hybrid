@@ -134,12 +134,12 @@ int CreateListenSocket(uint16_t &port)
     if (port != 0) {
         return ListenOnPort(port);
     }
-    constexpr uint16_t minAutoPort = 9000;
     int fd = -1;
-    port = SelectRandomTcpPort(minAutoPort, UINT16_MAX, [&](uint16_t candidate) {
-        fd = ListenOnPort(candidate);
-        return fd >= 0;
-    });
+    port = SelectRandomTcpPort(PROVIDER_CONTROL_AUTO_PORT_MIN, PROVIDER_CONTROL_AUTO_PORT_MAX,
+                               PROVIDER_CONTROL_RESERVED_PORTS, [&](uint16_t candidate) {
+                                   fd = ListenOnPort(candidate);
+                                   return fd >= 0;
+                               });
     return fd;
 }
 int ConnectToHost(const std::string &ip, uint16_t port, ProviderDeadline deadline)
