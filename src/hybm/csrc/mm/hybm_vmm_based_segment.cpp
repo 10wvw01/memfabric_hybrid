@@ -13,6 +13,8 @@
 
 #include <bitset>
 #include <cstdint>
+#include <exception>
+#include <thread>
 
 #include "vendor/vendor_api.h"
 #include "hybm_ex_info_transfer.h"
@@ -733,6 +735,9 @@ Result HybmVmmBasedSegment::Unmap() noexcept
         DlHalApi::HalMemUnmap(reinterpret_cast<void *>(deviceVa));
         DlHalApi::HalMemRelease(it.second);
         HybmVaManager::GetInstance().RemoveOneVaInfo(it.first);
+        if (options_.enable56BitsGva) {
+            ReleaseMmapLva(deviceVa);
+        }
     }
     mappedGvaMem_.clear();
     for (const auto &entry : gvaOnlyImports_) {
@@ -746,6 +751,43 @@ Result HybmVmmBasedSegment::Unmap() noexcept
     return BM_OK;
 }
 
+namespace {
+void UnmapAndReleaseAsync(const std::vector<std::pair<void *, drv_mem_handle_t *>> &mappings, bool releaseLva)
+{
+    if (mappings.empty()) {
+        return;
+    }
+
+    try {
+        std::thread([mappings, releaseLva]() {
+            for (const auto &[address, handle] : mappings) {
+                auto ret = DlHalApi::HalMemUnmap(address);
+                if (ret != BM_OK) {
+                    BM_LOG_WARN("async HalMemUnmap failed, skip lva free: ret=" << ret << " address=" << address);
+                    continue;
+                }
+                if (releaseLva) {
+                    HybmVaManager::GetInstance().FreeReserveLva(reinterpret_cast<uint64_t>(address), HVM_DVA);
+                    ret = DlHalApi::HalMemAddressFree(address);
+                    if (ret != BM_OK) {
+                        BM_LOG_WARN("async HalMemAddressFree failed: ret=" << ret << " address=" << address);
+                    }
+                }
+            }
+            for (const auto &[address, handle] : mappings) {
+                auto ret = DlHalApi::HalMemRelease(handle);
+                if (ret != BM_OK) {
+                    BM_LOG_WARN("async HalMemRelease failed, handle may leak: ret=" << ret << " handle=" << handle);
+                }
+            }
+        }).detach();
+    } catch (const std::exception &e) {
+        BM_LOG_WARN("async unmap thread failed: " << e.what() << ", " << mappings.size()
+                                                  << " mappings not unmapped or released");
+    }
+}
+} // namespace
+
 Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) noexcept
 {
     for (auto &rank : ranks) {
@@ -755,6 +797,7 @@ Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) n
         }
     }
 
+    std::vector<std::pair<void *, drv_mem_handle_t *>> pendingMappings;
     for (auto &rank : ranks) {
         auto gvaOnly = gvaOnlyImports_.lower_bound({rank, 0});
         while (gvaOnly != gvaOnlyImports_.end() && gvaOnly->first == rank) {
@@ -762,20 +805,7 @@ Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) n
             gvaOnly = gvaOnlyImports_.erase(gvaOnly);
         }
 
-        uint64_t gvaLocal = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rank;
-        auto it = mappedGvaMem_.lower_bound(gvaLocal);
-        auto st = it;
-        while (it != mappedGvaMem_.end() && (*it).first < gvaLocal + options_.maxSize) {
-            auto deviceVa = HybmVaManager::GetInstance().TransformVa((*it).first, HVM_GVA, HVM_DVA);
-            DlHalApi::HalMemUnmap(reinterpret_cast<void *>(deviceVa));
-            DlHalApi::HalMemRelease((*it).second);
-            HybmVaManager::GetInstance().RemoveOneVaInfo((*it).first);
-            it++;
-        }
-
-        if (st != it) {
-            mappedGvaMem_.erase(st, it);
-        }
+        CollectPendingMappings(rank, pendingMappings);
         sdmaReachableRanks_.erase(rank);
     }
 
@@ -784,7 +814,29 @@ Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) n
                                       return std::find(ranks.begin(), ranks.end(), info.rankId) != ranks.end();
                                   }),
                    imports_.end());
+    UnmapAndReleaseAsync(pendingMappings, options_.enable56BitsGva);
     return BM_OK;
+}
+
+void HybmVmmBasedSegment::CollectPendingMappings(uint32_t rank,
+                                                 std::vector<std::pair<void *, drv_mem_handle_t *>> &pendingMappings)
+{
+    uint64_t gvaLocal = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rank;
+    auto rangeBegin = mappedGvaMem_.lower_bound(gvaLocal);
+    auto rangeEnd = mappedGvaMem_.lower_bound(gvaLocal + options_.maxSize);
+    for (auto it = rangeBegin; it != rangeEnd; ++it) {
+        auto deviceVa = HybmVaManager::GetInstance().TransformVa(it->first, HVM_GVA, HVM_DVA);
+        if (options_.enable56BitsGva) {
+            // 异步线程不能访问 this：同步摘除，段析构时不再重复释放；实际释放由线程在 unmap 之后完成
+            auto lva = std::find(reservedLva_.begin(), reservedLva_.end(), reinterpret_cast<void *>(deviceVa));
+            if (lva != reservedLva_.end()) {
+                reservedLva_.erase(lva);
+            }
+        }
+        pendingMappings.emplace_back(reinterpret_cast<void *>(deviceVa), it->second);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(it->first);
+    }
+    mappedGvaMem_.erase(rangeBegin, rangeEnd);
 }
 
 MemSlicePtr HybmVmmBasedSegment::GetMemSlice(hybm_mem_slice_t slice, bool quiet) const noexcept

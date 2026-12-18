@@ -83,6 +83,7 @@ private:
     Result HalMemCreateAdapterFromHost(size_t size, drv_mem_handle_t **handle, drv_mem_prop prop);
     uint64_t ReserveLva(const HostSdmaExportInfo &im);
     void ReleaseMmapLva(uint64_t lva) noexcept;
+    void CollectPendingMappings(uint32_t rank, std::vector<std::pair<void *, drv_mem_handle_t *>> &pendingMappings);
 
     std::vector<HostSdmaExportInfo> imports_;
     uint8_t *localVirtualAddress_{nullptr}; // lva, the address in 910C pod for sdma

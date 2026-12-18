@@ -9,6 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
 
@@ -25,6 +29,38 @@
 using namespace ock::mf;
 
 namespace {
+constexpr std::chrono::seconds HAL_MEM_CALL_TIMEOUT{10};
+std::mutex gHalMemCallMutex;
+std::condition_variable gHalMemCallCv;
+int gHalMemUnmapCalls = 0;
+int gHalMemReleaseCalls = 0;
+int gHalMemAddressFreeCalls = 0;
+
+void RecordHalMemCall(int &counter)
+{
+    {
+        std::lock_guard<std::mutex> lock(gHalMemCallMutex);
+        counter++;
+    }
+    gHalMemCallCv.notify_all();
+}
+
+bool WaitHalMemCalls(int unmapCalls, int releaseCalls)
+{
+    std::unique_lock<std::mutex> lock(gHalMemCallMutex);
+    return gHalMemCallCv.wait_for(lock, HAL_MEM_CALL_TIMEOUT, [unmapCalls, releaseCalls] {
+        return gHalMemUnmapCalls >= unmapCalls && gHalMemReleaseCalls >= releaseCalls;
+    });
+}
+
+void ResetHalMemCalls()
+{
+    std::lock_guard<std::mutex> lock(gHalMemCallMutex);
+    gHalMemUnmapCalls = 0;
+    gHalMemReleaseCalls = 0;
+    gHalMemAddressFreeCalls = 0;
+}
+
 int HalMemImportOk(drv_mem_handle_type, MemShareHandle *, uint32_t, drv_mem_handle_t **handle)
 {
     *handle = reinterpret_cast<drv_mem_handle_t *>(0x1234);
@@ -49,11 +85,25 @@ int HalMemMapSuccessAfterFirstFailure(void *, size_t, size_t, drv_mem_handle_t *
 
 int HalMemReleaseOk(drv_mem_handle_t *)
 {
+    RecordHalMemCall(gHalMemReleaseCalls);
     return BM_OK;
 }
 
 int HalMemUnmapOk(void *)
 {
+    RecordHalMemCall(gHalMemUnmapCalls);
+    return BM_OK;
+}
+
+int HalMemAddressReserveOk(void **ptr, size_t, size_t, void *addr, uint64_t)
+{
+    *ptr = addr;
+    return BM_OK;
+}
+
+int HalMemAddressFreeOk(void *)
+{
+    RecordHalMemCall(gHalMemAddressFreeCalls);
     return BM_OK;
 }
 } // namespace
@@ -64,14 +114,19 @@ protected:
     {
         GlobalMockObject::reset();
         HybmVaManager::GetInstance().ClearAll();
+        ResetHalMemCalls();
+        originalHalMemRelease_ = DlHalApi::pHalMemRelease;
     }
 
     void TearDown() override
     {
+        DlHalApi::pHalMemRelease = originalHalMemRelease_;
         GlobalMockObject::verify();
         GlobalMockObject::reset();
         HybmVaManager::GetInstance().ClearAll();
     }
+
+    halMemReleaseFunc originalHalMemRelease_{nullptr};
 };
 
 TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
@@ -117,7 +172,9 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     MOCKER_CPP(&DlHalApi::HalMemMap, int (*)(void *, size_t, size_t, drv_mem_handle_t *, uint64_t))
         .stubs()
         .will(invoke(HalMemMapOk));
-    MOCKER_CPP(&DlHalApi::HalMemRelease, int (*)(drv_mem_handle_t *)).stubs().will(invoke(HalMemReleaseOk));
+    // 异步线程最后一次调用是 HalMemRelease；mockcpp 的 ProcStub 在 stub 返回后还会写成员 result，
+    // 直接替换函数指针，保证计数到位后线程不再触碰任何 mock 对象
+    DlHalApi::pHalMemRelease = HalMemReleaseOk;
     MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).stubs().will(invoke(HalMemUnmapOk));
 
     auto ret = seg.Mmap();
@@ -132,6 +189,7 @@ TEST_F(HybmVmmBasedSegmentTest, Mmap_RemoteSlice_SucceedsAndSkipsLocal)
     auto &vaManager = HybmVaManager::GetInstance();
     EXPECT_EQ(vaManager.TransformVa(remote.gva, HVM_GVA, HVM_DVA), remote.deviceVa);
     ASSERT_EQ(seg.RemoveImported({remote.rankId}), BM_OK);
+    EXPECT_TRUE(WaitHalMemCalls(1, 1)) << "async unmap/release not finished";
     EXPECT_EQ(vaManager.TransformVa(remote.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
 }
 
@@ -333,6 +391,59 @@ TEST_F(HybmVmmBasedSegmentTest, RemoveImported_CleansUpRdmaGva)
     ASSERT_EQ(seg.Mmap(), BM_OK);
     ASSERT_EQ(seg.Unmap(), BM_OK);
     EXPECT_EQ(vaManager.TransformVa(first.gva, HVM_GVA, HVM_DVA), HVM_INVALID_VA);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, RemoveImportedAndUnmap_ReleaseReservedLva)
+{
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_DRAM;
+    opt.maxSize = HYBM_LARGE_PAGE_SIZE;
+    opt.rankCnt = 2UL;
+    opt.rankId = 0;
+    opt.shared = true;
+    opt.enable56BitsGva = true;
+
+    HybmVmmBasedSegment seg(opt, 0);
+
+    HostSdmaExportInfo remote{};
+    remote.gva = opt.maxSize;
+    remote.deviceVa = opt.maxSize;
+    remote.rankId = 1;
+    remote.size = HYBM_LARGE_PAGE_SIZE;
+    remote.segmentType = SEGMENT_TYPE_VMM;
+    remote.magic = DRAM_SLICE_EXPORT_INFO_MAGIC;
+    seg.imports_ = {remote};
+
+    MOCKER_CPP(&MemSegment::CanSdmaReaches, bool (*)(MemSegment *, uint32_t, uint32_t, uint32_t))
+        .stubs()
+        .will(returnValue(true));
+    MOCKER_CPP(&DlHalApi::HalMemAddressReserve, int (*)(void **, size_t, size_t, void *, uint64_t))
+        .stubs()
+        .will(invoke(HalMemAddressReserveOk));
+    MOCKER_CPP(&DlHalApi::HalMemAddressFree, int (*)(void *)).stubs().will(invoke(HalMemAddressFreeOk));
+    MOCKER_CPP(&DlHalApi::HalMemImport, int (*)(drv_mem_handle_type, MemShareHandle *, uint32_t, drv_mem_handle_t **))
+        .stubs()
+        .will(invoke(HalMemImportOk));
+    MOCKER_CPP(&DlHalApi::HalMemMap, int (*)(void *, size_t, size_t, drv_mem_handle_t *, uint64_t))
+        .stubs()
+        .will(invoke(HalMemMapOk));
+    MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).stubs().will(invoke(HalMemUnmapOk));
+    DlHalApi::pHalMemRelease = HalMemReleaseOk;
+
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+    ASSERT_EQ(seg.reservedLva_.size(), 1U);
+
+    ASSERT_EQ(seg.RemoveImported({remote.rankId}), BM_OK);
+    EXPECT_TRUE(WaitHalMemCalls(1, 1)) << "async unmap/release not finished";
+    EXPECT_TRUE(seg.reservedLva_.empty());
+    EXPECT_EQ(gHalMemAddressFreeCalls, 1);
+
+    seg.imports_ = {remote};
+    ASSERT_EQ(seg.Mmap(), BM_OK);
+    ASSERT_EQ(seg.reservedLva_.size(), 1U);
+    ASSERT_EQ(seg.Unmap(), BM_OK);
+    EXPECT_TRUE(seg.reservedLva_.empty());
+    EXPECT_EQ(gHalMemAddressFreeCalls, 2);
 }
 
 // ReserveLva 非56bit返回im.deviceVa
