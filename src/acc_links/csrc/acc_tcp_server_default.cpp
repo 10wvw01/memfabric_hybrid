@@ -359,24 +359,40 @@ void AccTcpServerDefault::StopAndCleanDelayCleanup(bool afterFork)
     delayCleanup_ = nullptr;
 }
 
+Result SendConnResp(const AccTcpLinkDefaultPtr &link, int16_t result)
+{
+    AccConnResp resp{};
+    resp.result = result;
+    return link->BlockSend(reinterpret_cast<void *>(&resp), sizeof(resp));
+}
+
+Result CheckConnReq(const AccConnReq &req, const AccTcpServerOptions &options, const AccTcpLinkDefaultPtr &link)
+{
+    if (req.magic != options.magic) {
+        LOG_ERROR("New link connected but magic mismatched, refuse the link from "
+                  << link->ShortName() << ", req: " << req.magic << ", options: " << options.magic
+                  << ", listenPort: " << options.listenPort);
+        return ACC_ERROR;
+    }
+    if (req.version != options.version) {
+        LOG_ERROR("New link connected but version mismatched, refuse the link from " << link->ShortName());
+        return ACC_ERROR;
+    }
+    return ACC_OK;
+}
+
 Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const AccTcpLinkDefaultPtr &newLink)
 {
     ASSERT_RETURN(newLink.Get() != nullptr, ACC_INVALID_PARAM);
-    if (req.magic != options_.magic) {
-        LOG_ERROR("New link connected but magic mismatched, refuse the link from "
-                  << newLink->ShortName() << ", req: " << req.magic << ", options: " << options_.magic
-                  << ", listenPort: " << options_.listenPort);
-        return ACC_ERROR;
-    }
-
-    if (req.version != options_.version) {
-        LOG_ERROR("New link connected but version mismatched, refuse the link from " << newLink->ShortName());
+    if (CheckConnReq(req, options_, newLink) != ACC_OK) {
+        SendConnResp(newLink, ACC_ERROR);
         return ACC_ERROR;
     }
 
     auto workIndex = WorkerSelect();
     if (workIndex == ACC_ERROR) {
         LOG_ERROR("Failed to select available worker.");
+        SendConnResp(newLink, ACC_ERROR);
         return ACC_ERROR;
     }
 
@@ -384,54 +400,60 @@ Result AccTcpServerDefault::HandleNewConnection(const AccConnReq &req, const Acc
     auto result = newLink->Initialize(options_.linkSendQueueSize, workIndex, worker.Get());
     if (UNLIKELY(result != ACC_OK)) {
         LOG_ERROR("Failed to initialize the link from " << newLink->ShortName() << ", result " << result);
+        SendConnResp(newLink, ACC_ERROR);
         WorkerLinkCntUpdate(workIndex);
         return ACC_ERROR;
     }
 
     if (newLinkHandle_ == nullptr) {
         LOG_ERROR("NewLinkHandler not set, refuse the link from " << newLink->ShortName());
+        SendConnResp(newLink, ACC_ERROR);
         WorkerLinkCntUpdate(workIndex);
         return ACC_INVALID_PARAM;
     }
     result = newLinkHandle_(req, newLink.Get());
     if (UNLIKELY(result != ACC_OK)) {
+        SendConnResp(newLink, static_cast<int16_t>(result));
         WorkerLinkCntUpdate(workIndex);
         return result;
     }
 
-    AccConnResp resp{};
-    resp.result = 0;
-    auto sendRet = newLink->BlockSend(reinterpret_cast<void *>(&resp), sizeof(resp));
-    if (UNLIKELY(sendRet != ACC_OK)) {
-        LOG_WARN("Failed to send connect response to " << newLink->ShortName() << ", result " << sendRet);
+    result = SendConnResp(newLink, ACC_OK);
+    if (UNLIKELY(result != ACC_OK)) {
+        LOG_WARN("Failed to send connect response to " << newLink->ShortName() << ", result " << result);
+        HandleLinkBroken(newLink);
+        newLink->Close();
+        return ACC_ERROR;
     }
 
     if (!linkBlocking_) {
         newLink->EnableNonBlocking();
     }
-    {
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (!started_) {
-            LOG_WARN("The server is being destroyed or has been destroyed. can't receive new connection.");
-            WorkerLinkCntUpdate(workIndex);
-            return ACC_ERROR;
-        }
-        auto iter = connectedLinks_.find(newLink->Id());
-        if (iter != connectedLinks_.end()) {
-            LOG_ERROR("Failed to handle new connection as found duplicated link id " << newLink->Id());
-            WorkerLinkCntUpdate(workIndex);
-            return ACC_ERROR;
-        }
-
-        result = worker->AddLink(newLink, EPOLLIN | EPOLLOUT | EPOLLET);
-        if (UNLIKELY(result != ACC_OK)) {
-            WorkerLinkCntUpdate(workIndex);
-            return result;
-        }
-
-        connectedLinks_.emplace(newLink->Id(), newLink);
+    result = RegisterLink(worker, newLink);
+    if (result != ACC_OK) {
+        HandleLinkBroken(newLink);
+        newLink->Close();
+        return ACC_ERROR;
     }
+    return ACC_OK;
+}
 
+Result AccTcpServerDefault::RegisterLink(const AccTcpWorkerPtr &worker, const AccTcpLinkDefaultPtr &newLink)
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (!started_) {
+        LOG_WARN("The server is being destroyed or has been destroyed. can't receive new connection.");
+        return ACC_ERROR;
+    }
+    if (connectedLinks_.find(newLink->Id()) != connectedLinks_.end()) {
+        LOG_ERROR("Failed to handle new connection as found duplicated link id " << newLink->Id());
+        return ACC_ERROR;
+    }
+    auto result = worker->AddLink(newLink, EPOLLIN | EPOLLOUT | EPOLLET);
+    if (result != ACC_OK) {
+        return result;
+    }
+    connectedLinks_.emplace(newLink->Id(), newLink);
     return ACC_OK;
 }
 

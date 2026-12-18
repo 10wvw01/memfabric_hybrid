@@ -241,10 +241,7 @@ void AccTcpListener::ProcessNewConnection(int fd, struct sockaddr_in addressIn) 
 
     auto result = connHandler_(req, newLink.Get());
     if (result != ACC_OK) {
-        LOG_WARN("ProcessNewConnection: connHandler_ non-ok, send error resp result=" << result);
-        AccConnResp resp;
-        resp.result = static_cast<int16_t>(result);
-        (void)::send(fd, &resp, sizeof(resp), 0);
+        LOG_WARN("ProcessNewConnection: connHandler_ non-ok result=" << result << ", ipPort=" << ipPort);
         return;
     }
 }

@@ -56,6 +56,7 @@ protected:
     bool WorkerLinkLimitCheck(uint32_t workerIdx);
     void WorkerLinkCntUpdate(uint32_t workerIdx);
     Result WorkerSelect();
+    Result RegisterLink(const AccTcpWorkerPtr &worker, const AccTcpLinkDefaultPtr &newLink);
 
     Result HandleNewRequest(const AccTcpRequestContext &context);
 
