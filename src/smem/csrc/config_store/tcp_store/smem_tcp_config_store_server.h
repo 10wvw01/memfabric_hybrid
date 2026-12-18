@@ -161,6 +161,7 @@ private:
 
     Result ReceiveMessageHandler(const ock::acc::AccTcpRequestContext &context) noexcept;
     Result LinkConnectedHandler(const ock::acc::AccConnReq &req, const ock::acc::AccTcpLinkComplexPtr &link) noexcept;
+    void DisconnectRankLink(uint32_t rankId) noexcept;
     Result LinkBrokenHandler(const ock::acc::AccTcpLinkComplexPtr &link) noexcept;
     Result LinkBrokenHandler(uint32_t linkId, BrokenReason reason) noexcept;
 

@@ -43,14 +43,25 @@ class GmGroupManagerTest : public ::testing::Test {
 protected:
     SmRef<SmemGroupManagerServer> gm_;
     int sendResult_{0};
-    int sendCallCount_{0};
+    int sendCallCount_{0};                                       // 发送回调被实际调用的次数
+    std::map<int8_t, int> sendCountByOp_;                        // ControlOp -> 发送次数
+    std::vector<uint32_t> queryTargets_;                         // 收到 QUERY 的目标 rank
+    std::vector<std::pair<uint32_t, SmemMessage>> sentMessages_; // (目标 rank, 消息)，供解析载荷
+    std::vector<uint32_t> isolatedRanks_;                        // 超时隔离回调收到的 rank
 
     SmemGroupCommandSender MakeSender()
     {
         return [this](uint32_t targetRankId, const std::vector<uint8_t> &data) -> int {
-            (void)targetRankId;
-            (void)data;
-            sendCallCount_++;
+            SmemMessage msg;
+            (void)SmemMessagePacker::Unpack(data.data(), data.size(), msg);
+            const int8_t op = SmemMessage::GetControlOp(msg);
+            ++sendCallCount_;
+            sendCountByOp_[op]++;
+            if (op != CONTROL_QUERY_LINK_STATE) {
+                sentMessages_.emplace_back(targetRankId, msg);
+            } else {
+                queryTargets_.push_back(targetRankId);
+            }
             return sendResult_;
         };
     }
@@ -59,6 +70,9 @@ protected:
     {
         sendResult_ = 0;
         sendCallCount_ = 0;
+        sendCountByOp_.clear();
+        queryTargets_.clear();
+        sentMessages_.clear();
         gm_ = SmMakeRef<SmemGroupManagerServer>(MakeSender(), K_RANK_COUNT);
         ASSERT_NE(gm_, nullptr);
     }
@@ -395,6 +409,31 @@ TEST_F(GmGroupManagerTest, OnLinkBroken_LeavingRankBecomesIdle)
     EXPECT_EQ(GetRank(1), RANK_IDLE);
 }
 
+TEST_F(GmGroupManagerTest, OnLinkBroken_PendingConfirmRankDropsIsolateRecord)
+{
+    gm_->SetOnRankIsolateCallback([this](uint32_t rankId) { isolatedRanks_.push_back(rankId); });
+
+    /* 待确认 rank（IDLE + recovering）断开后必须清掉超时记录，否则同 rank 以首次连接回来时会被旧记录到期隔离 */
+    gm_->MarkRankReconnected(1);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+    EXPECT_EQ(gm_->recoveringRanks_.count(1), 1U);
+    gm_->recoveringRanks_[1] -= std::chrono::seconds(kPendingConfirmTimeoutS);
+
+    gm_->OnLinkBroken(1);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+    EXPECT_EQ(gm_->recoveringRanks_.count(1), 0U);
+
+    gm_->IsolateTimedOutPendingRanks();
+    EXPECT_TRUE(isolatedRanks_.empty());
+
+    /* 同进程再次重连仍会重新登记，且从新时刻起算，不会被立即隔离 */
+    gm_->MarkRankReconnected(1);
+    EXPECT_EQ(gm_->recoveringRanks_.count(1), 1U);
+    isolatedRanks_.clear();
+    gm_->IsolateTimedOutPendingRanks();
+    EXPECT_TRUE(isolatedRanks_.empty());
+}
+
 TEST_F(GmGroupManagerTest, CheckInReconnected_PromotesToActiveAndQueriesLinkState)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
@@ -431,12 +470,11 @@ TEST_F(GmGroupManagerTest, MarkRankReconnected_NonIdleStateSkips)
 TEST_F(GmGroupManagerTest, CheckIn_TransOverridesNonIdleState)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
-    /* Simulate a reconnect having promoted rank 1 to ACTIVE (stale w.r.t. a
-       fresh Trans entry) */
+    /* Simulate a reconnect having left rank 1 in pending (IDLE, base empty) */
     gm_->MarkRankReconnected(1);
-    EXPECT_EQ(GetRank(1), RANK_ACTIVE);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
 
-    /* A Trans JOINREQ overrides the stale ACTIVE state and re-joins cleanly */
+    /* A Trans JOINREQ clears the pending record and re-joins cleanly */
     EXPECT_EQ(gm_->CheckIn(MakeInfo(1, SMEM_RANK_PROTOCOL_TRANS)), 0);
     EXPECT_EQ(GetRank(1), RANK_CHECKED_IN);
 
@@ -589,27 +627,124 @@ TEST_F(GroupManagerTest, MultipleCheckoutAndCheckin_ResetRankStateClearsLinks)
     EXPECT_EQ(GetLink(0, 1), LINK_EXCHANGING);
 }
 
-TEST_F(GmGroupManagerTest, MarkRankReconnected_RankIdle_SetsActiveAndEnqueuesQuery)
+TEST_F(GmGroupManagerTest, MarkRankReconnected_EmptyBaseKeepsIdleAndPending)
 {
     EXPECT_EQ(GetRank(0), RANK_IDLE);
 
+    /* base 为空的重连 rank 保持 IDLE，只记 pending，不对外声称 ACTIVE、不入队查询 */
     gm_->MarkRankReconnected(0);
-    EXPECT_EQ(GetRank(0), RANK_ACTIVE);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+    EXPECT_EQ(sendCallCount_, 0);
 
+    /* Second call on IDLE+pending rank → 不重复入队，状态仍 IDLE */
     gm_->MarkRankReconnected(0);
-    EXPECT_EQ(GetRank(0), RANK_ACTIVE);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
 }
 
-TEST_F(GmGroupManagerTest, MarkRankReconnected_WithPeers_StaysActive)
+TEST_F(GmGroupManagerTest, MarkRankReconnected_WithPeers_KeepsIdleAndPending)
 {
     ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
     ASSERT_EQ(gm_->CheckIn(MakeInfo(1)), 0);
 
+    /* Reset rank 0 to IDLE via Checkout (清空 base) */
     ASSERT_EQ(gm_->Checkout(0), 0);
     EXPECT_EQ(GetRank(0), RANK_IDLE);
 
+    /* MarkReconnected → base 为空，保持 IDLE + pending，不产生 QUERY_LINK_STATE 任务 */
     gm_->MarkRankReconnected(0);
-    EXPECT_EQ(GetRank(0), RANK_ACTIVE);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+    EXPECT_EQ(sendCallCount_, 0);
+
+    /* 首次有效 LNKSRSP 上报后登记为 CHECKED_IN；不在上报时建链，链路由 RetryIdleLinks 周期拉起 */
+    gm_->OnLinkStateResponse(MakeInfo(0), {}, 0);
+    EXPECT_EQ(GetRank(0), RANK_CHECKED_IN);
+    EXPECT_EQ(GetLink(0, 1), LINK_IDLE);
+    EXPECT_EQ(GetLink(1, 0), LINK_IDLE);
+}
+
+TEST_F(GmGroupManagerTest, MarkRankReconnected_EmptyBase_SendsQueryOnce)
+{
+    /* base 为空的重连：保持 IDLE，入队一次 QUERY 让客户端回带 base */
+    gm_->MarkRankReconnected(0);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+
+    gm_->Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
+    gm_->Stop();
+    EXPECT_GT(sendCallCount_, 0);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+}
+
+TEST_F(GmGroupManagerTest, PendingRankIsInvisibleToCheckIn)
+{
+    /* pending rank 保持 IDLE，CheckIn 新成员时不应把它选为建链对端 */
+    gm_->MarkRankReconnected(1);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+
+    ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
+    EXPECT_EQ(GetLink(0, 1), LINK_IDLE);
+    EXPECT_EQ(GetLink(1, 0), LINK_IDLE);
+}
+
+TEST_F(GmGroupManagerTest, IdleRankRegistersOnValidBase)
+{
+    /* IDLE 的 rank 收到有效 base 即登记为 CHECKED_IN（base 回填即确认） */
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+    gm_->OnLinkStateResponse(MakeInfo(0), {}, 0);
+    EXPECT_EQ(GetRank(0), RANK_CHECKED_IN);
+}
+
+TEST_F(GmGroupManagerTest, PendingRankExcludedFromAddPayloadOnCheckIn)
+{
+    /* TC-R1-K8S-01/02：base 为空的重连 rank 在待确认期间不得进入新成员的 ADD 载荷。
+       修复前该 rank 被置 ACTIVE，CheckIn 会为双方各生成一条 ADD，其中一条携带空 base；
+       修复后 peer 循环只看 ACTIVE/CHECKED_IN，待确认 rank 不产生任何 ADD。 */
+    gm_->MarkRankReconnected(1);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+
+    ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
+    gm_->Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
+    gm_->Stop();
+
+    EXPECT_EQ(sendCountByOp_[CONTROL_ADD_TO_WHITELIST], 0);
+    EXPECT_EQ(queryTargets_, (std::vector<uint32_t>{1}));
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+    EXPECT_EQ(GetLink(0, 1), LINK_IDLE);
+    EXPECT_EQ(GetLink(1, 0), LINK_IDLE);
+}
+
+TEST_F(GmGroupManagerTest, ConfirmedPeerAppearsInAddPayloadWithNonEmptyBase)
+{
+    /* TC-R1-K8S-03 延伸：base 回填后 rank 进入 CHECKED_IN，新成员 ADD 载荷里它的 base 必须非空，
+       即“ACTIVE/CHECKED_IN 的 rank 一定带非空 base”这一不变式在报文层成立。 */
+    gm_->MarkRankReconnected(1);
+    ASSERT_EQ(GetRank(1), RANK_IDLE);
+    gm_->OnLinkStateResponse(MakeInfo(1), {}, 0);
+    ASSERT_EQ(GetRank(1), RANK_CHECKED_IN);
+
+    ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
+    gm_->Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(K_WAIT_MS));
+    gm_->Stop();
+
+    bool peerSeen = false;
+    for (const auto &[targetRankId, msg] : sentMessages_) {
+        if (targetRankId != 0 || SmemMessage::GetControlOp(msg) != CONTROL_ADD_TO_WHITELIST) {
+            continue;
+        }
+        uint32_t srcRankId = 0;
+        std::vector<RankFullInfo> peers;
+        ASSERT_GT(SmemMessage::UnpackAddToWhitelist(msg, srcRankId, peers), 0);
+        for (const auto &peer : peers) {
+            if (peer.rankId != 1) {
+                continue;
+            }
+            peerSeen = true;
+            EXPECT_FALSE(peer.baseInfo.empty());
+        }
+    }
+    EXPECT_TRUE(peerSeen);
 }
 
 TEST_F(GmGroupManagerTest, QueryLinkStates_CallsControllerForAliveRanks)
@@ -970,7 +1105,7 @@ TEST_F(GmGroupManagerTest, PeriodicProbesFollowRecoveredProviderMetadata)
     gm_->MarkRankReconnected(0);
     gm_->MarkRankReconnected(1);
     gm_->SetSendFunc(MakeSender());
-    gm_->SetRankRole(1, SMEM_GROUP_RANK_ROLE_PROXY);
+    gm_->OnLinkStateResponse(MakeInfoWithRole(1, SMEM_GROUP_RANK_ROLE_PROXY), {}, 0);
     auto info = MakeInfoWithRole(0, SMEM_GROUP_RANK_ROLE_PROVIDER);
     mf::HostExportInfo exported{};
     exported.memSegType = mf::HYBM_DRAM_PROVIDER;
@@ -995,14 +1130,18 @@ TEST_F(GmGroupManagerTest, PeriodicProbesFollowRecoveredProviderMetadata)
 
 TEST_F(GmGroupManagerTest, OnLinkStateResponse_BackfillsRoleFromPeer)
 {
-    /* 非 etcd 模式下 meta 重启：rank 以 rec:1 重连（不发 JOINREQ），角色只能靠
-       LNKSRSP 回带；回填后剪枝判定必须立即生效。 */
+    /* 非 etcd 模式下 meta 重启：rank 以 rec:1 重连（不发 JOINREQ），base 为空，
+       先保持 IDLE + pending；角色只能靠 LNKSRSP 回带，回填后剪枝判定必须立即生效。 */
     gm_->MarkRankReconnected(0);
     gm_->MarkRankReconnected(1);
-    gm_->SetRankRole(0, SMEM_GROUP_RANK_ROLE_PROXY);
-    EXPECT_EQ(GetRank(0), RANK_ACTIVE);
-    EXPECT_EQ(GetRank(1), RANK_ACTIVE);
+    EXPECT_EQ(GetRank(0), RANK_IDLE);
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
     EXPECT_EQ(gm_->GetRankRole(1), SMEM_GROUP_RANK_ROLE_UNKNOWN);
+
+    /* rank0 先确认登记为 PROXY，作为 rank1 的剪枝对端 */
+    gm_->OnLinkStateResponse(MakeInfoWithRole(0, SMEM_GROUP_RANK_ROLE_PROXY), {}, 0);
+    EXPECT_EQ(GetRank(0), RANK_CHECKED_IN);
+    EXPECT_EQ(gm_->GetRankRole(0), SMEM_GROUP_RANK_ROLE_PROXY);
 
     RankFullInfo info = MakeInfoWithRole(1, SMEM_GROUP_RANK_ROLE_PROXY);
     LinkStateEntry e;
@@ -1010,9 +1149,47 @@ TEST_F(GmGroupManagerTest, OnLinkStateResponse_BackfillsRoleFromPeer)
     e.state = static_cast<uint8_t>(LINK_CONNECTED);
     gm_->OnLinkStateResponse(info, {e}, 0);
 
+    /* 首次有效上报：rank1 登记为 CHECKED_IN，角色回填为 PROXY */
+    EXPECT_EQ(GetRank(1), RANK_CHECKED_IN);
     EXPECT_EQ(gm_->GetRankRole(1), SMEM_GROUP_RANK_ROLE_PROXY);
-    /* 角色回填后，剪枝对即便对端上报 CONNECTED 也必须被强制回 IDLE */
+    /* 角色回填后，剪枝对即便对端上报 CONNECTED 也必须被强制回 IDLE，且不建链 */
     EXPECT_EQ(GetLink(1, 0), LINK_IDLE);
+    EXPECT_EQ(GetLink(0, 1), LINK_IDLE);
+}
+
+TEST_F(GmGroupManagerTest, StaleFilterPassesPendingConfirmRank)
+{
+    /* 适配1：待确认 rank 的状态是 IDLE，其 LNKSRSP 不能被 stale 过滤按状态丢弃，否则 base 永远回填不了。
+       standalone=true 且已登记同 reqId 的查询，使条件2 放行，只剩条件1 需靠待确认集合放行。 */
+    gm_->providerRanks_.insert(0);
+    gm_->rankRole_[1] = SMEM_GROUP_RANK_ROLE_PROVIDER;
+    gm_->recoveringRanks_[1] = std::chrono::steady_clock::now();
+    gm_->pendingLinkQueries_[1] = {999U, false, std::chrono::steady_clock::now()};
+
+    /* 条件2（reqId 防过期）原封不动：reqId 不匹配的响应仍按 stale 丢弃 */
+    gm_->OnLinkStateResponse(MakeInfoWithRole(1, SMEM_GROUP_RANK_ROLE_PROVIDER), {}, 998U);
+    EXPECT_TRUE(gm_->rankBase_[1].empty());
+    EXPECT_EQ(GetRank(1), RANK_IDLE);
+
+    RankFullInfo info = MakeInfoWithRole(1, SMEM_GROUP_RANK_ROLE_PROVIDER);
+    gm_->OnLinkStateResponse(info, {}, 999U);
+    EXPECT_EQ(gm_->rankBase_[1], info.baseInfo);
+    EXPECT_EQ(GetRank(1), RANK_CHECKED_IN);
+    EXPECT_EQ(gm_->recoveringRanks_.count(1), 0U);
+}
+
+TEST_F(GmGroupManagerTest, QueryGatePassesPendingConfirmRank)
+{
+    /* 适配2：待确认 rank 的状态是 IDLE，其恢复 QUERY 不能被状态门控吞掉，否则客户端永远不会回 LNKSRSP */
+    gm_->recoveringRanks_[1] = std::chrono::steady_clock::now();
+
+    EXPECT_EQ(gm_->SendBatchQueryLinkState(1, 1U), 0);
+    EXPECT_EQ(sendCallCount_, 1);
+    EXPECT_EQ(queryTargets_, (std::vector<uint32_t>{1}));
+
+    /* 门控对非待确认的 IDLE rank 仍然生效 */
+    EXPECT_EQ(gm_->SendBatchQueryLinkState(K_RANK_TWO, 1U), 0);
+    EXPECT_EQ(sendCallCount_, 1);
 }
 
 } // namespace smem

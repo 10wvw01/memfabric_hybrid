@@ -41,6 +41,8 @@ inline constexpr uint32_t SMEM_RANK_MAX = 1024U;
 inline constexpr uint32_t kDefaultLinkRetryTimeoutS = 2U;
 inline constexpr uint32_t LINK_QUERY_MAX_RETRIES = 10U;
 
+inline constexpr uint32_t kPendingConfirmTimeoutS = 60U;
+
 namespace smem {
 
 using StoreBackendPtr = SmRef<ConfigStoreBackend>;
@@ -131,7 +133,9 @@ public:
     }
 
     int CheckIn(const RankFullInfo &info, uint64_t reqId = 0) noexcept;
-    int ProcessExtendMemory(uint32_t rankId, const MultiBytes &additionalSlices, uint64_t reqId = 0) noexcept;
+    // externalSnapshot 非空时返回追加后的全量 external 切片，供 etcd 写穿透使用。
+    int ProcessExtendMemory(uint32_t rankId, const MultiBytes &additionalSlices, uint64_t reqId = 0,
+                            MultiBytes *externalSnapshot = nullptr) noexcept;
     int Checkout(uint32_t rankId, uint64_t reqId = 0, const std::string &reason = "client-leavreq") noexcept;
 
     std::vector<uint32_t> GetAliveRanks() const noexcept;
@@ -263,6 +267,13 @@ public:
         onStateChange_ = std::move(cb);
     }
 
+    using RankIsolateCallback = std::function<void(uint32_t)>;
+    // 回调在 mutex_ 之外执行。
+    void SetOnRankIsolateCallback(RankIsolateCallback cb) noexcept
+    {
+        onRankIsolate_ = std::move(cb);
+    }
+
     void Start() noexcept;
     void Stop() noexcept;
 
@@ -293,9 +304,13 @@ private:
     // 统一建链判定：PROXY<->PROXY 不建；其余按节点拓扑过滤协议层并要求两端层对齐。
     [[nodiscard]] bool ShouldLink(uint32_t src, uint32_t dst) const noexcept;
     void UpdateRankLinkInfoLocked(uint32_t rankId, const RankFullInfo &info) noexcept;
+    [[nodiscard]] bool IsStaleLinkStateResponseLocked(const RankFullInfo &rankInfo, bool matched) const noexcept;
+    void RegisterReportedRankLocked(uint32_t rankId) noexcept;
+    void ClearRankTransientLocked(uint32_t rankId) noexcept;
     void AddActiveLink(size_t idx) noexcept;
     void RemoveActiveLinksForRank(uint32_t rankId) noexcept;
     void DrivePendingTransitions() noexcept;
+    void IsolateTimedOutPendingRanks() noexcept;
     void ResetRankState(uint32_t rankId, std::vector<uint32_t> &connectedPeers) noexcept;
 
     bool ShouldDegradeLink(LinkTransition &tr, size_t idx) noexcept;
@@ -336,11 +351,13 @@ private:
         bool periodicQuery{false};
     };
 
+    void CollectPeriodicLinkQueriesLocked(std::vector<SendTask> &queryJobs, std::chrono::steady_clock::time_point now);
     void ProcessBatch(const std::vector<SendTask> &tasks) noexcept;
     int SendBatchGroup(uint32_t srcRank, SendOp op, const std::vector<const SendTask *> &group) noexcept;
     int SendBatchAddRemove(uint32_t srcRank, SendOp op, const std::vector<const SendTask *> &group,
                            uint64_t reqId) noexcept;
     int SendBatchEstablish(uint32_t srcRank, const std::vector<const SendTask *> &group, uint64_t reqId) noexcept;
+    [[nodiscard]] bool CanQueryLinkStateLocked(uint32_t rankId) const noexcept;
     int SendBatchQueryLinkState(uint32_t srcRank, uint64_t requestId, bool periodic = false) noexcept;
     void UpdateLinksAfterBatch(const std::vector<const SendTask *> &group, int overallRet) noexcept;
     void EnqueueSend(const SendTask &task) noexcept;
@@ -354,6 +371,7 @@ private:
     mutable std::mutex mutex_;
     SmemGroupCommandSender sender_;
     StateChangeCallback onStateChange_;       // fired after Promote/OnControlAck
+    RankIsolateCallback onRankIsolate_;       // fired when a pending rank is abandoned after timeout
     std::vector<RankState> states_;           // index = rankId, fixed size after construction
     std::vector<LinkState> links_;            // row-major: [src * maxRanks_ + dst]
     std::vector<LinkTransition> transitions_; // parallel to links_, tracks timestamp & retry
@@ -367,6 +385,8 @@ private:
     std::vector<bool> isActiveLink_;  // parallel to links_, marks presence in activeLinks_
     std::vector<size_t> activeLinks_; // current non-stable link indices for O(1) scan
     std::unordered_set<uint32_t> aliveRanks_;
+    // 在集合中表示 base 尚未确认：状态保持 IDLE，不参与 ADD/晋升/重试
+    std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> recoveringRanks_;
     uint32_t maxRanks_;
     uint32_t linkRetryTimeoutS_{kDefaultLinkRetryTimeoutS};
     std::chrono::steady_clock::time_point lastIdleRetryTime_{};

@@ -16,6 +16,7 @@
 #include <atomic>
 #include <functional>
 #include <future>
+#include <map>
 #include <sstream>
 #include <thread>
 
@@ -72,6 +73,10 @@ public:
 
     /* 记录被删除的 key，用于断言持久化存活名单是否被误删 */
     std::vector<std::string> deletedKeys;
+    /* 记录每个 key 最近一次写入的内容，用于断言存活名单写入值 */
+    std::map<std::string, std::vector<uint8_t>> lastPutValue;
+    /* 写入次数，用于断言扩容写穿透是否真的尝试落盘（含失败重试） */
+    int putCallCount = 0;
 
     std::string BackendName() const noexcept override
     {
@@ -95,9 +100,9 @@ public:
 
     StoreErrorCode Put(const std::string &key, const std::vector<uint8_t> &value, int64_t ttl) noexcept override
     {
-        (void)key;
-        (void)value;
         (void)ttl;
+        ++putCallCount;
+        lastPutValue[key] = value;
         return putResult;
     }
 
@@ -720,6 +725,9 @@ TEST_F(AccStoreServerTest, ReconnectPersistFailureLeavesRankAvailableForRetry)
     EXPECT_TRUE(server->linkRankMap_.empty());
     EXPECT_EQ(server->groupManager_->GetStates()[K_RANK_TWO], RANK_IDLE);
     mock->putResult = SUCCESS;
+    /* 1.3 起 base 为空的重连 rank 保持 IDLE 待确认（!1882）；本用例验证的是落盘失败后 rank 仍可重试并激活，
+       因此按"本进程内已收到过该 rank 有效上报"的场景预置非空 base，走 ACTIVE 路径 */
+    server->groupManager_->rankBase_[K_RANK_TWO] = {Bytes{1}};
     ock::acc::AccTcpLinkComplexPtr accepted = new ock::acc::AccTcpLinkComplexDefault(-1, "127.0.0.1:0", 1U);
 
     ASSERT_EQ(server->LinkConnectedHandler(request, accepted), SM_OK);
@@ -1010,6 +1018,168 @@ TEST_F(AccStoreServerTest, ClusterStatusCApiEmptySemantics)
         EXPECT_EQ(ret, SMEM_NOT_EXIST);
         EXPECT_EQ(std::string(buf, len), "[]");
     }
+}
+
+/* ================================================================== */
+/*  记录1：待确认 60s 超时隔离（服务端执行断链 + 存活名单清理）        */
+/* ================================================================== */
+
+TEST_F(AccStoreServerTest, PendingTimeoutDisconnectsRankAndCleansAliveSet)
+{
+    /* 用例十六：隔离回调已注册，超时后断开对应 rank 的链路并清理存活名单 */
+    auto *distRaw = new MockBackend();
+    distRaw->isDistributed = true;
+    distRaw->initResult = SUCCESS;
+    StoreBackendPtr distBackend(distRaw);
+    AccStoreServerPtr server = SmMakeRef<AccStoreServer>("127.0.0.1", 0, K_WORLD_SIZE, distBackend, true);
+    ASSERT_TRUE(server != nullptr);
+    server->state_.store(SS_NORMAL);
+
+    /* 模拟 rank1 已连接且处于待确认；rank0 正常存活 */
+    ock::acc::AccTcpLinkComplexPtr link = new ock::acc::AccTcpLinkComplexDefault(-1, "127.0.0.1:0", 0U);
+    server->rankLinks_[1] = link;
+    server->linkRankMap_[link->Id()] = 1;
+    server->aliveRankSet_ = {0, 1};
+
+    auto &gm = *server->groupManager_.Get();
+    gm.states_[1] = RANK_IDLE;
+    gm.recoveringRanks_[1] = std::chrono::steady_clock::now() - std::chrono::seconds(61);
+
+    server->groupManager_->DrivePendingTransitions();
+
+    EXPECT_EQ(server->rankLinks_.count(1), 0U);
+    EXPECT_EQ(server->aliveRankSet_.count(1), 0U);
+    EXPECT_EQ(server->aliveRankSet_.count(0), 1U);
+    EXPECT_EQ(server->linkRankMap_.count(link->Id()), 0U);
+    EXPECT_EQ(gm.recoveringRanks_.count(1), 0U);
+}
+
+TEST_F(AccStoreServerTest, PendingTimeoutMissingLinkReturnsSafely)
+{
+    /* 用例十七：隔离时链路已不存在，DisconnectRankLink 直接返回，不影响其他 rank */
+    auto *distRaw = new MockBackend();
+    distRaw->isDistributed = true;
+    distRaw->initResult = SUCCESS;
+    StoreBackendPtr distBackend(distRaw);
+    AccStoreServerPtr server = SmMakeRef<AccStoreServer>("127.0.0.1", 0, K_WORLD_SIZE, distBackend, true);
+    ASSERT_TRUE(server != nullptr);
+    server->state_.store(SS_NORMAL);
+
+    ock::acc::AccTcpLinkComplexPtr link0 = new ock::acc::AccTcpLinkComplexDefault(-1, "127.0.0.1:0", 0U);
+    server->rankLinks_[0] = link0;
+    server->linkRankMap_[link0->Id()] = 0;
+    server->aliveRankSet_ = {0};
+
+    auto &gm = *server->groupManager_.Get();
+    gm.recoveringRanks_[1] = std::chrono::steady_clock::now() - std::chrono::seconds(61);
+
+    server->groupManager_->DrivePendingTransitions();
+
+    EXPECT_EQ(server->rankLinks_.count(0), 1U);
+    EXPECT_EQ(server->aliveRankSet_, (std::unordered_set<uint32_t>{0}));
+}
+
+TEST_F(AccStoreServerTest, PendingTimeoutPersistsAliveRanksExcludingIsolatedRank)
+{
+    /* 用例十八：隔离不删除已持久化存活名单中的其他 rank，写回值去掉被隔离的 rank1 */
+    auto *distRaw = new MockBackend();
+    distRaw->isDistributed = true;
+    distRaw->initResult = SUCCESS;
+    StoreBackendPtr distBackend(distRaw);
+    AccStoreServerPtr server = SmMakeRef<AccStoreServer>("127.0.0.1", 0, K_WORLD_SIZE, distBackend, true);
+    ASSERT_TRUE(server != nullptr);
+    server->state_.store(SS_NORMAL);
+
+    ock::acc::AccTcpLinkComplexPtr link = new ock::acc::AccTcpLinkComplexDefault(-1, "127.0.0.1:0", 0U);
+    server->rankLinks_[1] = link;
+    server->linkRankMap_[link->Id()] = 1;
+    server->aliveRankSet_ = {0, 1};
+
+    auto &gm = *server->groupManager_.Get();
+    gm.states_[1] = RANK_IDLE;
+    gm.recoveringRanks_[1] = std::chrono::steady_clock::now() - std::chrono::seconds(61);
+
+    server->groupManager_->DrivePendingTransitions();
+
+    EXPECT_EQ(server->aliveRankSet_, (std::unordered_set<uint32_t>{0}));
+    /* 存活名单按"逗号分隔十进制 rank"编码（PersistAliveRankIds），应为 "0" */
+    auto it = distRaw->lastPutValue.find(KEY_ALIVE_RANK_LIST);
+    ASSERT_NE(it, distRaw->lastPutValue.end());
+    const std::string encoded(it->second.begin(), it->second.end());
+    EXPECT_EQ(encoded, "0");
+}
+
+/* 构造发往 HandleControlExtendMemory 的请求上下文（回包链路不可用，仅驱动处理逻辑） */
+static ock::acc::AccTcpRequestContext MakeControlContext(uint32_t seqNo)
+{
+    ock::acc::AccMsgHeader header(0, 0, seqNo);
+    auto data = ock::acc::AccDataBuffer::Create(reinterpret_cast<const void *>("x"), 1U);
+    ock::acc::AccTcpLinkComplexPtr link = new ock::acc::AccTcpLinkComplexDefault(-1, "127.0.0.1:0", 0U);
+    return ock::acc::AccTcpRequestContext(header, data, link);
+}
+
+static uint64_t DecodeExtSliceCount(const std::vector<uint8_t> &value)
+{
+    uint64_t count = 0;
+    if (value.size() < sizeof(uint64_t)) {
+        return 0;
+    }
+    std::copy_n(value.begin(), sizeof(uint64_t), reinterpret_cast<uint8_t *>(&count));
+    return count;
+}
+
+TEST_F(AccStoreServerTest, ExtendMemoryPersistsFullExternalToEtcd)
+{
+    /* TC-R1-ETCD-01：扩容成功后 etcd 里的 ext 必须是扩容后的全量切片（C7a 写穿透） */
+    auto *distRaw = new MockBackend();
+    distRaw->isDistributed = true;
+    StoreBackendPtr distBackend(distRaw);
+    AccStoreServerPtr server = SmMakeRef<AccStoreServer>("127.0.0.1", 0, K_WORLD_SIZE, distBackend, true);
+    ASSERT_TRUE(server != nullptr);
+
+    RankFullInfo info;
+    info.rankId = 1;
+    info.baseInfo = {'b'};
+    info.externalInfo.push_back(Bytes{1});
+    ASSERT_EQ(server->groupManager_->CheckIn(info), 0);
+    auto &gm = *server->groupManager_.Get();
+    gm.states_[1] = RANK_ACTIVE;
+
+    distRaw->lastPutValue.clear();
+    SmemMessage request = SmemMessage::PackExtendMemory(1, MultiBytes{Bytes{2}, Bytes{3}});
+    ock::acc::AccTcpRequestContext ctx = MakeControlContext(100U);
+    EXPECT_EQ(server->HandleControlExtendMemory(ctx, request), SM_OK);
+
+    auto it = distRaw->lastPutValue.find("/memfabric_hybrid/group_manager/ranks/1/ext");
+    ASSERT_NE(it, distRaw->lastPutValue.end());
+    EXPECT_EQ(DecodeExtSliceCount(it->second), 3U);
+    EXPECT_EQ(gm.rankExternal_[1].size(), 3U);
+}
+
+TEST_F(AccStoreServerTest, ExtendMemoryNotBlockedWhenEtcdPersistFails)
+{
+    /* TC-R1-ETCD-02：etcd 写失败不阻塞扩容——扩容仍返回成功、内存已完成追加，写侧按重试策略尝试落盘 */
+    auto *distRaw = new MockBackend();
+    distRaw->isDistributed = true;
+    distRaw->putResult = ERROR;
+    StoreBackendPtr distBackend(distRaw);
+    AccStoreServerPtr server = SmMakeRef<AccStoreServer>("127.0.0.1", 0, K_WORLD_SIZE, distBackend, true);
+    ASSERT_TRUE(server != nullptr);
+
+    RankFullInfo info;
+    info.rankId = 1;
+    info.baseInfo = {'b'};
+    info.externalInfo.push_back(Bytes{1});
+    ASSERT_EQ(server->groupManager_->CheckIn(info), 0);
+    auto &gm = *server->groupManager_.Get();
+    gm.states_[1] = RANK_ACTIVE;
+
+    distRaw->putCallCount = 0;
+    SmemMessage request = SmemMessage::PackExtendMemory(1, MultiBytes{Bytes{2}});
+    ock::acc::AccTcpRequestContext ctx = MakeControlContext(101U);
+    EXPECT_EQ(server->HandleControlExtendMemory(ctx, request), SM_OK);
+    EXPECT_EQ(gm.rankExternal_[1].size(), 2U);
+    EXPECT_GE(distRaw->putCallCount, 1);
 }
 
 } // namespace smem

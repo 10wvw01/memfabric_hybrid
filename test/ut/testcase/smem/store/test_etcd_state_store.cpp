@@ -474,5 +474,31 @@ TEST_F(EtcdStateStoreTest, RecoverDiscardsLinksWhenServerMatrixStrideDiffers)
     EXPECT_EQ(server->GetLinks(), std::vector<LinkState>(K_MAX_RANKS * K_MAX_RANKS, LINK_IDLE));
 }
 
+/* ================================================================== */
+/*  记录1：扩容写回 etcd（写入格式往返 + 写失败重试）                  */
+/* ================================================================== */
+
+TEST_F(EtcdStateStoreTest, PersistRankExternalRoundTripIncludesEmptySlice)
+{
+    /* 用例二十一：PersistRankExternal 写入的内容能被 LoadRankExternal 原样读回（含空切片） */
+    std::vector<Bytes> written = {Bytes{1, 2}, Bytes{3}, Bytes{}};
+    EXPECT_EQ(store_->PersistRankExternal(5U, written), SUCCESS);
+    ASSERT_EQ(backend_->putKeys.size(), 1U);
+    EXPECT_EQ(backend_->putKeys[0], "/memfabric_hybrid/group_manager/ranks/5/ext");
+
+    std::vector<Bytes> loaded;
+    ASSERT_EQ(store_->LoadRankExternal(5U, loaded), SUCCESS);
+    EXPECT_EQ(loaded, written);
+}
+
+TEST_F(EtcdStateStoreTest, PersistRankExternalPutFailureRetriesAndReturnsError)
+{
+    /* 用例二十二：etcd 写失败重试 3 次后返回错误码，不抛异常 */
+    backend_->putResult = ERROR;
+    std::vector<Bytes> written = {Bytes{1}};
+    EXPECT_NE(store_->PersistRankExternal(5U, written), SUCCESS);
+    EXPECT_EQ(backend_->putCallCount, 3);
+}
+
 } // namespace smem
 } // namespace ock

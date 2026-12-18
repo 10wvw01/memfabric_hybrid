@@ -78,6 +78,7 @@ AccStoreServer::AccStoreServer(std::string ip, uint16_t port, uint32_t worldSize
     sender_ = sendFunc;
     groupManager_ = SmMakeRef<SmemGroupManagerServer>(
         sendFunc, worldSize_, ParseLinkRetryTimeoutS(mf::env::MF_CONFIG_STORE_LINK_RETRY_TIMEOUT_S));
+    groupManager_->SetOnRankIsolateCallback([this](uint32_t rankId) { DisconnectRankLink(rankId); });
     if (backend_ != nullptr && backend_->IsDistributed()) {
         etcdStore_ = std::make_unique<EtcdStateStore>(backend_);
         groupManager_->SetOnStateChangeCallback([this]() {
@@ -114,6 +115,7 @@ AccStoreServer::AccStoreServer(std::string ip, uint16_t port, SmemGroupManagerSe
     };
     sender_ = sendFunc;
     groupManager_->SetSendFunc(sender_);
+    groupManager_->SetOnRankIsolateCallback([this](uint32_t rankId) { DisconnectRankLink(rankId); });
     if (backend_ != nullptr && backend_->IsDistributed()) {
         etcdStore_ = std::make_unique<EtcdStateStore>(backend_);
         groupManager_->SetOnStateChangeCallback([this]() {
@@ -393,6 +395,32 @@ Result AccStoreServer::LinkConnectedHandler(const ock::acc::AccConnReq &req,
         UpdateRecoverState(srcState);
     }
     return SM_OK;
+}
+
+void AccStoreServer::DisconnectRankLink(uint32_t rankId) noexcept
+{
+    ock::acc::AccTcpLinkComplexPtr link;
+    uint32_t linkId = UINT32_MAX;
+    {
+        std::lock_guard<std::mutex> guard{storeMutex_};
+        auto it = rankLinks_.find(rankId);
+        if (it != rankLinks_.end() && it->second != nullptr) {
+            link = it->second;
+            linkId = link->Id();
+        }
+    }
+    if (link == nullptr) {
+        return;
+    }
+    STORE_LOG_WARN("pending confirm timeout, disconnect rank=" << rankId << " linkId=" << linkId);
+    // 用 TCP_BROKEN 而非 HEARTBEAT_TIMEOUT，保证存活名单落盘时不含被隔离的 rank
+    if (link->Established() && accTcpServer_ != nullptr && accTcpServer_->ReleaseLink(link) == ock::acc::ACC_OK) {
+        return;
+    }
+    if (link->Established()) {
+        link->Close();
+    }
+    LinkBrokenHandler(linkId, BrokenReason::TCP_BROKEN);
 }
 
 Result AccStoreServer::LinkBrokenHandler(const ock::acc::AccTcpLinkComplexPtr &link) noexcept
@@ -1895,11 +1923,21 @@ Result AccStoreServer::HandleControlExtendMemory(const ock::acc::AccTcpRequestCo
         ReplyWithMessage(context, StoreErrorCode::ERROR, "group manager not initialized");
         return SM_ERROR;
     }
-    int ret = groupManager_->ProcessExtendMemory(rankId, additionalSlices, request.requestId);
+    MultiBytes externalSnapshot;
+    int ret = groupManager_->ProcessExtendMemory(rankId, additionalSlices, request.requestId, &externalSnapshot);
     if (ret != 0) {
         STORE_LOG_ERROR("CONTROL ExtendMemory: ProcessExtendMemory failed for rankId: " << rankId << ", ret: " << ret);
         ReplyWithMessage(context, StoreErrorCode::ERROR, "extend memory failed");
         return SM_ERROR;
+    }
+    // 写穿 etcd；失败不阻塞扩容，只留 ERROR
+    if (etcdStore_ != nullptr) {
+        auto persistRet = etcdStore_->PersistRankExternal(rankId, externalSnapshot);
+        if (persistRet != StoreErrorCode::SUCCESS) {
+            STORE_LOG_ERROR("etcd persist rank ext failed after extend memory, rankId="
+                            << rankId << ", totalSlices=" << externalSnapshot.size()
+                            << ", addedSlices=" << additionalSlices.size() << ", ret=" << static_cast<int>(persistRet));
+        }
     }
     ReplyWithMessage(context, StoreErrorCode::SUCCESS, "extend memory success");
     return SM_OK;

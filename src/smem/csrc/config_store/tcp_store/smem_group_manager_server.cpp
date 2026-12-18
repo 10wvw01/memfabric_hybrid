@@ -213,7 +213,7 @@ int SmemGroupManagerServer::CheckIn(const RankFullInfo &info, uint64_t reqId) no
         UpdateProviderRankLocked(info.rankId);
         // 角色必须先于建链循环写入：ShouldLink 会同时读本 rank 与对端 rank 的角色和拓扑。
         rankRole_[info.rankId] = info.role;
-        pendingLinkQueries_.erase(info.rankId);
+        ClearRankTransientLocked(info.rankId);
 
         states_[info.rankId] = RANK_CHECKED_IN;
         aliveRanks_.insert(info.rankId);
@@ -255,8 +255,8 @@ int SmemGroupManagerServer::CheckIn(const RankFullInfo &info, uint64_t reqId) no
     return 0;
 }
 
-int SmemGroupManagerServer::ProcessExtendMemory(uint32_t rankId, const MultiBytes &additionalSlices,
-                                                uint64_t reqId) noexcept
+int SmemGroupManagerServer::ProcessExtendMemory(uint32_t rankId, const MultiBytes &additionalSlices, uint64_t reqId,
+                                                MultiBytes *externalSnapshot) noexcept
 {
     (void)reqId;
     std::unique_lock<std::mutex> lock(mutex_);
@@ -270,6 +270,9 @@ int SmemGroupManagerServer::ProcessExtendMemory(uint32_t rankId, const MultiByte
     }
     rankExternal_[rankId].insert(rankExternal_[rankId].end(), additionalSlices.begin(), additionalSlices.end());
     UpdateProviderRankLocked(rankId);
+    if (externalSnapshot != nullptr) {
+        *externalSnapshot = rankExternal_[rankId];
+    }
     STORE_LOG_INFO("[GM][Server][Recv] RCV rank=" << rankId << " type=EXTMEM slices=" << additionalSlices.size());
 
     if (sender_) {
@@ -293,26 +296,37 @@ void SmemGroupManagerServer::MarkRankReconnected(uint32_t rankId) noexcept
         STORE_LOG_ERROR("mark rank reconnected failed, rankId out of range: " << rankId);
         return;
     }
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (states_[rankId] != RANK_IDLE) {
-        lock.unlock();
-        STORE_LOG_WARN("mark rank:" << rankId << " reconnected, but state not idle: " << states_[rankId]);
-        return;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (states_[rankId] != RANK_IDLE) {
+            STORE_LOG_WARN("mark rank:" << rankId << " reconnected, but state not idle: " << states_[rankId]);
+            return;
+        }
+
+        if (!rankBase_[rankId].empty()) {
+            // 本进程内收到过有效上报，内存值可信
+            states_[rankId] = RANK_ACTIVE;
+            aliveRanks_.insert(rankId);
+        } else {
+            // base 为空：保持 IDLE 等客户端回带，避免空 base 扩散
+            recoveringRanks_[rankId] = std::chrono::steady_clock::now();
+        }
     }
-
-    states_[rankId] = RANK_ACTIVE;
-    aliveRanks_.insert(rankId);
-
     if (sender_) {
-        lock.unlock();
         STORE_LOG_INFO("[GM][Server][Send] rank=" << rankId << " type=QUERYREQ");
         EnqueueSend({SendOp::QUERY_LINK_STATE, rankId, 0, 0, 0, 0});
     }
 }
 
-void SmemGroupManagerServer::ResetRankState(uint32_t rankId, std::vector<uint32_t> &connectedPeers) noexcept
+void SmemGroupManagerServer::ClearRankTransientLocked(uint32_t rankId) noexcept
 {
     pendingLinkQueries_.erase(rankId);
+    recoveringRanks_.erase(rankId);
+}
+
+void SmemGroupManagerServer::ResetRankState(uint32_t rankId, std::vector<uint32_t> &connectedPeers) noexcept
+{
+    ClearRankTransientLocked(rankId);
     states_[rankId] = RANK_IDLE;
     rankBase_[rankId].clear();
     rankExternal_[rankId].clear();
@@ -464,16 +478,11 @@ void SmemGroupManagerServer::OnLinkStateResponse(const RankFullInfo &rankInfo,
     std::unique_lock<std::mutex> lock(mutex_);
     const auto query = pendingLinkQueries_.find(rankId);
     const bool matched = query != pendingLinkQueries_.end() && query->second.requestId == reqId;
-    const bool standalone = !providerRanks_.empty() && (rankRole_[rankId] == SMEM_GROUP_RANK_ROLE_PROVIDER ||
-                                                        rankRole_[rankId] == SMEM_GROUP_RANK_ROLE_PROXY);
-    const bool standaloneResponse =
-        rankInfo.role == SMEM_GROUP_RANK_ROLE_PROVIDER || rankInfo.role == SMEM_GROUP_RANK_ROLE_PROXY;
-    if ((standaloneResponse && states_[rankId] != RANK_ACTIVE && states_[rankId] != RANK_CHECKED_IN) ||
-        (standalone && !matched)) {
+    const bool periodic = matched && query->second.periodic;
+    if (IsStaleLinkStateResponseLocked(rankInfo, matched)) {
         STORE_LOG_DEBUG("ignore stale link query response, rank=" << rankId << " reqId=" << reqId);
         return;
     }
-    const bool periodic = matched && query->second.periodic;
     UpdateRankLinkInfoLocked(rankId, rankInfo);
     if (matched) {
         pendingLinkQueries_.erase(query);
@@ -496,6 +505,10 @@ void SmemGroupManagerServer::OnLinkStateResponse(const RankFullInfo &rankInfo,
         }
         return;
     }
+    if (rankInfo.baseInfo.empty()) {
+        STORE_LOG_WARN("[GM][Server][Recv] ignore empty base in LNKSRSP, rank=" << rankId);
+        return;
+    }
     rankBase_[rankId] = rankInfo.baseInfo;
     rankExternal_[rankId] = rankInfo.externalInfo;
     UpdateProviderRankLocked(rankId);
@@ -515,7 +528,7 @@ void SmemGroupManagerServer::OnLinkStateResponse(const RankFullInfo &rankInfo,
                                                                                   << RankRoleName(rankInfo.role));
         }
     }
-    aliveRanks_.insert(rankId);
+    RegisterReportedRankLocked(rankId);
     for (const auto &entry : entries) {
         if (entry.dstRankId >= maxRanks_ || aliveRanks_.find(entry.dstRankId) == aliveRanks_.end()) {
             continue;
@@ -532,6 +545,29 @@ void SmemGroupManagerServer::OnLinkStateResponse(const RankFullInfo &rankInfo,
             AddActiveLink(idx);
         }
     }
+}
+
+void SmemGroupManagerServer::RegisterReportedRankLocked(uint32_t rankId) noexcept
+{
+    aliveRanks_.insert(rankId);
+    if (states_[rankId] == RANK_IDLE) {
+        states_[rankId] = RANK_CHECKED_IN;
+        recoveringRanks_.erase(rankId);
+    }
+}
+
+bool SmemGroupManagerServer::IsStaleLinkStateResponseLocked(const RankFullInfo &rankInfo, bool matched) const noexcept
+{
+    const uint32_t rankId = rankInfo.rankId;
+    const bool standalone = !providerRanks_.empty() && (rankRole_[rankId] == SMEM_GROUP_RANK_ROLE_PROVIDER ||
+                                                        rankRole_[rankId] == SMEM_GROUP_RANK_ROLE_PROXY);
+    const bool standaloneResponse =
+        rankInfo.role == SMEM_GROUP_RANK_ROLE_PROVIDER || rankInfo.role == SMEM_GROUP_RANK_ROLE_PROXY;
+    // 待确认 rank 状态为 IDLE，按状态过滤会丢弃其回包，base 无法回填
+    const bool pendingConfirm = recoveringRanks_.count(rankId) > 0;
+    return (standaloneResponse && states_[rankId] != RANK_ACTIVE && states_[rankId] != RANK_CHECKED_IN &&
+            !pendingConfirm) ||
+           (standalone && !matched);
 }
 
 bool SmemGroupManagerServer::ShouldDegradeLink(LinkTransition &tr, size_t idx) noexcept
@@ -794,20 +830,9 @@ void SmemGroupManagerServer::DrivePendingTransitions() noexcept
         }
         PromoteCheckedInRanks(promotedToActive);
         RetryIdleLinks();
-        if (!providerRanks_.empty() && now - lastLinkQueryTime_ >= K_LINK_QUERY_INTERVAL) {
-            lastLinkQueryTime_ = now;
-            for (const auto rank : aliveRanks_) {
-                if (rankRole_[rank] != SMEM_GROUP_RANK_ROLE_PROVIDER && rankRole_[rank] != SMEM_GROUP_RANK_ROLE_PROXY) {
-                    continue;
-                }
-                SendTask task;
-                task.op = SendOp::QUERY_LINK_STATE;
-                task.srcRank = rank;
-                task.periodicQuery = true;
-                queryJobs.push_back(std::move(task));
-            }
-        }
+        CollectPeriodicLinkQueriesLocked(queryJobs, now);
     }
+    IsolateTimedOutPendingRanks();
 
     // Notify newly promoted ranks (outside lock — sender_ may block)
     for (auto r : promotedToActive) {
@@ -826,6 +851,50 @@ void SmemGroupManagerServer::DrivePendingTransitions() noexcept
     EnqueueBatchSend(std::move(queryJobs));
     EnqueueLinkJobs(jobs);
     TP_TRACE_END(TP_SMEM_GROUP_SERVER_DRIVE_TRANSITIONS, 0);
+}
+
+void SmemGroupManagerServer::CollectPeriodicLinkQueriesLocked(std::vector<SendTask> &queryJobs,
+                                                              std::chrono::steady_clock::time_point now)
+{
+    if (providerRanks_.empty() || now - lastLinkQueryTime_ < K_LINK_QUERY_INTERVAL) {
+        return;
+    }
+    lastLinkQueryTime_ = now;
+    const auto appendPeriodicQuery = [this, &queryJobs](uint32_t rank) {
+        if (rankRole_[rank] != SMEM_GROUP_RANK_ROLE_PROVIDER && rankRole_[rank] != SMEM_GROUP_RANK_ROLE_PROXY) {
+            return;
+        }
+        SendTask task;
+        task.op = SendOp::QUERY_LINK_STATE;
+        task.srcRank = rank;
+        task.periodicQuery = true;
+        queryJobs.push_back(std::move(task));
+    };
+    for (const auto rank : aliveRanks_) {
+        appendPeriodicQuery(rank);
+    }
+}
+
+void SmemGroupManagerServer::IsolateTimedOutPendingRanks() noexcept
+{
+    std::vector<uint32_t> recoveringGiveUp;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = recoveringRanks_.begin(); it != recoveringRanks_.end();) {
+            if (now - it->second < std::chrono::seconds(kPendingConfirmTimeoutS)) {
+                ++it;
+                continue;
+            }
+            recoveringGiveUp.push_back(it->first);
+            it = recoveringRanks_.erase(it);
+        }
+    }
+    for (uint32_t rankId : recoveringGiveUp) {
+        if (onRankIsolate_) {
+            onRankIsolate_(rankId);
+        }
+    }
 }
 
 /*
@@ -931,6 +1000,8 @@ void SmemGroupManagerServer::OnLinkBroken(uint32_t rankId) noexcept
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (states_[rankId] != RANK_CHECKED_IN && states_[rankId] != RANK_ACTIVE) {
+            // 待确认连接断开后同步清掉超时记录，否则同 rank 的新连接会被旧记录到期触发的隔离误断
+            ClearRankTransientLocked(rankId);
             return;
         }
         removedBaseInfo = rankBase_[rankId];
@@ -1030,11 +1101,17 @@ int SmemGroupManagerServer::SendBatchEstablish(uint32_t srcRank, const std::vect
     return sender_(srcRank, packed);
 }
 
+bool SmemGroupManagerServer::CanQueryLinkStateLocked(uint32_t rankId) const noexcept
+{
+    // 待确认 rank 的状态还是 IDLE，但其恢复用 QUERY 必须放行，否则客户端永远不会回 LNKSRSP。
+    return states_[rankId] == RANK_ACTIVE || states_[rankId] == RANK_CHECKED_IN || recoveringRanks_.count(rankId) > 0;
+}
+
 int SmemGroupManagerServer::SendBatchQueryLinkState(uint32_t srcRank, uint64_t requestId, bool periodic) noexcept
 {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (srcRank >= maxRanks_ || (states_[srcRank] != RANK_ACTIVE && states_[srcRank] != RANK_CHECKED_IN)) {
+        if (srcRank >= maxRanks_ || !CanQueryLinkStateLocked(srcRank)) {
             return 0;
         }
         if (periodic && providerRanks_.empty()) {
