@@ -798,6 +798,39 @@ TEST_F(HybmAsymmetricSegmentTest, Register_HostAliases_MixedMappingRejected)
     EXPECT_EQ(mapped.ReleaseSliceMemory(mappedSlice), BM_OK);
     EXPECT_EQ(g_halHostUnregisterCount, 1);
 }
+
+TEST_F(HybmAsymmetricSegmentTest, Register_HostOnlyAlias_ReusesMappedPoolDva)
+{
+    const auto mappedOp = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA);
+    const hybm_data_op_type hostOps[] = {HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_URMA, HYBM_DOP_TYPE_HOST_TCP,
+                                         HYBM_DOP_TYPE_HOST_SHM};
+    for (auto hostOp : hostOps) {
+        SCOPED_TRACE(static_cast<uint32_t>(hostOp));
+        auto mappedOptions = MakeOptions(mappedOp, ASCEND_910B);
+        auto aliasOptions = MakeOptions(hostOp, ASCEND_910B);
+        AsymmetricMemSegment owner(mappedOptions, TEST_ENTITY_ID);
+        AsymmetricMemSegment alias(aliasOptions, TEST_ENTITY_ID + 1);
+        InitSegmentBase(owner);
+        InitSegmentBase(alias, TEST_GVA_BASE + HYBM_LARGE_PAGE_SIZE);
+        InstallHostMappingStubs();
+        g_halHostRegisterCount = 0;
+        g_halHostUnregisterCount = 0;
+
+        MemSlicePtr ownerSlice;
+        MemSlicePtr aliasSlice;
+        ASSERT_EQ(owner.RegisterMemory(TestAddr(TEST_HOST_ADDR), TEST_SIZE, ownerSlice), BM_OK);
+        ASSERT_EQ(alias.RegisterMemory(TestAddr(TEST_HOST_ADDR), TEST_SIZE, aliasSlice), BM_OK);
+        EXPECT_EQ(g_halHostRegisterCount, 1);
+        EXPECT_EQ(HybmVaManager::GetInstance().TransformVa(TEST_HOST_ADDR, HVM_HVA, HVM_DVA), TEST_FAKE_DVA);
+
+        EXPECT_EQ(alias.ReleaseSliceMemory(aliasSlice), BM_OK);
+        EXPECT_EQ(g_halHostUnregisterCount, 0);
+        EXPECT_EQ(owner.ReleaseSliceMemory(ownerSlice), BM_OK);
+        EXPECT_EQ(g_halHostUnregisterCount, 1);
+        HybmVaManager::GetInstance().ClearAll();
+    }
+}
+
 TEST_F(HybmAsymmetricSegmentTest, Export_HostSlice_UsesUserMemMagic)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);

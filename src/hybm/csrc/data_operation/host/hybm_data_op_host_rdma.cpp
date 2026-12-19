@@ -406,25 +406,11 @@ Result HostDataOpRDMA::CopyTransformedBatch(const hybm_batch_copy_params &params
     switch (direction) {
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST:
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_LD_TO_GH);
-            if (direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST) {
-                ret = BatchCopyLD2GH(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
-            } else {
-                ret = BatchCopyLD2GD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
-            }
-            TP_TRACE_END(TP_HYBM_HOST_RDMA_LD_TO_GH, ret);
-            return ret;
+            return CopyLocalDeviceBatch(params, direction, options);
         }
         case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE:
         case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_BATCH_GH_TO_LD);
-            if (direction == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE) {
-                ret = BatchCopyGH2LD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
-            } else {
-                ret = BatchCopyGD2LD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
-            }
-            TP_TRACE_END(TP_HYBM_HOST_RDMA_BATCH_GH_TO_LD, ret);
-            return ret;
+            return CopyToLocalDeviceBatch(params, direction, options);
         }
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_LH_TO_GH);
@@ -444,10 +430,55 @@ Result HostDataOpRDMA::CopyTransformedBatch(const hybm_batch_copy_params &params
             TP_TRACE_END(TP_HYBM_HOST_RDMA_BATCH_GH_TO_GH, ret);
             return ret;
         }
+        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST: {
+            return CopyGlobalDeviceToLocalHostBatch(params, options);
+        }
         default:
             BM_LOG_ERROR("data copy invalid direction: " << direction);
             return BM_INVALID_PARAM;
     }
+}
+
+Result HostDataOpRDMA::CopyLocalDeviceBatch(const hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                            const ExtOptions &options) noexcept
+{
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_LD_TO_GH);
+    Result ret;
+    if (direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST) {
+        ret = BatchCopyLD2GH(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
+    } else {
+        ret = BatchCopyLD2GD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
+    }
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_LD_TO_GH, ret);
+    return ret;
+}
+
+Result HostDataOpRDMA::CopyToLocalDeviceBatch(const hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                              const ExtOptions &options) noexcept
+{
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_BATCH_GH_TO_LD);
+    Result ret;
+    if (direction == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE) {
+        ret = BatchCopyGH2LD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
+    } else {
+        ret = BatchCopyGD2LD(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
+    }
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_BATCH_GH_TO_LD, ret);
+    return ret;
+}
+
+Result HostDataOpRDMA::CopyGlobalDeviceToLocalHostBatch(const hybm_batch_copy_params &params,
+                                                        const ExtOptions &options) noexcept
+{
+    if (options.srcRankId == rankId_ || options.destRankId != rankId_) {
+        BM_LOG_ERROR("Batch GD2GH requires a remote source and local destination, rank="
+                     << rankId_ << " srcRank=" << options.srcRankId << " destRank=" << options.destRankId);
+        return BM_INVALID_PARAM;
+    }
+    TP_TRACE_BEGIN(TP_HYBM_HOST_RDMA_BATCH_GD_TO_LH);
+    Result ret = BatchCopyGH2LH(params.destinations, params.sources, params.dataSizes, params.batchSize, options);
+    TP_TRACE_END(TP_HYBM_HOST_RDMA_BATCH_GD_TO_LH, ret);
+    return ret;
 }
 
 Result HostDataOpRDMA::BatchCopyLD2LH(void **hostAddrs, void **deviceAddrs, const uint64_t *counts, uint32_t batchSize,

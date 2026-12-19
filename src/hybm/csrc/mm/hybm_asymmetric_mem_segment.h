@@ -109,6 +109,10 @@ public:
 private:
     Result RegisterDeviceMemory(const void *addr, uint64_t size, MemSlicePtr &slice) noexcept;
     Result RegisterHostMemory(const void *addr, uint64_t size, MemSlicePtr &slice) noexcept;
+    Result ResolveHostMemoryDva(const void *addr, uint64_t size, uint64_t &dva, bool &hostMapped) noexcept;
+    Result MapHostMemoryForDevice(void *hostPtr, uint64_t hostVa, uint64_t size, uint64_t &dva,
+                                  bool &hostMapped) noexcept;
+    uint64_t FindHostDvaAlias(uint64_t hostVa, uint64_t size) const noexcept;
     Result CheckHostRegisterAllowed() const noexcept;
     bool NeedHostDeviceMapping() const noexcept;
     Result ExportSlice(const RegisterSlice &regSlice, std::string &exInfo) noexcept;

@@ -1056,3 +1056,46 @@ TEST_F(HybmDataOpHostRdmaTest, RegisteredHostBatchesSplitSmallAndLargeIoInBothMo
     SCOPED_TRACE("standalone");
     checkHostBatch(UseStandaloneTransport());
 }
+
+TEST_F(HybmDataOpHostRdmaTest, BatchDataCopy_GdToGh_RemoteSourceToLocalHost)
+{
+    auto manager = UseStandaloneTransport();
+    manager->queryHasRegisteredResult = true;
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    void *sources[] = {reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(0x8000)};
+    void *destinations[] = {reinterpret_cast<void *>(0x100000), reinterpret_cast<void *>(0x200000)};
+    const uint64_t sizes[] = {64, 128 * 1024};
+    hybm_batch_copy_params params{sources, destinations, sizes, 2};
+    ock::mf::ExtOptions options{};
+    options.srcRankId = rankId_ + 1;
+    options.destRankId = rankId_;
+
+    ASSERT_EQ(dataOp_->BatchDataCopy(params, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
+    EXPECT_EQ(manager->readRemoteBatchAsyncCount, 1U);
+    EXPECT_EQ(manager->readRemoteAsyncCount, 1U);
+    EXPECT_EQ(manager->readDestinations, (std::vector<uint64_t>{reinterpret_cast<uint64_t>(destinations[1])}));
+    EXPECT_EQ(manager->readBatchDescriptor.localAddrs, (std::vector<void *>{sources[0]}));
+    EXPECT_EQ(manager->readBatchDescriptor.globalAddrs, (std::vector<void *>{destinations[0]}));
+    EXPECT_EQ(manager->synchronizeCount, 1U);
+}
+
+TEST_F(HybmDataOpHostRdmaTest, BatchDataCopy_GdToGh_RejectsLocalSourceOrRemoteDestination)
+{
+    auto manager = UseStandaloneTransport();
+    manager->queryHasRegisteredResult = true;
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    void *sources[] = {reinterpret_cast<void *>(0x1000)};
+    void *destinations[] = {reinterpret_cast<void *>(0x8000)};
+    const uint64_t sizes[] = {64};
+    hybm_batch_copy_params params{sources, destinations, sizes, 1};
+    ock::mf::ExtOptions options{};
+    options.destRankId = rankId_;
+
+    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST, options), BM_INVALID_PARAM);
+
+    options.srcRankId = rankId_ + 1;
+    options.destRankId = rankId_ + 2;
+    EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST, options), BM_INVALID_PARAM);
+    EXPECT_EQ(manager->readRemoteAsyncCount, 0U);
+    EXPECT_EQ(manager->readRemoteBatchAsyncCount, 0U);
+}

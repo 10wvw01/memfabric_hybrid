@@ -46,6 +46,11 @@ public:
 private:
     Result CopyTransformedBatch(const hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                 const ExtOptions &options) noexcept;
+    Result CopyLocalDeviceBatch(const hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                const ExtOptions &options) noexcept;
+    Result CopyToLocalDeviceBatch(const hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                  const ExtOptions &options) noexcept;
+    Result CopyGlobalDeviceToLocalHostBatch(const hybm_batch_copy_params &params, const ExtOptions &options) noexcept;
     Result CopyHost2Gva(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options);
     Result CopyGva2Host(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options);
     Result CopyDevice2Gva(const void *srcVA, void *destVA, uint64_t length, const ExtOptions &options);

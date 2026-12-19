@@ -299,6 +299,56 @@ bool AsymmetricMemSegment::NeedHostDeviceMapping() const noexcept
     return (options_.dataOpType & (HYBM_DOP_TYPE_DEVICE_TRANSPORT_MASK)) != 0U;
 }
 
+Result AsymmetricMemSegment::MapHostMemoryForDevice(void *hostPtr, uint64_t hostVa, uint64_t size, uint64_t &dva,
+                                                    bool &hostMapped) noexcept
+{
+    dva = HybmVaManager::GetInstance().TransformVa(hostVa, HVM_HVA, HVM_DVA);
+    if (dva != 0 && dva != HVM_INVALID_VA) {
+        BM_LOG_INFO("reuse existing dva mapping: rankId=" << options_.rankId << " hostVa=" << VaToStr(hostVa)
+                                                          << " dva=" << VaToStr(dva));
+        return BM_OK;
+    }
+    void *devPtr = nullptr;
+    const auto queryRet = DlHalApi::HalMemHostGetDevPointer(hostPtr, logicDeviceId_, &devPtr);
+    if (queryRet != BM_OK || devPtr == nullptr || reinterpret_cast<uint64_t>(devPtr) == HVM_INVALID_VA) {
+        devPtr = nullptr;
+        const auto halRet = DlHalApi::HalHostRegister(hostPtr, size, HOST_MEM_MAP_DEV, logicDeviceId_, &devPtr);
+        if (halRet != BM_OK) {
+            BM_LOG_ERROR("HalHostRegister failed: rankId=" << options_.rankId << " deviceId=" << logicDeviceId_
+                                                           << " addr=" << VaToStr(hostVa) << " size=" << size
+                                                           << " ret=" << halRet);
+            return BM_DL_FUNCTION_FAILED;
+        }
+        hostMapped = true;
+    }
+    dva = reinterpret_cast<uint64_t>(devPtr);
+    return BM_OK;
+}
+
+uint64_t AsymmetricMemSegment::FindHostDvaAlias(uint64_t hostVa, uint64_t size) const noexcept
+{
+    const auto [existing, found] = HybmVaManager::GetInstance().FindAllocByVa(hostVa, HVM_HVA);
+    const bool reusable = found && !existing.IsImported() && existing.base.memType == HYBM_MEM_TYPE_HOST &&
+                          existing.base.va[HVM_HVA] == hostVa && existing.base.size == size;
+    return reusable ? existing.base.va[HVM_DVA] : 0;
+}
+
+Result AsymmetricMemSegment::ResolveHostMemoryDva(const void *addr, uint64_t size, uint64_t &dva,
+                                                  bool &hostMapped) noexcept
+{
+    dva = 0;
+    hostMapped = false;
+    if (NeedHostDeviceMapping()) {
+        return MapHostMemoryForDevice(const_cast<void *>(addr), reinterpret_cast<uint64_t>(addr), size, dva,
+                                      hostMapped);
+    }
+    if ((options_.dataOpType &
+         (HYBM_DOP_TYPE_HOST_RDMA | HYBM_DOP_TYPE_HOST_URMA | HYBM_DOP_TYPE_HOST_TCP | HYBM_DOP_TYPE_HOST_SHM)) != 0U) {
+        dva = FindHostDvaAlias(reinterpret_cast<uint64_t>(addr), size);
+    }
+    return BM_OK;
+}
+
 Result AsymmetricMemSegment::RegisterHostMemory(const void *addr, uint64_t size, MemSlicePtr &slice) noexcept
 {
     auto ret = CheckHostRegisterAllowed();
@@ -308,31 +358,9 @@ Result AsymmetricMemSegment::RegisterHostMemory(const void *addr, uint64_t size,
     uint64_t gva = reinterpret_cast<uint64_t>(lvaBase_) + allocatedSize_;
     uint64_t dva = 0;
     bool hostMapped = false;
-    if (NeedHostDeviceMapping()) {
-        // 复用已有映射：同一 HVA 已登记过 DVA 时（如同一段 DRAM 在另一实体注册过）直接复用，
-        // 避免对同一地址重复 HalHostRegister 失败（驱动对已注册地址返回错误）
-        dva = HybmVaManager::GetInstance().TransformVa(hostVa, HVM_HVA, HVM_DVA);
-        if (dva == 0 || dva == HVM_INVALID_VA) {
-            // VA Manager中查不到，尝试从驱动中查询是否已注册，已注册也复用DVA
-            auto *hostPtr = const_cast<void *>(addr);
-            void *devPtr = nullptr;
-            auto queryRet = DlHalApi::HalMemHostGetDevPointer(hostPtr, logicDeviceId_, &devPtr);
-            if (queryRet != BM_OK || devPtr == nullptr || reinterpret_cast<uint64_t>(devPtr) == HVM_INVALID_VA) {
-                devPtr = nullptr;
-                auto halRet = DlHalApi::HalHostRegister(hostPtr, size, HOST_MEM_MAP_DEV, logicDeviceId_, &devPtr);
-                if (halRet != BM_OK) {
-                    BM_LOG_ERROR("HalHostRegister failed: rankId=" << options_.rankId << " deviceId=" << logicDeviceId_
-                                                                   << " addr=" << VaToStr(hostVa) << " size=" << size
-                                                                   << " ret=" << halRet);
-                    return BM_DL_FUNCTION_FAILED;
-                }
-                hostMapped = true;
-            }
-            dva = reinterpret_cast<uint64_t>(devPtr);
-        } else {
-            BM_LOG_INFO("reuse existing dva mapping: rankId=" << options_.rankId << " hostVa=" << VaToStr(hostVa)
-                                                              << " dva=" << VaToStr(dva));
-        }
+    ret = ResolveHostMemoryDva(addr, size, dva, hostMapped);
+    if (ret != BM_OK) {
+        return ret;
     }
 
     slice = std::make_shared<MemSlice>(sliceCount_++, HYBM_MEM_TYPE_HOST, MEM_PT_TYPE_SVM, gva, hostVa, size);
