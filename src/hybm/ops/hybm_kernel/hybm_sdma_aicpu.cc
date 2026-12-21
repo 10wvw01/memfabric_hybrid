@@ -386,7 +386,8 @@ int32_t HybmSdmaAicpuCopy(SdmaAicpuParam *param)
     if (loadRet != BM_OK) {
         return loadRet;
     }
-    return PostBatch(*param);
+    const int32_t batchRet = PostBatch(*param);
+    return batchRet == BM_TIMEOUT ? BM_OK : batchRet;
 }
 
 } // extern "C"

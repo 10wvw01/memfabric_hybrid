@@ -29,6 +29,7 @@ public:
 
     Result Initialize() noexcept;
     void UnInitialize() noexcept;
+    Result RebuildChannels() noexcept;
     Result CopySync(void *dst, const void *src, uint64_t len) noexcept;
     Result BatchCopySync(const hybm_batch_copy_params &params) noexcept;
     bool IsAvailable() const noexcept;
@@ -37,11 +38,14 @@ private:
     Result CopySegmentsSync(const aicpu::SdmaSegment *segments, uint32_t count) noexcept;
     Result CopySegmentsSyncInner(const aicpu::SdmaSegment *segments, uint32_t count) noexcept;
     Result EnsureDescCapacity(size_t bytes) noexcept;
+    Result RefreshChannelGroupLocked() noexcept;
+    Result EnsureChannelGroupLocked() noexcept;
     void ReleaseResourcesLocked() noexcept;
 
 private:
     bool inited_{false};
     bool resourceAcquired_{false};
+    uint64_t resourceVersion_{0U};
     uint64_t channelAddr_{0};
     uint32_t channelCount_{aicpu::HYBM_SDMA_AICPU_DEFAULT_CHANNELS};
     uint32_t sqDepth_{0};

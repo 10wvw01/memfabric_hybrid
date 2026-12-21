@@ -585,6 +585,12 @@ void HostDataOpSDMA::CleanUp() noexcept
 {
     aivDirectSdma_.Close();
     HybmStreamManager::DestroyAllThreadHybmStream();
+    if (aicpuEngine_ != nullptr) {
+        const auto ret = aicpuEngine_->RebuildChannels();
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("AICPU SDMA channel rebuild failed, ret: " << ret);
+        }
+    }
 }
 
 Result HostDataOpSDMA::CopyLH2GH(void *destVA, const void *srcVA, uint64_t length, void *stream) noexcept

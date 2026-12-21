@@ -182,6 +182,25 @@ void HostComposeDataOp::UnInitialize() noexcept
     }
 }
 
+void HostComposeDataOp::CleanUp() noexcept
+{
+    if (hostRdmaDataOperator_ != nullptr) {
+        hostRdmaDataOperator_->CleanUp();
+    }
+    if (hostShmDataOperator_ != nullptr) {
+        hostShmDataOperator_->CleanUp();
+    }
+    if (devRdmaDataOperator_ != nullptr) {
+        devRdmaDataOperator_->CleanUp();
+    }
+    if (devUrmaDataOperator_ != nullptr) {
+        devUrmaDataOperator_->CleanUp();
+    }
+    if (sdmaDataOperator_ != nullptr) {
+        sdmaDataOperator_->CleanUp();
+    }
+}
+
 Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {

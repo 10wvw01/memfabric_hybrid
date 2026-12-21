@@ -31,6 +31,7 @@ public:
 
     Result Initialize() noexcept override;
     void UnInitialize() noexcept override;
+    void CleanUp() noexcept override;
     Result DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                     const ExtOptions &options) noexcept override;
     Result BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,

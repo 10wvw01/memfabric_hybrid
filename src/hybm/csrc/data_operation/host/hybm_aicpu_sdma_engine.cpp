@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "aiv_sdma_transport_manager.h"
@@ -36,7 +38,6 @@ constexpr size_t CONTROL_BUFFER_SIZE = 2U * aicpu::HYBM_SDMA_AICPU_MAX_CHANNELS 
 constexpr uint64_t OUT_BUFFER_OFFSET = aicpu::HYBM_SDMA_AICPU_MAX_CHANNELS * aicpu::HYBM_SDMA_AICPU_CONTROL_STRIDE;
 constexpr uint32_t MIN_DESCRIPTORS_PER_CHANNEL = 8U;
 constexpr uint32_t MIN_CHANNELS_PER_BATCH = 4U;
-// 描述符表按 24B/条，1M 条上限对应约 24MB device 内存，覆盖常规批量并避免 noexcept 内无限分配。
 constexpr uint32_t MAX_BATCH_DESCRIPTORS = 1024U * 1024U;
 
 struct alignas(64) SdmaAicpuOutSlot {
@@ -45,8 +46,6 @@ struct alignas(64) SdmaAicpuOutSlot {
 };
 static_assert(sizeof(SdmaAicpuOutSlot) == aicpu::HYBM_SDMA_AICPU_CONTROL_STRIDE, "out slot size mismatch");
 
-// 与 Host 路径 BatchCopyG2G 相同的连续段判定。合并结果不超过单个 SQE 的上限，使每个描述符恰好对应
-// 一个 SQE，从而继续按描述符轮转分配到各 channel。
 bool CanMergeTail(const aicpu::SdmaSegment &tail, const aicpu::SdmaSegment &next) noexcept
 {
     if (tail.len >= aicpu::HYBM_SDMA_AICPU_MAX_COPY_BYTES ||
@@ -67,11 +66,11 @@ aicpu::SdmaAicpuParam NewCopyParam()
     return param;
 }
 
-// 全局锁保护本引擎使用的 channel、描述符和共享资源生命周期。
 std::mutex g_sdmaMutex;
 std::shared_ptr<transport::device::SdmaTransportManager> g_resourceManager;
 uint32_t g_resourceRefs = 0U;
 std::atomic<bool> g_channelPoisoned{false};
+uint64_t g_resourceVersion = 0U;
 
 } // namespace
 
@@ -80,10 +79,11 @@ AicpuSdmaEngine::~AicpuSdmaEngine()
     UnInitialize();
 }
 
+// #lizard forgive
 Result AicpuSdmaEngine::Initialize() noexcept
 {
-    if (inited_) {
-        std::lock_guard<std::mutex> lock(g_sdmaMutex);
+    std::lock_guard<std::mutex> lock(g_sdmaMutex);
+    if (inited_ || g_channelPoisoned) {
         return g_channelPoisoned ? BM_ERROR : BM_OK;
     }
 
@@ -97,35 +97,32 @@ Result AicpuSdmaEngine::Initialize() noexcept
         channelCount_ = configuredChannels;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(g_sdmaMutex);
-        if (g_channelPoisoned) {
-            BM_LOG_ERROR("aicpu sdma: channel group is unavailable after a completion failure");
-            return BM_ERROR;
-        }
-        if (g_resourceRefs == 0U) {
-            const auto loadRet = DlApi::LoadExtendLibrary(DlApiExtendLibraryType::DL_EXT_LIB_DEVICE_SDMA);
-            if (loadRet != BM_OK) {
-                BM_LOG_ERROR("aicpu sdma: load RT/OP libraries failed, ret: " << loadRet);
-                return loadRet;
-            }
-            auto manager = std::make_shared<transport::device::SdmaTransportManager>();
-            transport::TransportOptions options{};
-            options.rankId = 0U;
-            options.rankCount = 1U;
-            const auto ret = manager->OpenDevice(options);
-            if (ret != BM_OK) {
-                BM_LOG_ERROR("aicpu sdma: init STARS resources failed, ret: " << ret);
-                (void)manager->CloseDevice();
-                return ret;
-            }
-            g_resourceManager = manager;
-        }
-        ++g_resourceRefs;
-        resourceAcquired_ = true;
-        // ShmemSdmaStarsQuery 在 workspace + 64 处输出连续的 stars_channel_info_t[]。
-        channelAddr_ = g_resourceManager->GetSdmaWorkSpaceAddr() + STARS_CHANNEL_INFO_OFFSET;
+    if (g_channelPoisoned) {
+        BM_LOG_ERROR("aicpu sdma: channel group is unavailable after a completion failure");
+        return BM_ERROR;
     }
+    if (g_resourceRefs == 0U) {
+        const auto loadRet = DlApi::LoadExtendLibrary(DlApiExtendLibraryType::DL_EXT_LIB_DEVICE_SDMA);
+        if (loadRet != BM_OK) {
+            BM_LOG_ERROR("aicpu sdma: load RT/OP libraries failed, ret: " << loadRet);
+            return loadRet;
+        }
+        auto manager = std::make_shared<transport::device::SdmaTransportManager>();
+        transport::TransportOptions options{};
+        options.rankId = 0U;
+        options.rankCount = 1U;
+        const auto ret = manager->OpenDevice(options);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("aicpu sdma: init STARS resources failed, ret: " << ret);
+            (void)manager->CloseDevice();
+            return ret;
+        }
+        g_resourceManager = manager;
+    }
+    ++g_resourceRefs;
+    resourceAcquired_ = true;
+    channelAddr_ = g_resourceManager->GetSdmaWorkSpaceAddr() + STARS_CHANNEL_INFO_OFFSET;
+    resourceVersion_ = g_resourceVersion;
 
     aicpu::HybmSdmaChannelInfo channel{};
     const auto channelPtr = reinterpret_cast<void *>(channelAddr_);
@@ -135,7 +132,7 @@ Result AicpuSdmaEngine::Initialize() noexcept
         BM_LOG_ERROR("aicpu sdma: read stars channel failed, ret: " << readRet << ", sqDepth: " << channel.sqDepth
                                                                     << ", channelAddr: 0x" << std::hex << channelAddr_
                                                                     << std::dec);
-        UnInitialize();
+        ReleaseResourcesLocked();
         return readRet != BM_OK ? readRet : BM_ERROR;
     }
     sqDepth_ = channel.sqDepth;
@@ -145,20 +142,22 @@ Result AicpuSdmaEngine::Initialize() noexcept
     auto ret = transport::device::LoadDeviceKernelAndGetHandles(names, binHandle_, funcHandles_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("aicpu sdma: load copy kernel failed, ret: " << ret);
-        UnInitialize();
+        ReleaseResourcesLocked();
         return ret;
     }
 
     ret = VendorApi::Api()->Malloc(&controlBuffer_, CONTROL_BUFFER_SIZE, 0U);
     if (ret != BM_OK || controlBuffer_ == nullptr) {
         BM_LOG_ERROR("aicpu sdma: alloc control buffer failed, ret: " << ret);
-        UnInitialize();
+        ReleaseResourcesLocked();
         return BM_MALLOC_FAILED;
     }
     ret = VendorApi::Api()->Memset(controlBuffer_, CONTROL_BUFFER_SIZE, 0, CONTROL_BUFFER_SIZE);
     if (ret != BM_OK) {
         BM_LOG_ERROR("aicpu sdma: clear control buffer failed, ret: " << ret);
-        UnInitialize();
+        (void)VendorApi::Api()->Free(controlBuffer_);
+        controlBuffer_ = nullptr;
+        ReleaseResourcesLocked();
         return ret;
     }
 
@@ -173,20 +172,54 @@ bool AicpuSdmaEngine::IsAvailable() const noexcept
     return inited_ && !g_channelPoisoned.load(std::memory_order_acquire);
 }
 
+Result AicpuSdmaEngine::RebuildChannels() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_sdmaMutex);
+    if (!inited_) {
+        BM_LOG_ERROR("aicpu sdma: rebuild channels before init");
+        return BM_NOT_INITIALIZED;
+    }
+    auto manager = std::make_shared<transport::device::SdmaTransportManager>();
+    transport::TransportOptions options{};
+    options.rankId = 0U;
+    options.rankCount = 1U;
+    auto ret = manager->OpenDevice(options);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("aicpu sdma: rebuild STARS resources failed, ret: " << ret);
+        (void)manager->CloseDevice();
+        return ret;
+    }
+    aicpu::HybmSdmaChannelInfo channel{};
+    const auto channelPtr = reinterpret_cast<void *>(manager->GetSdmaWorkSpaceAddr() + STARS_CHANNEL_INFO_OFFSET);
+    const auto readRet =
+        VendorApi::Api()->Memcpy(&channel, sizeof(channel), channelPtr, sizeof(channel), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (readRet != BM_OK || channel.sqDepth <= 2U) {
+        BM_LOG_ERROR("aicpu sdma: read stars channel failed, ret: " << readRet << ", sqDepth: " << channel.sqDepth
+                                                                    << ", channelAddr: 0x" << std::hex << channelPtr
+                                                                    << std::dec);
+        (void)manager->CloseDevice();
+        return readRet != BM_OK ? readRet : BM_ERROR;
+    }
+    if (g_resourceManager != nullptr) {
+        g_resourceManager->CloseDevice();
+    }
+    g_resourceManager = manager;
+    g_channelPoisoned = false;
+    ++g_resourceVersion;
+    BM_LOG_INFO("aicpu sdma: rebuilt channel group, g_version: " << g_resourceVersion);
+    return BM_OK;
+}
+
 void AicpuSdmaEngine::ReleaseResourcesLocked() noexcept
 {
     if (!resourceAcquired_) {
         return;
     }
     resourceAcquired_ = false;
-    if (g_channelPoisoned) {
-        channelAddr_ = 0U;
-        return;
-    }
     if (g_resourceRefs > 0U) {
         --g_resourceRefs;
     }
-    if (g_resourceRefs == 0U && g_resourceManager != nullptr) {
+    if (g_resourceRefs == 0U && g_resourceManager != nullptr && !g_channelPoisoned) {
         const auto ret = g_resourceManager->CloseDevice();
         if (ret != BM_OK) {
             BM_LOG_WARN("aicpu sdma: close STARS resources failed, ret: " << ret);
@@ -240,6 +273,62 @@ Result AicpuSdmaEngine::EnsureDescCapacity(size_t bytes) noexcept
     return BM_OK;
 }
 
+Result AicpuSdmaEngine::RefreshChannelGroupLocked() noexcept
+{
+    const auto channelAddr = g_resourceManager->GetSdmaWorkSpaceAddr() + STARS_CHANNEL_INFO_OFFSET;
+    aicpu::HybmSdmaChannelInfo channel{};
+    auto ret = VendorApi::Api()->Memcpy(&channel, sizeof(channel), reinterpret_cast<void *>(channelAddr),
+                                        sizeof(channel), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (ret != BM_OK || channel.sqDepth <= 2U) {
+        BM_LOG_ERROR("aicpu sdma: read stars channel failed, ret: " << ret << ", sqDepth: " << channel.sqDepth
+                                                                    << ", channelAddr: 0x" << std::hex << channelAddr
+                                                                    << std::dec);
+        return ret != BM_OK ? ret : BM_ERROR;
+    }
+    void *controlBuffer = nullptr;
+    ret = VendorApi::Api()->Malloc(&controlBuffer, CONTROL_BUFFER_SIZE, 0U);
+    if (ret != BM_OK || controlBuffer == nullptr) {
+        BM_LOG_ERROR("aicpu sdma: alloc rebuilt control buffer failed, ret: " << ret);
+        return BM_MALLOC_FAILED;
+    }
+    ret = VendorApi::Api()->Memset(controlBuffer, CONTROL_BUFFER_SIZE, 0, CONTROL_BUFFER_SIZE);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("aicpu sdma: clear rebuilt control buffer failed, ret: " << ret);
+        (void)VendorApi::Api()->Free(controlBuffer);
+        return ret;
+    }
+    if (descBuffer_ != nullptr) {
+        (void)VendorApi::Api()->Free(descBuffer_);
+        descBuffer_ = nullptr;
+        descCapacity_ = 0U;
+    }
+    (void)VendorApi::Api()->Free(controlBuffer_);
+    controlBuffer_ = controlBuffer;
+    channelAddr_ = channelAddr;
+    sqDepth_ = channel.sqDepth;
+    resourceVersion_ = g_resourceVersion;
+    BM_LOG_INFO("aicpu sdma: switched to rebuilt channel group, generation: " << resourceVersion_ << ", channelAddr: 0x"
+                                                                              << std::hex << channelAddr_ << std::dec
+                                                                              << ", sqDepth: " << sqDepth_);
+    return BM_OK;
+}
+
+Result AicpuSdmaEngine::EnsureChannelGroupLocked() noexcept
+{
+    if (g_channelPoisoned) {
+        BM_LOG_ERROR("aicpu sdma: reject copy because channel group is unavailable");
+        return BM_ERROR;
+    }
+    if (resourceVersion_ == g_resourceVersion) {
+        return BM_OK;
+    }
+    const auto ret = RefreshChannelGroupLocked();
+    if (ret != BM_OK) {
+        return ret;
+    }
+    return BM_OK;
+}
+
 Result AicpuSdmaEngine::CopySync(void *dst, const void *src, uint64_t len) noexcept
 {
     if (len == 0U) {
@@ -289,20 +378,13 @@ Result AicpuSdmaEngine::CopySegmentsSync(const aicpu::SdmaSegment *segments, uin
 
 Result AicpuSdmaEngine::CopySegmentsSyncInner(const aicpu::SdmaSegment *segments, uint32_t count) noexcept
 {
-    if (!inited_ || segments == nullptr || count == 0U) {
+    if (segments == nullptr || count == 0U) {
+        BM_LOG_ERROR("aicpu sdma: invalid copy segments, count: " << count);
         return BM_INVALID_PARAM;
     }
-
-    TP_TRACE_BEGIN(TP_HYBM_SDMA_AICPU_LOCK);
     std::lock_guard<std::mutex> lock(g_sdmaMutex);
-    TP_TRACE_END(TP_HYBM_SDMA_AICPU_LOCK, BM_OK);
-    if (!inited_) {
-        return BM_NOT_INITIALIZED;
-    }
-    if (g_channelPoisoned) {
-        BM_LOG_ERROR("aicpu sdma: reject copy because channel group is unavailable");
-        return BM_ERROR;
-    }
+    BM_ASSERT_LOG_AND_RETURN(inited_, "sdma aicpu engine is not init", BM_INVALID_PARAM);
+    BM_ASSERT_LOG_AND_RETURN(EnsureChannelGroupLocked() == BM_OK, "channel is not ready", BM_ERROR);
     uint64_t expectedPosted = 0U;
     uint64_t dataBytes = 0U;
     for (uint32_t i = 0U; i < count; ++i) {
