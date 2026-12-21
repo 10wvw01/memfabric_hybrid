@@ -10,9 +10,14 @@
  * See the Mulan PSL v2 for more details.
  */
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -182,6 +187,9 @@ struct DlHcommApiFnGuard {
     hcommReadOnThreadFunc oldReadOnThread{DlHcommApi::gHcommReadOnThread};
     hcommWriteOnThreadFunc oldWriteOnThread{DlHcommApi::gHcommWriteOnThread};
     hcommBatchTransferOnThreadFunc oldBatchTransferOnThread{DlHcommApi::gHcommBatchTransferOnThread};
+    hcommReadNbiOnThreadFunc oldReadNbiOnThread{DlHcommApi::gHcommReadNbiOnThread};
+    hcommWriteNbiOnThreadFunc oldWriteNbiOnThread{DlHcommApi::gHcommWriteNbiOnThread};
+    hcommChannelFenceOnThreadFunc oldChannelFenceOnThread{DlHcommApi::gHcommChannelFenceOnThread};
 
     ~DlHcommApiFnGuard()
     {
@@ -201,6 +209,9 @@ struct DlHcommApiFnGuard {
         DlHcommApi::gHcommReadOnThread = oldReadOnThread;
         DlHcommApi::gHcommWriteOnThread = oldWriteOnThread;
         DlHcommApi::gHcommBatchTransferOnThread = oldBatchTransferOnThread;
+        DlHcommApi::gHcommReadNbiOnThread = oldReadNbiOnThread;
+        DlHcommApi::gHcommWriteNbiOnThread = oldWriteNbiOnThread;
+        DlHcommApi::gHcommChannelFenceOnThread = oldChannelFenceOnThread;
     }
 };
 
@@ -1133,4 +1144,170 @@ TEST_F(DeviceRdmaHcommTransportManagerTest, ChannelQos_InvalidValuesFallBackToDe
     EXPECT_EQ(mgr->channelTc_, 132U);
     EXPECT_EQ(mgr->channelSl_, 4U);
     EXPECT_EQ(mgr->channelQos_, 0xFFFFFFFFU);
+}
+
+namespace {
+constexpr size_t kProbeSegments = 32;
+constexpr size_t kProbeWrPerBatch = 1;
+constexpr size_t kProbeEventsPerBatch = 2U * kProbeSegments;
+
+struct BatchLockProbe {
+    std::mutex mutex;
+    std::vector<std::pair<std::thread::id, int>> events; // 0: nbi submit, 1: channel fence
+    std::vector<int> unfenced{0, 0, 0, 0};
+    int maxUnfenced{0};
+    std::atomic<uint64_t> writeCount{0};
+    std::atomic<bool> firstSubmitted{false};
+    std::atomic<bool> gapObserved{false};
+};
+
+BatchLockProbe *gBatchLockProbe = nullptr;
+
+size_t ProbeChannelIndex(ChannelHandle channel)
+{
+    return static_cast<size_t>(reinterpret_cast<uintptr_t>(channel) & 0x3UL);
+}
+
+int32_t ProbeWriteNbi(ThreadHandle, ChannelHandle channel, void *, const void *, uint64_t)
+{
+    auto *probe = gBatchLockProbe;
+    const auto idx = ProbeChannelIndex(channel);
+    {
+        std::lock_guard<std::mutex> lock(probe->mutex);
+        probe->events.emplace_back(std::this_thread::get_id(), 0);
+        probe->unfenced[idx]++;
+        probe->maxUnfenced = std::max(probe->maxUnfenced, probe->unfenced[idx]);
+    }
+    if (probe->writeCount.fetch_add(1) == 0) {
+        probe->firstSubmitted.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    } else {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return 0;
+}
+
+int32_t ProbeReadNbi(ThreadHandle thread, ChannelHandle channel, void *dst, const void *src, uint64_t len)
+{
+    return ProbeWriteNbi(thread, channel, dst, src, len);
+}
+
+int32_t ProbeChannelFence(ThreadHandle, ChannelHandle channel)
+{
+    auto *probe = gBatchLockProbe;
+    const auto idx = ProbeChannelIndex(channel);
+    std::lock_guard<std::mutex> lock(probe->mutex);
+    probe->events.emplace_back(std::this_thread::get_id(), 1);
+    probe->unfenced[idx] = 0;
+    return 0;
+}
+
+DeviceRdmaHcommTransportManager::BatchIoContext MakeProbeBatchIo(CompletionContext &ctx, RemoteRankState &state)
+{
+    DeviceRdmaHcommTransportManager::BatchIoContext io{};
+    io.ctx = &ctx;
+    io.state = &state;
+    io.isRead = false;
+    io.rankId = 1;
+    io.wrPerBatch = kProbeWrPerBatch;
+    io.local.reserve(kProbeSegments);
+    io.remote.reserve(kProbeSegments);
+    io.counts.reserve(kProbeSegments);
+    for (size_t i = 0; i < kProbeSegments; ++i) {
+        io.local.push_back(0x100000UL + i * 0x1000UL);
+        io.remote.push_back(0x200000UL + i * 0x1000UL);
+        io.counts.push_back(0x1000UL);
+    }
+    return io;
+}
+} // namespace
+
+TEST_F(DeviceRdmaHcommTransportManagerTest, BatchMultiChannel_ConcurrentBatchesDoNotInterleaveSubmitAndFence)
+{
+    BatchLockProbe probe;
+    gBatchLockProbe = &probe;
+    DlHcommApi::gHcommWriteNbiOnThread = ProbeWriteNbi;
+    DlHcommApi::gHcommReadNbiOnThread = ProbeReadNbi;
+    DlHcommApi::gHcommChannelFenceOnThread = ProbeChannelFence;
+
+    auto mgr = CreateHcommMgr();
+    mgr->hostRocePath_ = true;
+
+    RemoteRankState state;
+    state.channels = {
+        reinterpret_cast<ChannelHandle>(0x2000UL),
+        reinterpret_cast<ChannelHandle>(0x2001UL),
+        reinterpret_cast<ChannelHandle>(0x2002UL),
+        reinterpret_cast<ChannelHandle>(0x2003UL),
+    };
+    state.channel = state.channels[0];
+    state.wrPerBatch = kProbeWrPerBatch;
+
+    CompletionContext ctxA{};
+    CompletionContext ctxB{};
+    auto ioA = MakeProbeBatchIo(ctxA, state);
+    auto ioB = MakeProbeBatchIo(ctxB, state);
+
+    std::atomic<bool> stopObserver{false};
+    auto observer = [&]() {
+        while (!stopObserver.load(std::memory_order_relaxed)) {
+            if (state.rankMutex.try_lock()) {
+                size_t eventCount = 0;
+                {
+                    std::lock_guard<std::mutex> lock(probe.mutex);
+                    eventCount = probe.events.size();
+                }
+                state.rankMutex.unlock();
+                if ((eventCount % kProbeEventsPerBatch) != 0) {
+                    probe.gapObserved.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    };
+
+    int32_t retA = BM_ERROR;
+    int32_t retB = BM_ERROR;
+    std::thread workerA([&]() { retA = mgr->BatchMultiChannel(ioA, ioA.counts.size()); });
+    while (!probe.firstSubmitted.load()) {
+        std::this_thread::yield();
+    }
+    std::thread observerA(observer);
+    std::thread observerB(observer);
+    const auto idA = workerA.get_id();
+    std::thread workerB([&]() { retB = mgr->BatchMultiChannel(ioB, ioB.counts.size()); });
+    const auto idB = workerB.get_id();
+    workerA.join();
+    workerB.join();
+    stopObserver.store(true);
+    observerA.join();
+    observerB.join();
+    gBatchLockProbe = nullptr;
+
+    ASSERT_EQ(retA, BM_OK);
+    ASSERT_EQ(retB, BM_OK);
+    EXPECT_TRUE(ioA.lockHeld);
+    EXPECT_TRUE(ioB.lockHeld);
+
+    // Whole-batch lock: a channel must never have unfenced WRs from two concurrent batches (1 per chunk).
+    EXPECT_LE(probe.maxUnfenced, 1);
+    EXPECT_FALSE(probe.gapObserved.load());
+
+    // Events from the two batches must not interleave.
+    int lastBatch = -1;
+    int switches = 0;
+    for (const auto &event : probe.events) {
+        const int batch = event.first == idA ? 0 : (event.first == idB ? 1 : -1);
+        ASSERT_GE(batch, 0);
+        if (batch != lastBatch) {
+            if (lastBatch != -1) {
+                ++switches;
+            }
+            lastBatch = batch;
+        }
+    }
+    EXPECT_EQ(switches, 1);
+    EXPECT_EQ(probe.events.size(), 2U * kProbeEventsPerBatch);
 }

@@ -238,6 +238,7 @@ private:
         size_t wrPerBatch{0};
         size_t roundHit{0};
         bool pending[2]{false, false};
+        bool lockHeld{false};
     };
 
     Result BuildLocalEndpointDesc(EndpointDesc &desc) const;
@@ -283,7 +284,7 @@ private:
     Result StageAndLaunchTransfer(CompletionContext &ctx, RemoteRankState &state, bool isRead,
                                   const std::vector<uint64_t> &localVec, const std::vector<uint64_t> &remoteVec,
                                   const std::vector<uint64_t> &sizeVec, uint32_t rankId, uint32_t channelIdx = 0,
-                                  bool doFence = true, size_t *sqFullAt = nullptr);
+                                  bool doFence = true, size_t *sqFullAt = nullptr, bool lockHeld = false);
     Result SubmitHostRoceBatch(ChannelHandle channel, bool isRead, const std::vector<uint64_t> &localVec,
                                const std::vector<uint64_t> &remoteVec, const std::vector<uint64_t> &sizeVec,
                                uint32_t rankId, size_t *sqFullAt);

@@ -1123,7 +1123,7 @@ Result DataOpDeviceRDMA::BatchCopyRead(hybm_batch_copy_params &params, const Ext
     TP_TRACE_RECORD(TP_HYBM_RDMA_BATCH_BYTES, totalBytes * 1000ULL, 0);
     TP_TRACE_BEGIN(TP_HYBM_RDMA_CLASSIFY);
     ClassifyDataAddr(params.sources, params.destinations, params.dataSizes, params.batchSize, registered, localed,
-                     notRegistered, options.srcRankId, true);
+                     notRegistered, options.srcRankId, isA5_);
     TP_TRACE_END(TP_HYBM_RDMA_CLASSIFY, 0);
 
     std::set<uint32_t> asyncSubmittedRanks{};

@@ -1532,9 +1532,13 @@ Result DeviceRdmaHcommTransportManager::StageAndLaunchTransfer(CompletionContext
                                                                bool isRead, const std::vector<uint64_t> &localVec,
                                                                const std::vector<uint64_t> &remoteVec,
                                                                const std::vector<uint64_t> &sizeVec, uint32_t rankId,
-                                                               uint32_t channelIdx, bool doFence, size_t *sqFullAt)
+                                                               uint32_t channelIdx, bool doFence, size_t *sqFullAt,
+                                                               bool lockHeld)
 {
-    std::lock_guard<std::mutex> rankLock(state.rankMutex);
+    std::unique_lock<std::mutex> rankLock(state.rankMutex, std::defer_lock);
+    if (!lockHeld) {
+        rankLock.lock();
+    }
     const ChannelHandle channel = state.ChannelAt(channelIdx);
 
     if (hostRocePath_) {
@@ -1866,7 +1870,7 @@ Result DeviceRdmaHcommTransportManager::SubmitBatchChunk(BatchIoContext &io, siz
     std::vector<uint64_t> chunkRemote(io.remote.begin() + begin, io.remote.begin() + begin + n);
     std::vector<uint64_t> chunkCounts(io.counts.begin() + begin, io.counts.begin() + begin + n);
     return StageAndLaunchTransfer(*io.ctx, *io.state, io.isRead, chunkLocal, chunkRemote, chunkCounts, io.rankId,
-                                  static_cast<uint32_t>(channelIdx), doFence, &hit);
+                                  static_cast<uint32_t>(channelIdx), doFence, &hit, io.lockHeld);
 }
 
 Result DeviceRdmaHcommTransportManager::SubmitLaneChunk(BatchIoContext &io, size_t channelIdx)
@@ -1901,7 +1905,10 @@ Result DeviceRdmaHcommTransportManager::SubmitLaneChunk(BatchIoContext &io, size
 
 Result DeviceRdmaHcommTransportManager::FenceChannelGroup(BatchIoContext &io, size_t group)
 {
-    std::lock_guard<std::mutex> rankLock(io.state->rankMutex);
+    std::unique_lock<std::mutex> rankLock(io.state->rankMutex, std::defer_lock);
+    if (!io.lockHeld) {
+        rankLock.lock();
+    }
     int32_t fenceRet = 0;
     for (size_t ch = group; ch < io.laneCursor.size(); ch += 2) {
         fenceRet = DlHcommApi::HcommChannelFenceOnThread(0, io.state->ChannelAt(ch));
@@ -1916,7 +1923,10 @@ Result DeviceRdmaHcommTransportManager::FenceChannelGroup(BatchIoContext &io, si
 
 void DeviceRdmaHcommTransportManager::DrainAllChannels(BatchIoContext &io)
 {
-    std::lock_guard<std::mutex> rankLock(io.state->rankMutex);
+    std::unique_lock<std::mutex> rankLock(io.state->rankMutex, std::defer_lock);
+    if (!io.lockHeld) {
+        rankLock.lock();
+    }
     for (size_t ch = 0; ch < io.laneCursor.size(); ++ch) {
         (void)DlHcommApi::HcommChannelFenceOnThread(0, io.state->ChannelAt(ch));
     }
@@ -1982,6 +1992,8 @@ Result DeviceRdmaHcommTransportManager::BatchSingleChannel(BatchIoContext &io, s
 
 Result DeviceRdmaHcommTransportManager::BatchMultiChannel(BatchIoContext &io, size_t expanded)
 {
+    std::lock_guard<std::mutex> batchLock(io.state->rankMutex);
+    io.lockHeld = true;
     const size_t chCount = io.state->channels.size();
     io.laneBegin.assign(chCount + 1U, 0U);
     for (size_t i = 0; i <= chCount; ++i) {
