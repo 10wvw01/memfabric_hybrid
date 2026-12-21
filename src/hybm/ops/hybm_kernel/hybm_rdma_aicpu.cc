@@ -53,7 +53,7 @@ using ock::mf::aicpu::HYBM_RDMA_SPARSE_CAPACITY;
 //   host  : 传入专用 doorbell ACL 流的 sqId/streamId 与 doorbell 寄存器地址
 //   device: ibv_exp_post_send() 提交 WQE 并返回 doorbell 值
 //   device: halSqCqQuery 现查 SQ 基址/深度/tail（必须用 device-local devId，
-//           即先 drvGetLocalDevIDByHostDevID 把 host devId 换算成本地 id）
+//           即先 drvGetLocalDevIDByHostDevID 把 host 物理 devId 换算成本地 id）
 //   device: 把 WRITE_VALUE / RDMA_DB_SEND SQE 写进该 SQ，并用
 //           halSqCqConfig(DRV_SQCQ_PROP_SQ_TAIL) 推进 SQ tail（算子侧敲铃）
 //   host  : 只等待硬件 notify（cq_cstm=0：CQ 归 hccp，调用方无法轮询）

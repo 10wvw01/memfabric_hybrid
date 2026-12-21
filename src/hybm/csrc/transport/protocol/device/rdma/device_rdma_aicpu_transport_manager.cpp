@@ -22,7 +22,6 @@
 #include "aicpu_joinable_ranks_qp_manager.h"
 #include "hybm_kernel_hepler.h"
 #include "hybm_stream_manager.h"
-#include "hybm_gva.h"
 #include "hybm_ptracer.h"
 #include "device_nic_helper.h"
 
@@ -619,7 +618,7 @@ int RdmaAicpuTransportManager::FillDoorbellParam(uint32_t rankId, aicpu::RdmaAic
     param.doorbellAddr = doorbellAddr;
     param.sqId = doorbell.sqId;
     param.tsId = 0U;
-    param.devId = static_cast<uint32_t>(HybmGetInitedLogicDeviceId());
+    param.devId = deviceId_;
     param.sqStreamId = doorbell.streamId;
     BM_LOG_DEBUG("aicpu rdma doorbell param, rankId: " << rankId << " sqId: " << doorbell.sqId << " streamId: "
                                                        << doorbell.streamId << " devId: " << param.devId

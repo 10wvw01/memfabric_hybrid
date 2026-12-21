@@ -567,9 +567,11 @@ TEST_F(RdmaAicpuMockTest, FillDoorbellParamBranches)
     auto aiMgr = MakeAiQpManager(2U);
     AddAiQpInfo(aiMgr, 0U, 0x00030000U);
     mgr.qpManager_ = aiMgr;
+    mgr.deviceId_ = 6U;
     EXPECT_EQ(mgr.FillDoorbellParam(0U, param), BM_OK);
     EXPECT_EQ(param.sqId, 3U);
     EXPECT_EQ(param.sqStreamId, 5U);
+    EXPECT_EQ(param.devId, 6U);
     EXPECT_NE(param.doorbellAddr, 0ULL);
 
     ResetAicpuThreadState();

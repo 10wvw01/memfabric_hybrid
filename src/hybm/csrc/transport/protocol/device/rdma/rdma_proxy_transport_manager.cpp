@@ -26,7 +26,6 @@
 #include "hybm_types.h"
 #include "hybm_va_manager.h"
 #include "hybm_define.h"
-#include "hybm_gva.h"
 #include "hybm_stream_manager.h"
 #include "hybm_ptracer.h"
 #include "mf_env_define.h"
@@ -870,7 +869,7 @@ int RdmaProxyTransportManager::SubmitAicpuBatch(uint32_t rankId, const DirectLin
             param.doorbellAddr = doorbellAddr;
             param.sqId = aicpuDoorbell_.sqId;
             param.tsId = 0U;
-            param.devId = static_cast<uint32_t>(HybmGetInitedLogicDeviceId());
+            param.devId = device_.phyId;
             param.sqStreamId = aicpuDoorbell_.streamId;
 
             TP_TRACE_BEGIN(TP_HYBM_DEV_RDMA_AICPU_LAUNCH);

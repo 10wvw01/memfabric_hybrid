@@ -175,7 +175,7 @@ struct RdmaAicpuParam {
     uint64_t doorbellAddr; // 目标 RoCE doorbell 寄存器 device 地址
     uint32_t sqId;         // 专用 doorbell ACL 流的 SQ id（host 由 rtStreamGetSqid 取得）
     uint32_t tsId;         // 固定 0
-    uint32_t devId;        // host 侧 deviceId_，内核用 drvGetLocalDevIDByHostDevID 换算 local
+    uint32_t devId;        // host 侧物理 devId，内核用 drvGetLocalDevIDByHostDevID 换算 device-local id
     uint32_t sqStreamId;   // 写入 SQE header.rt_stream_id（host 由 aclrtStreamGetId 取得）
     uint32_t flags;
 };
