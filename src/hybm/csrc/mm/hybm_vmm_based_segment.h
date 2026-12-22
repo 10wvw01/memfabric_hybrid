@@ -19,8 +19,18 @@
 #include "hybm_mem_common.h"
 #include "vendor/ascend/dl_hal_api.h"
 
+#include <set>
+
 namespace ock {
 namespace mf {
+// HAL共享句柄占前8字节，后续字节描述该内存的跨卡共享能力。
+struct Share310PInfo {
+    uint64_t handle{0};
+    uint32_t magic{0x4d463350U};
+    uint32_t sameCardOnly{1};
+};
+static_assert(sizeof(Share310PInfo) <= sizeof(MemShareHandle));
+
 struct HostSdmaExportInfo {
     uint64_t magic{DRAM_SLICE_EXPORT_INFO_MAGIC};
     uint32_t segmentType{SEGMENT_TYPE_VMM};
@@ -34,8 +44,10 @@ struct HostSdmaExportInfo {
     uint32_t rankId{0};
     uint32_t devicePhyId{0};
     uint64_t size{0};
-    MemShareHandle shareHandle;
-}; // 192B
+    uint32_t physicalChipId{0};
+    uint32_t deviceUserId{0};
+    MemShareHandle shareHandle{};
+}; // 200B
 
 static_assert(sizeof(HostSdmaExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
               "HostSdmaExportInfo must match UNIFIED_EXCHANGE_SEG_INFO_SIZE, "
@@ -84,6 +96,15 @@ private:
     uint64_t ReserveLva(const HostSdmaExportInfo &im);
     void ReleaseMmapLva(uint64_t lva) noexcept;
     void CollectPendingMappings(uint32_t rank, std::vector<std::pair<void *, drv_mem_handle_t *>> &pendingMappings);
+    Result Validate310PSharing(const std::vector<std::string> &allExInfo) const noexcept;
+    Result Collect310PRankDevice(const HostSdmaExportInfo &info,
+                                 std::map<uint32_t, uint32_t> &rankDevices) const noexcept;
+    Result Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept;
+    Result MmapImport310P(const HostSdmaExportInfo &im, uint64_t lva, void *&mapHandle) noexcept;
+    Result ReleaseP2PLease(int32_t phyId) noexcept;
+    void ReleaseP2PLeases(const std::set<uint32_t> &removedRanks = {}) noexcept;
+    bool Is310PPath() const noexcept;
+    void ReleaseHandle(drv_mem_handle_t *handle) noexcept;
 
     std::vector<HostSdmaExportInfo> imports_;
     uint8_t *localVirtualAddress_{nullptr}; // lva, the address in 910C pod for sdma
@@ -97,6 +118,7 @@ private:
     std::set<std::pair<uint32_t, uint64_t>> gvaOnlyImports_; // (rank, GVA)
     std::unordered_set<uint32_t> sdmaReachableRanks_;
     std::vector<void *> reservedLva_;
+    std::set<int32_t> p2pLeases_; // enabled peer physical device ids for cleanup
 };
 } // namespace mf
 } // namespace ock

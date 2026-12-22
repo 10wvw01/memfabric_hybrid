@@ -353,7 +353,7 @@ Result HybmVaManager::GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) co
                       : HYBM_MEM_TYPE_HOST;
         return BM_OK;
     }
-    if (soc_ == ASCEND_950) {
+    if (soc_ == ASCEND_950 || soc_ == ASCEND_310P) {
         BM_LOG_ERROR("GetLocalMemoryType failed: interface=DrvMemGetAttribute ret=" << ret << ", va=" << VaToStr(va));
         return ret;
     }
