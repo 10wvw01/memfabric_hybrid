@@ -65,15 +65,18 @@ target_compile_options(hccl_object PRIVATE -fPIC)
 add_library(hccl_shared SHARED $<TARGET_OBJECTS:hccl_object>)
 set_target_properties(hccl_shared PROPERTIES OUTPUT_NAME "hccl")
 
+# run_ut.sh 将 ASCEND_HOME_PATH 指向 ${CMAKE_INSTALL_PREFIX}/hybm/lib64/cann, mock CANN 须装到此处
+set(MOCK_CANN_INSTALL_DIR ${CMAKE_INSTALL_PREFIX}/hybm/lib64/cann)
+
 install(
         TARGETS acl_shared
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/lib64
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/lib64
         PERMISSIONS OWNER_READ GROUP_READ
 )
 
 install(
         TARGETS hal_shared
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/driver/lib64
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/driver/lib64
         PERMISSIONS OWNER_READ GROUP_READ
 )
 
@@ -85,24 +88,24 @@ install(
 
 install(
         TARGETS tsd_shared
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/driver/lib64
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/driver/lib64
         PERMISSIONS OWNER_READ GROUP_READ
 )
 
 install(
         TARGETS ra_shared
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/driver/lib64
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/driver/lib64
         PERMISSIONS OWNER_READ GROUP_READ
 )
 
 install(
         TARGETS hccl_shared
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/driver/lib64
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/driver/lib64
         PERMISSIONS OWNER_READ GROUP_READ
 )
 
 install(
         FILES version.info
-        DESTINATION ${PROJECT_HYBM_OUTPUT}/lib64/cann/driver
+        DESTINATION ${MOCK_CANN_INSTALL_DIR}/driver
         PERMISSIONS OWNER_READ GROUP_READ
 )
