@@ -15,9 +15,141 @@
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "hybm_gva.h"
+#include <limits>
 
 namespace ock {
 namespace mf {
+
+Result GetHalDeviceId(uint32_t userDeviceId, uint32_t &driverDeviceId)
+{
+    int32_t logical = -1;
+    auto ret = DlAclApi::RtGetLogicDevIdByUserDevId(static_cast<int32_t>(userDeviceId), &logical);
+    if (ret != BM_OK || logical < 0) {
+        BM_LOG_ERROR("HAL设备编号转换失败 user:" << userDeviceId << " driver:" << logical << " ret:" << ret);
+        return BM_DL_FUNCTION_FAILED;
+    }
+    driverDeviceId = static_cast<uint32_t>(logical);
+    return BM_OK;
+}
+
+Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **handle, bool allowDdrFallback,
+                       bool *usedDdrFallback)
+{
+    if (usedDdrFallback != nullptr) {
+        *usedDdrFallback = false;
+    }
+    const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
+    drv_mem_prop prop{MEM_DEV_SIDE, driverDeviceId, 0, MEM_HUGE_PAGE_TYPE, is310P ? MEM_P2P_DDR_TYPE : MEM_HBM_TYPE, 0};
+    auto ret = DlHalApi::HalMemCreate(handle, size, &prop, 0);
+    // P2P_DDR不足时，普通设备DDR仍可能满足分配，同卡共享可用它继续构建设备池。
+    // 可用容量随已有分配变化，因此按驱动的内存不足返回值决定回退。
+    if (is310P && ret == HAL_OUT_OF_MEMORY_ERROR && allowDdrFallback) {
+        BM_LOG_INFO("310P P2P_DDR分配不足，改用DDR driver:" << driverDeviceId << " size:" << size);
+        prop.mem_type = MEM_DDR_TYPE;
+        ret = DlHalApi::HalMemCreate(handle, size, &prop, 0);
+    }
+    if (ret != BM_OK || (is310P && *handle == nullptr)) {
+        BM_LOG_ERROR("HalMemCreate失败 driver:" << driverDeviceId << " size:" << size << " ret:" << ret);
+        return ret != BM_OK ? ret : BM_DL_FUNCTION_FAILED;
+    }
+    if (usedDdrFallback != nullptr) {
+        *usedDdrFallback = is310P && prop.mem_type == MEM_DDR_TYPE;
+    }
+    return BM_OK;
+}
+
+Result SetHalVmmAccess(void *address, size_t size, uint32_t driverDeviceId)
+{
+    drv_mem_access_desc access{};
+    access.type = MEM_ACCESS_TYPE_READWRITE;
+    access.location.side = MEM_DEV_SIDE;
+    access.location.id = driverDeviceId;
+    auto ret = DlHalApi::HalMemSetAccess(address, size, &access, 1);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("HalMemSetAccess失败 driver:" << driverDeviceId << " address:" << address << " size:" << size
+                                                   << " ret:" << ret);
+    }
+    return ret;
+}
+
+Result ReleaseHalVmm(HalVmmBuffer &buffer)
+{
+    if (buffer.mapped) {
+        auto ret = DlHalApi::HalMemUnmap(buffer.address);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HalMemUnmap失败 address:" << buffer.address << " ret:" << ret);
+            return ret;
+        }
+        buffer.mapped = false;
+    }
+    if (buffer.handle != nullptr) {
+        auto ret = DlHalApi::HalMemRelease(buffer.handle);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HalMemRelease失败 handle:" << buffer.handle << " ret:" << ret);
+            return ret;
+        }
+        buffer.handle = nullptr;
+    }
+    if (buffer.address != nullptr) {
+        auto ret = DlHalApi::HalMemAddressFree(buffer.address);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HalMemAddressFree失败 address:" << buffer.address << " ret:" << ret);
+            return ret;
+        }
+        buffer.address = nullptr;
+    }
+    buffer.size = 0;
+    return BM_OK;
+}
+
+Result ReserveHalVmm(size_t size, void *expected, HalVmmBuffer &buffer)
+{
+    if (size == 0 || size > std::numeric_limits<size_t>::max() - (HYBM_LARGE_PAGE_SIZE - 1) ||
+        buffer.address != nullptr || buffer.handle != nullptr) {
+        BM_LOG_ERROR("HAL VMM预留参数无效 size:" << size);
+        return BM_INVALID_PARAM;
+    }
+    buffer.size = (size + HYBM_LARGE_PAGE_SIZE - 1) & ~(HYBM_LARGE_PAGE_SIZE - 1);
+    auto ret = DlHalApi::HalMemAddressReserve(&buffer.address, buffer.size, 0, expected, 0);
+    if (ret != BM_OK || buffer.address == nullptr) {
+        BM_LOG_ERROR("HalMemAddressReserve失败 size:" << buffer.size << " expected:" << expected << " ret:" << ret);
+        buffer.address = nullptr;
+        return BM_DL_FUNCTION_FAILED;
+    }
+    if (expected != nullptr && buffer.address != expected) {
+        BM_LOG_ERROR("HAL预留地址不匹配 expected:" << expected << " actual:" << buffer.address);
+        (void)ReleaseHalVmm(buffer);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
+Result MapHalVmm(HalVmmBuffer &buffer, uint32_t driverDeviceId)
+{
+    auto ret = DlHalApi::HalMemMap(buffer.address, buffer.size, 0, buffer.handle, 0);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("HalMemMap失败 address:" << buffer.address << " ret:" << ret);
+        return ret;
+    }
+    buffer.mapped = true;
+    return SetHalVmmAccess(buffer.address, buffer.size, driverDeviceId);
+}
+
+Result AllocateHalVmm(uint32_t driverDeviceId, size_t size, void *expected, HalVmmBuffer &buffer)
+{
+    auto ret = ReserveHalVmm(size, expected, buffer);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    ret = CreateHalMemory(driverDeviceId, buffer.size, &buffer.handle);
+    if (ret == BM_OK) {
+        ret = MapHalVmm(buffer, driverDeviceId);
+    }
+    if (ret != BM_OK) {
+        (void)ReleaseHalVmm(buffer);
+    }
+    return ret;
+}
 
 namespace {
 int32_t initedLogicDeviceId = -1;
@@ -28,34 +160,53 @@ int32_t HybmGetInitedLogicDeviceId()
     return initedLogicDeviceId;
 }
 
-int32_t HybmModernInitMetaGva(void **globalMemoryBase, size_t allocSize, void **allocHandle)
+int32_t HybmModernInitMetaGva(uint32_t driverDeviceId, void **globalMemoryBase, size_t allocSize, void **allocHandle)
 {
-    drv_mem_handle_t **handle = (drv_mem_handle_t **)allocHandle;
-    uint64_t va = SVM_END_ADDR - GB;
-    auto ret = DlHalApi::HalMemAddressReserve(globalMemoryBase, GB, 0, reinterpret_cast<void *>(va), 0);
-    if (ret != 0) {
-        BM_LOG_ERROR("prepare virtual memory size(" << GB << ") failed. ret: " << ret);
+    const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
+    const uint64_t reserveBase = is310P ? HYBM_DEVICE_META_ADDR : SVM_END_ADDR - GB;
+    const size_t reserveSize = is310P ? allocSize : GB;
+    void *address = nullptr;
+    auto reserveOutput = is310P ? &address : globalMemoryBase;
+    auto ret = DlHalApi::HalMemAddressReserve(reserveOutput, reserveSize, 0, reinterpret_cast<void *>(reserveBase), 0);
+    if (ret != BM_OK || (is310P && address != reinterpret_cast<void *>(reserveBase))) {
+        BM_LOG_ERROR("元数据地址预留失败 driver:" << driverDeviceId << " expected:" << reserveBase
+                                                  << " actual:" << address << " ret:" << ret);
+        if (ret == BM_OK && address != nullptr) {
+            (void)DlHalApi::HalMemAddressFree(address);
+        }
         return BM_ERROR;
     }
-    drv_mem_prop memprop;
-    memprop.side = MEM_DEV_SIDE;
-    memprop.devid = initedLogicDeviceId;
-    memprop.module_id = 0;
-    memprop.pg_type = MEM_HUGE_PAGE_TYPE;
-    memprop.mem_type = MEM_HBM_TYPE;
-    memprop.reserve = 0;
-    ret = DlHalApi::HalMemCreate(handle, allocSize, &memprop, 0);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("HalMemCreate failed: " << ret);
+    drv_mem_handle_t *handle = nullptr;
+    auto handleOutput = is310P ? &handle : reinterpret_cast<drv_mem_handle_t **>(allocHandle);
+    ret = CreateHalMemory(driverDeviceId, allocSize, handleOutput);
+    if (ret != BM_OK && !is310P) {
         return BM_ERROR;
     }
-    ret = DlHalApi::HalMemMap(reinterpret_cast<void *>(HYBM_DEVICE_META_ADDR), allocSize, 0, *handle, 0);
+    handle = *handleOutput;
+    bool mapped = false;
+    if (ret == BM_OK) {
+        ret = DlHalApi::HalMemMap(reinterpret_cast<void *>(HYBM_DEVICE_META_ADDR), allocSize, 0, handle, 0);
+        mapped = ret == BM_OK;
+    }
+    if (mapped && is310P) {
+        ret = SetHalVmmAccess(reinterpret_cast<void *>(HYBM_DEVICE_META_ADDR), allocSize, driverDeviceId);
+    }
     if (ret != BM_OK) {
-        BM_LOG_ERROR("HalMemMap failed, ret: " << ret << " addr: 0x" << std::hex << HYBM_DEVICE_META_ADDR << " size: 0x"
-                                               << allocSize << " handle: " << *handle
-                                               << " devid: " << initedLogicDeviceId);
-        DlHalApi::HalMemRelease(*handle);
-        return BM_ERROR;
+        BM_LOG_ERROR("元数据内存初始化失败 driver:" << driverDeviceId << " size:" << allocSize << " ret:" << ret);
+        if (mapped) {
+            (void)DlHalApi::HalMemUnmap(reinterpret_cast<void *>(HYBM_DEVICE_META_ADDR));
+        }
+        if (handle != nullptr) {
+            (void)DlHalApi::HalMemRelease(handle);
+        }
+        if (is310P) {
+            (void)DlHalApi::HalMemAddressFree(address);
+        }
+        return is310P ? ret : BM_ERROR;
+    }
+    if (is310P) {
+        *globalMemoryBase = address;
+        *allocHandle = handle;
     }
     return BM_OK;
 }
@@ -97,8 +248,13 @@ int32_t hybm_init_hbm_gva(uint16_t deviceId, uint64_t flags, uint64_t &baseAddre
     }
 
     void *globalMemoryBase = nullptr;
-    size_t allocSize = HYBM_DEVICE_INFO_SIZE;
-    ret = HybmModernInitMetaGva(&globalMemoryBase, allocSize, allocHandle);
+    size_t allocSize = HYBM_DEVICE_INFO_SIZE; // 申请meta空间
+    if (socType == AscendSocType::ASCEND_310P || socType == AscendSocType::ASCEND_950 ||
+        HybmGetGvaVersion() == HYBM_GVA_V4) {
+        ret = HybmModernInitMetaGva(initedLogicDeviceId, &globalMemoryBase, allocSize, allocHandle);
+    } else {
+        ret = HybmLegacyInitMetaGva(&globalMemoryBase, allocSize, flags);
+    }
     if (ret != BM_OK) {
         BM_LOG_ERROR("hybm init meta gva failed: " << ret);
         return BM_ERROR;
