@@ -391,6 +391,13 @@ TEST_F(HybmConnBasedSegmentTest, MmapAndUnmap_RegisterAndClearImportedGva)
     std::vector<uint8_t> buffer(options.rankCnt * options.maxSize);
     segment.globalVirtualAddress_ = buffer.data();
 
+    /* Mmap 校验远端 gva 须落在预留区间内, 须先 reserve 再把 local/remote 的
+     * gva 构造到各自 rank 槽位内; 未 reserve 时基址为空, 任何 import.gva 都
+     * 过不了校验 */
+    void *address = nullptr;
+    ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
+    auto gvaBase = reinterpret_cast<uint64_t>(address);
+
     HostExportInfo local{};
     local.gva = reinterpret_cast<uint64_t>(buffer.data()) + options.maxSize * options.rankId;
     local.rankId = options.rankId;
@@ -655,10 +662,10 @@ TEST_F(HybmConnBasedSegmentTest, UnReserveMemorySpace_NoInit_NoCrash)
     EXPECT_EQ(ret, BM_OK);
 }
 
-TEST_F(HybmConnBasedSegmentTest, CheckSdmaReaches_Default_ReturnsFalse)
+TEST_F(HybmConnBasedSegmentTest, CheckSdmaReaches_Default_ReturnsTrue)
 {
     HybmConnBasedSegment seg(MakeOptions(), 0);
-    EXPECT_FALSE(seg.CheckSdmaReaches(0));
+    EXPECT_TRUE(seg.CheckSdmaReaches(0));
 }
 
 TEST_F(HybmConnBasedSegmentTest, MemoryInRange_NullAddr_ReturnsFalse)

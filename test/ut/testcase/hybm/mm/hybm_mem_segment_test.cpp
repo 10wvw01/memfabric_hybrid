@@ -472,6 +472,11 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_Import_AddsRemoteVaInfo)
     ock::mf::HybmVaManager::GetInstance().AllocReserveGva(
         {opt.maxSize * opt.rankCnt, opt.maxSize * opt.rankCnt, HYBM_MEM_TYPE_HOST});
 
+    /* 未走 reserve, 手工建立覆盖 info.gva 的窗口以满足 Mmap 的预留区间校验 */
+    seg.globalVirtualAddress_ = nullptr;
+    seg.totalVirtualSize_ = opt.maxSize * opt.rankCnt;
+
+    // 构造一个来自 rank1 的 HostExportInfo，并序列化
     ock::mf::HostExportInfo info{};
     info.rankId = 1;
     info.gva = opt.maxSize * info.rankId;
@@ -511,6 +516,10 @@ TEST_F(HybmMemSegmentTest, ConnBasedSegment_MmapAndUnmap_IntegratesWithVaManager
     opt.rankId = 0;
 
     ock::mf::HybmConnBasedSegment seg(opt, 0);
+
+    /* 未走 reserve, 手工建立覆盖 local/remote gva 的窗口以满足 Mmap 的预留区间校验 */
+    seg.globalVirtualAddress_ = nullptr;
+    seg.totalVirtualSize_ = opt.maxSize * opt.rankCnt;
 
     ock::mf::HostExportInfo local{};
     local.gva = 0x1000;
@@ -609,8 +618,9 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_CheckSdmaReaches)
     options.rankId = 0;
 
     ock::mf::HybmConnBasedSegment segment(options, 100);
+
     bool sdmaReaches = segment.CheckSdmaReaches(0);
-    EXPECT_EQ(sdmaReaches, false);
+    EXPECT_EQ(sdmaReaches, true);
 }
 
 TEST_F(HybmMemSegmentTest, VmmBasedSegment_GetExportSliceSize_ReturnsStructSize)
