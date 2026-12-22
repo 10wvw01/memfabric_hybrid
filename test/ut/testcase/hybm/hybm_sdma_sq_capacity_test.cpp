@@ -21,7 +21,7 @@ extern "C" long SdmaCapacityClock(long, ...);
 
 namespace {
 uint32_t queryCount, configCount, sleepCount, nextHead, publishedTail;
-uint64_t clockNowNs;
+uint64_t clockNowNs, clockStepNs;
 uint32_t clockCalls;
 bool clockFailure;
 int configResult;
@@ -68,6 +68,7 @@ extern "C" long SdmaCapacityClock(long number, ...)
     auto *ts = va_arg(args, timespec *);
     ts->tv_sec = clockNowNs / 1000000000ULL;
     ts->tv_nsec = clockNowNs % 1000000000ULL;
+    clockNowNs += clockStepNs;
     va_end(args);
     return 0;
 }
@@ -83,6 +84,7 @@ protected:
     {
         queryCount = configCount = sleepCount = 0;
         clockNowNs = 1000000000ULL;
+        clockStepNs = 0;
         clockCalls = 0;
         clockFailure = false;
         nextHead = 2;
@@ -156,6 +158,8 @@ TEST_F(SdmaSqCapacityTest, FullQueuePublishesPendingTasksAndRefreshesHead)
     EXPECT_EQ(submitSqe(&param, &context, sqe), 0);
     EXPECT_EQ(configCount, 1U);
     EXPECT_EQ(queryCount, 1U);
+    EXPECT_EQ(clockCalls, 0U);
+    EXPECT_EQ(sleepCount, 0U);
     EXPECT_EQ(context.sqHead, 2U);
     EXPECT_EQ(context.sqTail, 0U);
     EXPECT_EQ(ring[0], 0xA5);
@@ -175,10 +179,22 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
 TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 {
     nextHead = 0;
-    EXPECT_NE(submitSqe(&param, &context, sqe), 0);
+    clockStepNs = 500000000ULL;
+    EXPECT_EQ(submitSqe(&param, &context, sqe), 1363);
     EXPECT_EQ(context.sqTail, 7U);
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
-    EXPECT_GT(queryCount, 0U);
+    EXPECT_EQ(queryCount, 129U);
+    EXPECT_EQ(clockCalls, 3U);
+    EXPECT_EQ(sleepCount, 0U);
+}
+
+TEST_F(SdmaSqCapacityTest, ClockFailureStopsFullQueuePolling)
+{
+    nextHead = 0;
+    clockFailure = true;
+    EXPECT_EQ(submitSqe(&param, &context, sqe), 1363);
+    EXPECT_EQ(queryCount, 1U);
+    EXPECT_EQ(context.sqTail, 7U);
 }
 
 TEST_F(SdmaSqCapacityTest, DoorbellFailureDoesNotWriteAnotherDescriptor)
@@ -396,6 +412,22 @@ TEST_F(SdmaSqCapacityTest, TransferPairPadsZeroTailAndKeepsCompletionLast)
     EXPECT_EQ(target, 0x4000U);
 }
 
+TEST_F(SdmaDirectionTest, CompletedTransferAllowsImmediateStageReuse)
+{
+    const uint64_t seq = SMEM_SHM_SDMA_RS_STAGE_SLOTS;
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING +
+        (seq % SMEM_SHM_SDMA_RS_REQ_SLOTS) * sizeof(ock::mf::HybmSdmaReqMail));
+    *mail = {param.poolBaseGva + 4096, param.poolBaseGva + param.symSize + 8192, (1ULL << 63) | 4, 0};
+    ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
+    storeCell(param.resBase + SMEM_SHM_SDMA_RS_QUIET, 1);
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, seq), 0);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_STAGE), seq + 1);
+    EXPECT_EQ(configCount, 0U);
+    EXPECT_TRUE(context.pendingDoorbell);
+    EXPECT_EQ(clockCalls, 0U);
+    EXPECT_EQ(sleepCount, 0U);
+}
+
 TEST_F(SdmaDirectionTest, UnfinishedPreviousTransferPreventsStageOverwrite)
 {
     const uint64_t seq = SMEM_SHM_SDMA_RS_STAGE_SLOTS;
@@ -403,10 +435,15 @@ TEST_F(SdmaDirectionTest, UnfinishedPreviousTransferPreventsStageOverwrite)
         (seq % SMEM_SHM_SDMA_RS_REQ_SLOTS) * sizeof(ock::mf::HybmSdmaReqMail));
     *mail = {param.poolBaseGva + 4096, param.poolBaseGva + param.symSize + 8192, (1ULL << 63) | 4, 0};
     const uint64_t stage = param.resBase + SMEM_SHM_SDMA_RS_STAGE;
+    ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
+    clockStepNs = 1000000000ULL;
     storeCell(stage, 99);
     EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), 1366);
+    EXPECT_EQ(clockCalls, 2U);
+    EXPECT_EQ(sleepCount, 0U);
     EXPECT_EQ(loadCell(stage), 99U);
-    EXPECT_EQ(context.sqTail, 0U);
+    EXPECT_EQ(configCount, 1U);
+    EXPECT_EQ(context.sqTail, 1U);
 }
 
 class SdmaBatchTest : public SdmaDirectionTest {
