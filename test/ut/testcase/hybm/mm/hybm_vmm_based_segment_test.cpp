@@ -23,6 +23,7 @@
 #undef protected
 
 #include "hybm_va_manager.h"
+#include "dl_acl_api.h"
 
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
@@ -59,6 +60,54 @@ void ResetHalMemCalls()
     gHalMemUnmapCalls = 0;
     gHalMemReleaseCalls = 0;
     gHalMemAddressFreeCalls = 0;
+    }
+
+void *reserveExpected = nullptr;
+void *reserveResult = nullptr;
+void *releasedAddress = nullptr;
+size_t reservedWindowSize = 0;
+uint64_t reservedWindowFlags = 0;
+int reserveReturnCode = BM_OK;
+
+uint32_t createdMemTypes[2]{};
+uint32_t createCallCount = 0;
+int firstCreateResult = BM_OK;
+int secondCreateResult = BM_OK;
+
+int CreatePhysicalFor310P(drv_mem_handle_t **handle, size_t size, const drv_mem_prop *prop, uint64_t flags)
+{
+    EXPECT_EQ(prop->devid, 7U);
+    EXPECT_EQ(prop->side, MEM_DEV_SIDE);
+    EXPECT_EQ(prop->pg_type, MEM_HUGE_PAGE_TYPE);
+    EXPECT_EQ(size, HYBM_LARGE_PAGE_SIZE);
+    EXPECT_EQ(flags, 0U);
+    if (createCallCount < 2) {
+        createdMemTypes[createCallCount] = prop->mem_type;
+    }
+    ++createCallCount;
+    if (createCallCount == 1 && firstCreateResult != BM_OK) {
+        return firstCreateResult;
+    }
+    if (createCallCount == 2 && secondCreateResult != BM_OK) {
+        return secondCreateResult;
+    }
+    *handle = reinterpret_cast<drv_mem_handle_t *>(0x1234);
+    return BM_OK;
+}
+
+ock::mf::Result ReserveAddressForTest(void **base, size_t size, size_t, void *expected, uint64_t flags)
+{
+    reserveExpected = expected;
+    reservedWindowSize = size;
+    reservedWindowFlags = flags;
+    *base = reserveResult == nullptr ? expected : reserveResult;
+    return reserveReturnCode;
+}
+
+ock::mf::Result ReleaseAddressForTest(void *address)
+{
+    releasedAddress = address;
+    return BM_OK;
 }
 
 int HalMemImportOk(drv_mem_handle_type, MemShareHandle *, uint32_t, drv_mem_handle_t **handle)
@@ -106,6 +155,36 @@ int HalMemAddressFreeOk(void *)
     RecordHalMemCall(gHalMemAddressFreeCalls);
     return BM_OK;
 }
+int peerUserIdForRelease = 1;
+int convertPeerResult = BM_OK;
+int disablePeerResult = BM_OK;
+int disablePeerCalls = 0;
+
+ock::mf::Result ConvertPeerForRelease(int32_t phyId, int32_t *userId)
+{
+    EXPECT_EQ(phyId, 6);
+    *userId = peerUserIdForRelease;
+    return convertPeerResult;
+}
+
+ock::mf::Result DisablePeerForRelease(int32_t userId, uint32_t flags)
+{
+    EXPECT_EQ(userId, 1);
+    EXPECT_EQ(flags, 0U);
+    ++disablePeerCalls;
+    return disablePeerResult;
+}
+
+void Mock310PRelease()
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlAclApi::AclrtGetLogicDevIdByPhyDevId, ock::mf::Result(*)(int32_t, int32_t *))
+        .stubs()
+        .will(invoke(ConvertPeerForRelease));
+    MOCKER_CPP(&DlAclApi::AclrtDeviceDisablePeerAccess, ock::mf::Result(*)(int32_t, uint32_t))
+        .stubs()
+        .will(invoke(DisablePeerForRelease));
+}
 } // namespace
 
 class HybmVmmBasedSegmentTest : public testing::Test {
@@ -116,6 +195,17 @@ protected:
         HybmVaManager::GetInstance().ClearAll();
         ResetHalMemCalls();
         originalHalMemRelease_ = DlHalApi::pHalMemRelease;
+        peerUserIdForRelease = 1;
+        convertPeerResult = BM_OK;
+        disablePeerResult = BM_OK;
+        disablePeerCalls = 0;
+        reserveResult = nullptr;
+        reserveExpected = nullptr;
+        releasedAddress = nullptr;
+        reserveReturnCode = BM_OK;
+        createCallCount = 0;
+        firstCreateResult = BM_OK;
+        secondCreateResult = BM_OK;
     }
 
     void TearDown() override
@@ -564,4 +654,312 @@ TEST_F(HybmVmmBasedSegmentTest, MemoryInRange_ErrorBranches)
     EXPECT_FALSE(seg.MemoryInRange(reinterpret_cast<void *>(0x10000000), 4096)); // 4096
     EXPECT_FALSE(seg.MemoryInRange(reinterpret_cast<void *>(0x20000000), static_cast<uint64_t>(GB) + 1));
     EXPECT_TRUE(seg.MemoryInRange(reinterpret_cast<void *>(0x20000000), 4096)); // 4096
+}
+
+/* 310P 工厂分派: 统一路由到共用类(差异由类内 Is310PPath 分支处理, 专用段已删除) */
+TEST_F(HybmVmmBasedSegmentTest, CreateDispatchesToVmmBasedFor310P)
+{
+    MOCKER_CPP(&ock::mf::MemSegment::InitDeviceInfo, int32_t(*)(int32_t)).stubs().will(returnValue(BM_OK));
+    MemSegment::socType_ = AscendSocType::ASCEND_310P;
+    MemSegmentOptions opt{};
+    opt.segType = HYBM_MST_HBM;
+    opt.rankId = 0;
+    opt.rankCnt = 2;
+    opt.maxSize = HYBM_LARGE_PAGE_SIZE;
+    opt.size = HYBM_LARGE_PAGE_SIZE;
+    auto seg = MemSegment::Create(opt, 0);
+    GlobalMockObject::verify();
+    ASSERT_NE(seg, nullptr);
+    ASSERT_NE(std::dynamic_pointer_cast<HybmVmmBasedSegment>(seg), nullptr);
+}
+
+namespace {
+void MockRemoteWindowReservation()
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(AscendSocType::ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemAddressReserve, int (*)(void **, size_t, size_t, void *, uint64_t))
+        .stubs()
+        .will(invoke(ReserveAddressForTest));
+    MOCKER_CPP(&DlHalApi::HalMemAddressFree, int (*)(void *)).stubs().will(invoke(ReleaseAddressForTest));
+}
+MemSegmentOptions SmallHbmPool(uint32_t ranks)
+{
+    MemSegmentOptions options{};
+    options.segType = HYBM_MST_HBM;
+    options.rankCnt = ranks;
+    options.maxSize = HYBM_LARGE_PAGE_SIZE;
+    options.size = HYBM_LARGE_PAGE_SIZE;
+    return options;
+}
+} // namespace
+
+TEST_F(HybmVmmBasedSegmentTest, ReserveUsesHalRemoteWindowAndGiBAlignmentOn310P)
+{
+    MockRemoteWindowReservation();
+    for (uint32_t ranks : {1U, 2U}) {
+        HybmVmmBasedSegment segment(SmallHbmPool(ranks), 0);
+        void *address = nullptr;
+        ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
+        EXPECT_EQ(address, reinterpret_cast<void *>(HYBM_GVM_START_ADDR));
+        EXPECT_EQ(reserveExpected, address);
+        EXPECT_EQ(reservedWindowFlags, MEM_RSV_TYPE_REMOTE_MAP);
+        EXPECT_EQ(reservedWindowSize, GB);
+        EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
+        EXPECT_EQ(releasedAddress, address);
+        EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+    }
+}
+
+TEST_F(HybmVmmBasedSegmentTest, RemoteWindowFailureClearsManagerWithoutFreeingUnownedAddress)
+{
+    MockRemoteWindowReservation();
+    reserveReturnCode = BM_MALLOC_FAILED;
+    HybmVmmBasedSegment segment(SmallHbmPool(2), 0);
+    void *address = nullptr;
+    EXPECT_EQ(segment.ReserveMemorySpace(&address), BM_MALLOC_FAILED);
+    EXPECT_EQ(address, nullptr);
+    EXPECT_EQ(releasedAddress, nullptr);
+    EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, RemoteWindowMismatchReleasesReturnedAddressAndClearsManager)
+{
+    MockRemoteWindowReservation();
+    reserveResult = reinterpret_cast<void *>(HYBM_GVM_START_ADDR + GB);
+    HybmVmmBasedSegment segment(SmallHbmPool(2), 0);
+    void *address = nullptr;
+    EXPECT_EQ(segment.ReserveMemorySpace(&address), BM_MALLOC_FAILED);
+    EXPECT_EQ(address, nullptr);
+    EXPECT_EQ(releasedAddress, reserveResult);
+    EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, RemotePoolsUseDistinctWindowsAndReuseReleasedWindow)
+{
+    MockRemoteWindowReservation();
+    HybmVmmBasedSegment first(SmallHbmPool(2), 0), second(SmallHbmPool(2), 1), reused(SmallHbmPool(2), 2);
+    void *a = nullptr, *b = nullptr, *c = nullptr;
+    ASSERT_EQ(first.ReserveMemorySpace(&a), BM_OK);
+    ASSERT_EQ(second.ReserveMemorySpace(&b), BM_OK);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(b), reinterpret_cast<uint64_t>(a) + GB);
+    EXPECT_EQ(first.UnReserveMemorySpace(), BM_OK);
+    ASSERT_EQ(reused.ReserveMemorySpace(&c), BM_OK);
+    EXPECT_EQ(c, a);
+    EXPECT_EQ(second.UnReserveMemorySpace(), BM_OK);
+    EXPECT_EQ(reused.UnReserveMemorySpace(), BM_OK);
+    EXPECT_EQ(HybmVaManager::GetInstance().GetReservedCount(), 0U);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310PUsesDriverP2pDdr)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    drv_mem_handle_t *handle = nullptr;
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_OK);
+    EXPECT_EQ(sameCardOnly, false);
+    EXPECT_EQ(createCallCount, 1U);
+    EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
+    EXPECT_EQ(handle, reinterpret_cast<drv_mem_handle_t *>(0x1234));
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310PFallsBackOnDriverOutOfMemory)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    drv_mem_handle_t *handle = nullptr;
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_OK);
+    EXPECT_EQ(sameCardOnly, true);
+    EXPECT_EQ(createCallCount, 2U);
+    EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
+    EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310PDoesNotRetryOtherDriverErrors)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    firstCreateResult = BM_INVALID_PARAM;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    drv_mem_handle_t *handle = nullptr;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), BM_INVALID_PARAM);
+    EXPECT_EQ(createCallCount, 1U);
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310PPropagatesFallbackFailure)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
+    secondCreateResult = BM_ERROR;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    drv_mem_handle_t *handle = nullptr;
+    bool sameCardOnly = true;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle, &sameCardOnly), BM_ERROR);
+    EXPECT_EQ(sameCardOnly, false);
+    EXPECT_EQ(createCallCount, 2U);
+    EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, MallocNon310PKeepsHbmAndDoesNotUseDdrFallback)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    drv_mem_handle_t *handle = nullptr;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), HAL_OUT_OF_MEMORY_ERROR);
+    EXPECT_EQ(createCallCount, 1U);
+    EXPECT_EQ(createdMemTypes[0], MEM_HBM_TYPE);
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2P310PConvertsPhysicalToUserDevice)
+{
+    Mock310PRelease();
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 1);
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2P310PRetainsLeaseWhenConversionFails)
+{
+    Mock310PRelease();
+    convertPeerResult = BM_ERROR;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 0);
+    EXPECT_EQ(segment.p2pLeases_.count(6), 1U);
+    convertPeerResult = BM_OK;
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 1);
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2P310PRejectsNegativeConvertedDevice)
+{
+    Mock310PRelease();
+    peerUserIdForRelease = -1;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 0);
+    EXPECT_EQ(segment.p2pLeases_.count(6), 1U);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2P310PRetainsFailedLeaseForRetry)
+{
+    Mock310PRelease();
+    disablePeerResult = BM_ERROR;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 1);
+    EXPECT_EQ(segment.p2pLeases_.count(6), 1U);
+    disablePeerResult = BM_OK;
+    segment.ReleaseP2PLeases();
+    EXPECT_EQ(disablePeerCalls, 2);
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2PNon310PUsesOriginalDeviceNumbers)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
+    MOCKER_CPP(&DlAclApi::RtDisableP2P, ock::mf::Result(*)(uint32_t, uint32_t))
+        .expects(once())
+        .with(eq(2U), eq(6U))
+        .will(returnValue(BM_OK));
+    const int originalDeviceId = MemSegment::deviceId_;
+    MemSegment::deviceId_ = 2;
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 2);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+    MemSegment::deviceId_ = originalDeviceId;
+}
+
+TEST_F(HybmVmmBasedSegmentTest, ReleaseP2PSharedPeerWaitsForLastRemovedRank)
+{
+    Mock310PRelease();
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    HostSdmaExportInfo first{};
+    first.rankId = 1;
+    first.devicePhyId = 6;
+    HostSdmaExportInfo second = first;
+    second.rankId = 2;
+    segment.imports_ = {first, second};
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases({1});
+    EXPECT_EQ(disablePeerCalls, 0);
+    EXPECT_EQ(segment.p2pLeases_.count(6), 1U);
+    segment.ReleaseP2PLeases({1, 2});
+    EXPECT_EQ(disablePeerCalls, 1);
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Non310PFailedReleaseKeepsOriginalRecordRemoval)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
+    MOCKER_CPP(&DlAclApi::RtDisableP2P, ock::mf::Result(*)(uint32_t, uint32_t))
+        .expects(once())
+        .will(returnValue(BM_ERROR));
+    HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
+    segment.p2pLeases_.insert(6);
+    segment.ReleaseP2PLeases();
+    EXPECT_TRUE(segment.p2pLeases_.empty());
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310PFourRanksDoesNotFallbackOnOutOfMemory)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
+    MemSegmentOptions options{};
+    options.rankCnt = 4;
+    HybmVmmBasedSegment segment(options, 0);
+    drv_mem_handle_t *handle = nullptr;
+    EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), HAL_OUT_OF_MEMORY_ERROR);
+    EXPECT_EQ(createCallCount, 1U);
+    EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Malloc310POneAndTwoRanksAllowDdrFallback)
+{
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
+        .stubs()
+        .will(invoke(CreatePhysicalFor310P));
+    for (uint32_t count : {1U, 2U}) {
+        createCallCount = 0;
+        firstCreateResult = HAL_OUT_OF_MEMORY_ERROR;
+        MemSegmentOptions options{};
+        options.rankCnt = count;
+        HybmVmmBasedSegment segment(options, 0);
+        drv_mem_handle_t *handle = nullptr;
+        EXPECT_EQ(segment.MallocFromDevice(HYBM_LARGE_PAGE_SIZE, 7, &handle), BM_OK);
+        EXPECT_EQ(createCallCount, 2U);
+        EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
+        EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
+    }
 }
