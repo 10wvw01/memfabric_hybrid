@@ -12,7 +12,7 @@
 
 /*
  * P5 实机端到端验收: 310P 单卡双 die(dev0/dev1) 2-rank BM 双池
- * HBM 池(SDMA 位 -> HybmVmmBasedSegment HAL内存 + HostDataOpAclMemcpy) +
+ * HBM 池(SDMA 位 -> HybmVmmBasedSegment HAL 内存 + HostDataOpHalMemcpy) +
  * DRAM 池(HOST_SHM -> HybmHostShmSegment)
  * 校验流: HBM 池 H2G(peer) -> G2H(own) 读回; G2G peer->own 读回; DRAM 池 H2GH/GH2H
  * 用法: ./p5_e2e 0 &  ./p5_e2e 1 &  wait

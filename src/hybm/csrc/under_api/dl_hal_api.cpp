@@ -87,7 +87,38 @@ halMemTransShareableHandleFunc DlHalApi::pHalMemTransShareableHandle = nullptr;
 halMemGetAllocationGranularityFunc DlHalApi::pHalMemGetAllocationGranularity = nullptr;
 halMemAllocFunc DlHalApi::pHalMemAlloc = nullptr;
 halMemFreeFunc DlHalApi::pHalMemFree = nullptr;
+drvMemcpyFunc DlHalApi::pDrvMemcpy = nullptr;
+halMemCpyAsyncFunc DlHalApi::pHalMemCpyAsync = nullptr;
+halMemCpyAsyncWaitFinishFunc DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
 drvMemGetAttributeFunc DlHalApi::pDrvMemGetAttribute = nullptr;
+
+Result DlHalApi::DrvMemcpy(void *dst, const void *src, size_t size) noexcept
+{
+    if (pDrvMemcpy == nullptr) {
+        BM_LOG_ERROR("drvMemcpy 未加载，size:" << size);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pDrvMemcpy(reinterpret_cast<DVdeviceptr>(dst), size, reinterpret_cast<DVdeviceptr>(src), size);
+}
+
+Result DlHalApi::HalMemCpyAsync(void *dst, const void *src, size_t size, uint64_t &copyFd) noexcept
+{
+    // 驱动只允许等待一次，提交前必须确认能回收句柄。
+    if (pHalMemCpyAsync == nullptr || pHalMemCpyAsyncWaitFinish == nullptr) {
+        BM_LOG_ERROR("halMemCpyAsync 或 halMemCpyAsyncWaitFinish 未加载，size:" << size);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pHalMemCpyAsync(reinterpret_cast<DVdeviceptr>(dst), size, reinterpret_cast<DVdeviceptr>(src), size, &copyFd);
+}
+
+Result DlHalApi::HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept
+{
+    if (pHalMemCpyAsyncWaitFinish == nullptr) {
+        BM_LOG_ERROR("halMemCpyAsyncWaitFinish 未加载，copyFd:" << copyFd);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pHalMemCpyAsyncWaitFinish(copyFd);
+}
 
 Result DlHalApi::LoadDcmiLibrary()
 {
@@ -258,6 +289,10 @@ Result DlHalApi::LoadLibrary(uint32_t gvaVersion)
     DL_LOAD_SYM(pHalHostUnregisterEx, halHostUnregisterExFunc, halHandle, "halHostUnregisterEx");
     DL_LOAD_SYM(pDrvNotifyIdAddrOffset, drvNotifyIdAddrOffsetFunc, halHandle, "drvNotifyIdAddrOffset");
     DL_LOAD_SYM_OPTIONAL(pDrvMemGetAttribute, drvMemGetAttributeFunc, halHandle, "drvMemGetAttribute");
+    DL_LOAD_SYM_OPTIONAL(pDrvMemcpy, drvMemcpyFunc, halHandle, "drvMemcpy");
+    DL_LOAD_SYM_OPTIONAL(pHalMemCpyAsync, halMemCpyAsyncFunc, halHandle, "halMemCpyAsync");
+    DL_LOAD_SYM_OPTIONAL(pHalMemCpyAsyncWaitFinish, halMemCpyAsyncWaitFinishFunc, halHandle,
+                         "halMemCpyAsyncWaitFinish");
 
     gLoaded = true;
     return BM_OK;
@@ -319,6 +354,9 @@ void DlHalApi::CleanupHalApi()
     pHalMemTransShareableHandle = nullptr;
     pHalMemAlloc = nullptr;
     pHalMemFree = nullptr;
+    pDrvMemcpy = nullptr;
+    pHalMemCpyAsync = nullptr;
+    pHalMemCpyAsyncWaitFinish = nullptr;
     pDrvMemGetAttribute = nullptr;
 }
 

@@ -10,8 +10,9 @@ Host 端分别使用 `aclrtMallocHost` 分配的 pinned 内存和普通 `std::ve
 Host 和 Device 数据区间前后各留 64 字节，用于检测越界写入。
 
 直接 ACL 路径从 BM 取得导入后的设备地址，分别调用同步拷贝、异步拷贝后等待、
-四次异步提交后统一等待。BM 路径覆盖单次、四项批量、内部 stream 异步后
-`smem_bm_wait`，以及设置 `SMEM_BM_FLAG_USE_EXTERNAL_STREAM` 的外部 stream 异步后显式等待。
+四次异步提交后统一等待。BM 路径通过 HAL 搬运数据，覆盖单次、四项批量、异步提交后调用
+`smem_bm_wait` 和指定外部流四种方式。设置 `SMEM_BM_FLAG_USE_EXTERNAL_STREAM` 并传入流时，
+BM 先等待流中已有任务完成，再同步执行 HAL 拷贝。诊断程序保留返回后的显式流同步。
 每个结果包含校验所在 rank、数据来源 peer、同卡关系、Host 类型、入口和校验错误数。
 H2RD 校验 peer 写入本 rank 设备池的数据，RD2H 校验本 rank 从 peer 读回的数据。
 数据不一致时收集本组剩余组合，再汇总失败结果。

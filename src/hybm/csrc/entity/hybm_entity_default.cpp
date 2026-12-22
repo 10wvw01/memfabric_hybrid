@@ -173,10 +173,24 @@ int32_t MemEntityDefault::ReserveMemorySpace() noexcept
     return BM_OK;
 }
 
+// HAL 拷贝句柄可能仍在使用本地分片或导入地址，解除映射前先等提交的任务完成。
+Result MemEntityDefault::WaitForHalCopies() noexcept
+{
+    if (options_.bmType != HYBM_TYPE_HOST_INITIATE || dataOperator_ == nullptr ||
+        (options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0 || DlAclApi::GetAscendSocType() != ASCEND_310P) {
+        return BM_OK;
+    }
+    return dataOperator_->Wait(0);
+}
+
 int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
 {
     if (!initialized_) {
         return BM_OK;
+    }
+    const auto waitRet = WaitForHalCopies();
+    if (waitRet != BM_OK) {
+        return waitRet;
     }
 
     if (orchAcquired_) {
@@ -348,6 +362,10 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
         BM_LOG_ERROR("FreeLocalMemory: cannot resolve slice id="
                      << slice << ", neither hbmSegment_ nor dramSegment_ owns it; VaManager entry may leak");
         return BM_OK;
+    }
+    const auto waitRet = WaitForHalCopies();
+    if (waitRet != BM_OK) {
+        return waitRet;
     }
 
     if (orchAcquired_ && orchConfigured_ && orchSlice_ == slice) {
@@ -749,6 +767,9 @@ void MemEntityDefault::Unmap() noexcept
         return;
     }
 
+    if (WaitForHalCopies() != BM_OK) {
+        return;
+    }
     if (hbmSegment_ != nullptr) {
         hbmSegment_->Unmap();
     }
@@ -792,6 +813,10 @@ int32_t MemEntityDefault::RemoveImported(const std::vector<uint32_t> &ranks) noe
         return BM_NOT_INITIALIZED;
     }
 
+    const auto waitRet = WaitForHalCopies();
+    if (waitRet != BM_OK) {
+        return waitRet;
+    }
     if (transportManager_ != nullptr) {
         auto ret = transportManager_->RemoveRanks(ranks);
         if (ret != BM_OK) {

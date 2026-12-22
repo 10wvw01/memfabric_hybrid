@@ -100,6 +100,7 @@ private:
     Result InitTransManager();
     Result InitDataOperator();
     Result InitTagManager();
+    Result WaitForHalCopies() noexcept;
 
     void ReleaseResources();
     int32_t SetThreadAclDevice();

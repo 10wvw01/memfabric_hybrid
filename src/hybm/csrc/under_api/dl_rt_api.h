@@ -22,11 +22,13 @@ namespace mf {
 using rtStreamGetSqidFunc = int32_t (*)(const void *, uint32_t *);
 using rtStreamGetCqidFunc = int32_t (*)(const void *, uint32_t *, uint32_t *);
 using rtGetDevResAddressFunc = int32_t (*)(rtDevResInfo *, rtDevResAddrInfo *);
+using rtStreamSynchronizeFunc = int32_t (*)(void *);
 
 class DlRtApi {
 public:
     static Result LoadLibrary();
     static void CleanupLibrary();
+    static Result RtStreamSynchronize(void *stream);
 
     static inline Result RtStreamGetSqid(const void *stm, uint32_t *sqId)
     {
@@ -61,6 +63,7 @@ private:
     static rtStreamGetSqidFunc pRtStreamGetSqid;
     static rtStreamGetCqidFunc pRtStreamGetCqid;
     static rtGetDevResAddressFunc pRtGetDevResAddress;
+    static rtStreamSynchronizeFunc pRtStreamSynchronize;
 };
 } // namespace mf
 } // namespace ock
