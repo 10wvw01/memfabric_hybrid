@@ -23,7 +23,12 @@ namespace mf {
 using rtStreamGetSqidFunc = int32_t (*)(const void *, uint32_t *);
 using rtStreamGetCqidFunc = int32_t (*)(const void *, uint32_t *, uint32_t *);
 using rtGetDevResAddressFunc = int32_t (*)(rtDevResInfo *, rtDevResAddrInfo *);
-struct RtStreamHandle;
+
+// 流由运行时创建和管理，HYBM 只传递句柄，不构造或解引用流对象。
+struct RtStreamHandle {
+    RtStreamHandle() = delete;
+};
+
 using RtStreamSynchronizeFunc = std::function<int32_t(RtStreamHandle *)>;
 
 class DlRtApi {
