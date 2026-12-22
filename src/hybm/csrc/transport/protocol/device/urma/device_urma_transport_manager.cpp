@@ -520,7 +520,8 @@ Result DeviceUrmaTransportManager::InitLocalDeviceInfoLocked(const TransportOpti
         return ret;
     }
     mainboardId_ = topoManager_.GetMainboardId();
-    ret = SelectUrmaProtocol(mainboardId_, options.protocol, protocolOverride_, protocol_);
+    const auto protocolOverride = options.scene == HYBM_SCENE_OFFLOAD ? UrmaProtocol::UBC_CTP : protocolOverride_;
+    ret = SelectUrmaProtocol(mainboardId_, options.protocol, protocolOverride, protocol_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("device_urma SelectUrmaProtocol failed, deviceId="
                      << userId << " rankId=" << options_.rankId << " mainboardId=" << mainboardId_
