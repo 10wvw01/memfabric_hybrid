@@ -12,11 +12,14 @@
 #include "smem_bm_entry.h"
 
 #include <chrono>
+#include <cstring>
 
 #include "hybm_def.h"
 #include "hybm_big_mem.h"
 #include "hybm_common_include.h"
 #include "hybm_data_op.h"
+#include "hybm.h"
+#include "topology_preflight.h"
 #include "mf_env_define.h"
 #include "hybm_ptracer.h"
 #include "mf_env_util.h"
@@ -284,6 +287,12 @@ Result SmemBmEntry::Join(uint32_t flags)
     (void)flags;
     SM_ASSERT_RETURN(inited_, SM_NOT_INITIALIZED);
     TP_TRACE_BEGIN(TP_SMEM_GROUP_JOIN_RANK);
+    auto topoRet = TopologyPreflight();
+    if (topoRet != SM_OK) {
+        SM_LOG_ERROR("topology preflight failed, pool:" << options_.id << " rank:" << options_.rank << " ret:" << topoRet);
+        TP_TRACE_END(TP_SMEM_GROUP_JOIN_RANK, 1);
+        return topoRet;
+    }
 
     joinComplete_ = std::make_shared<std::promise<void>>();
     auto coreStore = _configStore->GetCoreStore();
@@ -348,6 +357,11 @@ Result SmemBmEntry::Leave(uint32_t flags)
     (void)flags;
     SM_ASSERT_RETURN(inited_, SM_NOT_INITIALIZED);
     TP_TRACE_BEGIN(TP_SMEM_GROUP_LEAVE_RANK);
+    if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P && (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U &&
+        coreOptions_.maxHBMSize > 0) {
+        SM_LOG_ERROR("leave not supported for 310P3 HBM pool, poolId:" << options_.id << " rank:" << options_.rank);
+        return SM_INVALID_PARAM;
+    }
 
     auto coreStore = _configStore->GetCoreStore();
     auto groupMgr = dynamic_cast<SmemGroupManager *>(coreStore.Get());
@@ -363,6 +377,22 @@ Result SmemBmEntry::Leave(uint32_t flags)
         TP_TRACE_END(TP_SMEM_GROUP_LEAVE_RANK, 1);
         return SM_ERROR;
     }
+Result SmemBmEntry::TopologyPreflight()
+{
+    if (hybm_get_soc_type() != HYBM_SOC_TYPE_310P) {
+        return SM_OK;
+    }
+    if ((coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0U) {
+        return SM_OK;
+    }
+    if (coreOptions_.maxHBMSize == 0) {
+        return SM_OK;
+    }
+
+    const int64_t timeoutMs = static_cast<int64_t>(options_.controlOperationTimeout) * 1000;
+    return CheckTopologyP2PSlots(_configStore, options_.rank, coreOptions_.devId, options_.rankSize, timeoutMs, "BM");
+}
+
 
     if (tcpStore->GetConnectStatus()) {
         if (auto leaveRet = groupMgr->Leave(); leaveRet != SM_OK) {
@@ -388,6 +418,7 @@ Result SmemBmEntry::Leave(uint32_t flags)
     if (auto ret = hybm_remove_all_imported(entity_, 0U); ret != SM_OK) {
         SM_LOG_WARN("SmemBmEntry::Leave remove imported peers failed, rank=" << options_.rank << " ret=" << ret);
     }
+
     return SM_OK;
 }
 
@@ -396,6 +427,12 @@ Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)
     SM_ASSERT_RETURN(inited_, SM_NOT_INITIALIZED);
     SM_ASSERT_RETURN(memType == SMEM_MEM_TYPE_DEVICE || memType == SMEM_MEM_TYPE_HOST, SM_INVALID_PARAM);
     SM_ASSERT_RETURN(size > 0, SM_INVALID_PARAM);
+    /* 310P3 HOST_SHM DRAM: localDRAMSize==maxDramSize, no room for extend */
+    if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P && (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
+        memType == SMEM_MEM_TYPE_HOST) {
+        SM_LOG_ERROR("extend not supported for 310P3 HOST_SHM DRAM pool, poolId:" << options_.id);
+        return SM_INVALID_PARAM;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     auto hybmMemType = memType == SMEM_MEM_TYPE_DEVICE ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
     auto slice = hybm_alloc_local_memory(entity_, hybmMemType, size, 0);
