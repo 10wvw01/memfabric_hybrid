@@ -14,7 +14,7 @@
 #include "hybm_data_op_device_urma.h"
 #include "hybm_data_op_host_shm.h"
 #include "hybm_data_op_host_rdma.h"
-#include "hybm_data_op_hal_memcpy.h"
+#include "host_data_op_hal_memcpy.h"
 #include "hybm_data_op_factory.h"
 #include "dl_acl_api.h"
 

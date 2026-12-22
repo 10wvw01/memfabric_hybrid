@@ -10,8 +10,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#ifndef MF_HYBM_DATA_OP_HAL_MEMCPY_H
-#define MF_HYBM_DATA_OP_HAL_MEMCPY_H
+#ifndef MF_HOST_DATA_OP_HAL_MEMCPY_H
+#define MF_HOST_DATA_OP_HAL_MEMCPY_H
 
 #include <memory>
 #include <mutex>
@@ -38,12 +38,12 @@ public:
     void CleanUp() noexcept override;
 
 private:
-    static bool NeedsHostStaging(const void *host, const void *deviceGva) noexcept;
+    static bool NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept;
     Result CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async) noexcept;
     Result CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept;
-    Result CopyDevice(void *dst, const void *src, size_t size, bool async) noexcept;
+    Result CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept;
     Result FinishPending() noexcept;
-    Result PrepareCopy(hybm_data_copy_direction direction, void *stream) const noexcept;
+    Result PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept;
 
     const uint32_t rankId_;
     std::mutex mutex_;
@@ -56,4 +56,4 @@ private:
 } // namespace mf
 } // namespace ock
 
-#endif // MF_HYBM_DATA_OP_HAL_MEMCPY_H
+#endif // MF_HOST_DATA_OP_HAL_MEMCPY_H

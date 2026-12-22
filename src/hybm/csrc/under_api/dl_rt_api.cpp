@@ -23,7 +23,7 @@ const char *DlRtApi::gRtLibName = "libruntime.so";
 rtStreamGetSqidFunc DlRtApi::pRtStreamGetSqid = nullptr;
 rtStreamGetCqidFunc DlRtApi::pRtStreamGetCqid = nullptr;
 rtGetDevResAddressFunc DlRtApi::pRtGetDevResAddress = nullptr;
-rtStreamSynchronizeFunc DlRtApi::pRtStreamSynchronize = nullptr;
+RtStreamSynchronizeFunc DlRtApi::pRtStreamSynchronize = nullptr;
 
 Result DlRtApi::LoadLibrary()
 {
@@ -43,13 +43,13 @@ Result DlRtApi::LoadLibrary()
     DL_LOAD_SYM(pRtStreamGetSqid, rtStreamGetSqidFunc, rtHandle, "rtStreamGetSqid");
     DL_LOAD_SYM(pRtStreamGetCqid, rtStreamGetCqidFunc, rtHandle, "rtStreamGetCqid");
     DL_LOAD_SYM_OPTIONAL(pRtGetDevResAddress, rtGetDevResAddressFunc, rtHandle, "rtGetDevResAddress");
-    DL_LOAD_SYM_OPTIONAL(pRtStreamSynchronize, rtStreamSynchronizeFunc, rtHandle, "rtStreamSynchronize");
+    DL_LOAD_SYM_OPTIONAL(pRtStreamSynchronize, RtStreamSynchronizeFunc, rtHandle, "rtStreamSynchronize");
 
     gLoaded = true;
     return BM_OK;
 }
 
-Result DlRtApi::RtStreamSynchronize(void *stream)
+Result DlRtApi::RtStreamSynchronize(RtStreamHandle stream)
 {
     auto ret = LoadLibrary();
     if (ret != BM_OK) {

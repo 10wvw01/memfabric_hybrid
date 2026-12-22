@@ -20,7 +20,7 @@
 #define private public
 #include "dl_hal_api.h"
 #include "dl_rt_api.h"
-#include "hybm_data_op_hal_memcpy.h"
+#include "host_data_op_hal_memcpy.h"
 #include "hybm_entity_default.h"
 #undef private
 
@@ -82,9 +82,9 @@ protected:
 
     HostDataOpHalMemcpy op_{LOCAL_RANK};
     ExtOptions async_{};
-    halMemCpyAsyncFunc submit_{};
-    halMemCpyAsyncWaitFinishFunc wait_{};
-    rtStreamSynchronizeFunc streamSync_{};
+    HalMemCpyAsyncFunc submit_{};
+    HalMemCpyAsyncWaitFinishFunc wait_{};
+    RtStreamSynchronizeFunc streamSync_{};
 };
 
 TEST_F(HybmDataOpHalMemcpyTest, FactorySelectsHalFor310P)
@@ -245,15 +245,14 @@ TEST_F(HybmDataOpHalMemcpyTest, OnlyCrossCardPinnedHostNeedsStaging)
 {
     auto &mgr = HybmVaManager::GetInstance();
     AllocatedGvaInfo remote{{DEVICE_GVA, DEVICE_GVA, 0, PAGE_BYTES, HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK, PEER_RANK};
-    const auto device = reinterpret_cast<void *>(DEVICE_GVA);
-    const auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + PAGE_BYTES);
+    constexpr uint64_t pinned = HYBM_HBM_START_ADDR + PAGE_BYTES;
     ASSERT_EQ(mgr.AddVaInfo(remote), BM_OK);
-    EXPECT_FALSE(op_.NeedsHostStaging(pinned, device));
+    EXPECT_FALSE(op_.NeedsHostStaging(pinned, DEVICE_GVA));
     mgr.RemoveOneVaInfo(DEVICE_GVA);
     remote.crossCard = true;
     ASSERT_EQ(mgr.AddVaInfo(remote), BM_OK);
-    EXPECT_TRUE(op_.NeedsHostStaging(pinned, device));
-    EXPECT_FALSE(op_.NeedsHostStaging(reinterpret_cast<void *>(HYBM_HBM_END_ADDR), device));
+    EXPECT_TRUE(op_.NeedsHostStaging(pinned, DEVICE_GVA));
+    EXPECT_FALSE(op_.NeedsHostStaging(HYBM_HBM_END_ADDR, DEVICE_GVA));
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, StagedHostCopiesAndFailedRead)

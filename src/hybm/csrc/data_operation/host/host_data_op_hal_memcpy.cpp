@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#include "hybm_data_op_hal_memcpy.h"
+#include "host_data_op_hal_memcpy.h"
 
 #include <algorithm>
 #include <cstring>
@@ -37,30 +37,40 @@ constexpr AddressTypes ADDRESS_TYPES[] = {
 };
 static_assert(sizeof(ADDRESS_TYPES) / sizeof(AddressTypes) == HYBM_DATA_COPY_DIRECTION_AUTO);
 
-void *ResolveAddress(void *ptr, uint32_t type, size_t size) noexcept
+// HAL 和地址管理器使用 64 位地址。C++17 下只复制指针本身的位表示，不访问指向的设备内存。
+template<typename T>
+uint64_t AddressOf(T *ptr) noexcept
 {
-    const auto addr = reinterpret_cast<uint64_t>(ptr);
+    static_assert(sizeof(ptr) == sizeof(uint64_t));
+    uint64_t addr = 0;
+    std::memcpy(&addr, &ptr, sizeof(addr));
+    return addr;
+}
+
+void *ResolveAddress(uint64_t addr, uint32_t type, size_t size) noexcept
+{
     const auto [info, found] = HybmVaManager::GetInstance().FindAllocByVa(addr);
-    if (!found) {
-        return ptr;
+    if (found) {
+        // 全局地址必须有对应的本地映射，且整段数据都在映射内，主机才能安全访问。
+        const auto offset = addr - info.base.va[HVM_GVA];
+        if (info.base.va[type] == 0 || size > info.base.size - offset) {
+            return nullptr;
+        }
+        addr = info.base.va[type] + offset;
     }
-    // 全局地址必须有对应的本地映射，且整段数据都在映射内，主机才能安全访问。
-    const auto offset = addr - info.base.va[HVM_GVA];
-    if (info.base.va[type] == 0 || size > info.base.size - offset) {
-        return nullptr;
-    }
-    return reinterpret_cast<void *>(info.base.va[type] + offset);
+    void *ptr = nullptr;
+    std::memcpy(&ptr, &addr, sizeof(ptr));
+    return ptr;
 }
 
 } // namespace
 
-bool HostDataOpHalMemcpy::NeedsHostStaging(const void *host, const void *deviceGva) noexcept
+bool HostDataOpHalMemcpy::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
 {
-    const auto addr = reinterpret_cast<uint64_t>(host);
-    if (addr < HYBM_HBM_START_ADDR || addr >= HYBM_HBM_END_ADDR) {
+    if (host < HYBM_HBM_START_ADDR || host >= HYBM_HBM_END_ADDR) {
         return false;
     }
-    const auto info = HybmVaManager::GetInstance().QueryAddr(reinterpret_cast<uint64_t>(deviceGva));
+    const auto info = HybmVaManager::GetInstance().QueryAddr(deviceGva);
     return info.memType == HYBM_MEM_TYPE_DEVICE && info.importedRankId != INVALID_RANK_ID && info.crossCard;
 }
 
@@ -120,11 +130,11 @@ void HostDataOpHalMemcpy::TransformVa(void *&src, void *&dst, hybm_data_copy_dir
         BM_LOG_ERROR("Invalid copy direction:" << direction << " rankId:" << rankId_);
         return;
     }
-    src = ResolveAddress(src, ADDRESS_TYPES[direction].src, 1);
-    dst = ResolveAddress(dst, ADDRESS_TYPES[direction].dst, 1);
+    src = ResolveAddress(AddressOf(src), ADDRESS_TYPES[direction].src, 1);
+    dst = ResolveAddress(AddressOf(dst), ADDRESS_TYPES[direction].dst, 1);
 }
 
-Result HostDataOpHalMemcpy::CopyDevice(void *dst, const void *src, size_t size, bool async) noexcept
+Result HostDataOpHalMemcpy::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
 {
     // 310P 的 halMemcpy 无法覆盖 H2D 和 D2H，统一使用 HAL 异步提交，同步调用在返回前等待完成。
     const auto ret = DlHalApi::HalMemCpyAsync(dst, src, size, copyFd_);
@@ -156,7 +166,7 @@ Result HostDataOpHalMemcpy::CopyStaged(const hybm_copy_params &params, bool srcD
     for (size_t offset = 0; offset < params.dataSize;) {
         const auto size = std::min<size_t>(params.dataSize - offset, capacity);
         if (srcDevice) {
-            auto ret = CopyDevice(staging_.get(), src + offset, size, false);
+            auto ret = CopyDevice(AddressOf(staging_.get()), AddressOf(src + offset), size, false);
             if (ret != BM_OK) {
                 return ret;
             }
@@ -166,7 +176,7 @@ Result HostDataOpHalMemcpy::CopyStaged(const hybm_copy_params &params, bool srcD
         if (dstDevice) {
             // 只有最后一块可延后等待，前面的块要在下一轮复用缓冲区。
             const bool defer = async && offset + size == params.dataSize;
-            auto ret = CopyDevice(dst + offset, staging_.get(), size, defer);
+            auto ret = CopyDevice(AddressOf(dst + offset), AddressOf(staging_.get()), size, defer);
             if (ret != BM_OK) {
                 return ret;
             }
@@ -184,8 +194,8 @@ Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_dire
     if (ret != BM_OK) {
         return ret;
     }
-    const auto srcGva = params.src;
-    const auto dstGva = params.dest;
+    const auto srcGva = AddressOf(params.src);
+    const auto dstGva = AddressOf(params.dest);
     params.src = ResolveAddress(srcGva, ADDRESS_TYPES[direction].src, params.dataSize);
     params.dest = ResolveAddress(dstGva, ADDRESS_TYPES[direction].dst, params.dataSize);
     if (params.src == nullptr || params.dest == nullptr || params.dataSize == 0) {
@@ -200,19 +210,22 @@ Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_dire
         return BM_OK;
     }
     // 共享设备地址之间的拷贝拆为 D2H 和 H2D，避免直接提交共享地址的 D2D。
-    if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(params.dest, srcGva)) ||
-        (dstDevice && NeedsHostStaging(params.src, dstGva))) {
+    const auto src = AddressOf(params.src);
+    const auto dst = AddressOf(params.dest);
+    if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(dst, srcGva)) ||
+        (dstDevice && NeedsHostStaging(src, dstGva))) {
         return CopyStaged(params, srcDevice, dstDevice, async);
     }
-    return CopyDevice(params.dest, params.src, params.dataSize, async);
+    return CopyDevice(dst, src, params.dataSize, async);
 }
 
-Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, void *stream) const noexcept
+Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept
 {
     if (static_cast<uint32_t>(direction) >= HYBM_DATA_COPY_DIRECTION_AUTO) {
         BM_LOG_ERROR("Invalid HAL copy direction:" << direction << " rankId:" << rankId_);
         return BM_INVALID_PARAM;
     }
+    const auto stream = options.stream;
     if (stream == nullptr) {
         return BM_OK;
     }
@@ -227,7 +240,7 @@ Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, void
 Result HostDataOpHalMemcpy::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
-    auto ret = PrepareCopy(direction, options.stream);
+    auto ret = PrepareCopy(direction, options);
     if (ret != BM_OK) {
         return ret;
     }
@@ -252,7 +265,7 @@ Result HostDataOpHalMemcpy::BatchDataCopy(hybm_batch_copy_params &params, hybm_d
         BM_LOG_ERROR("Invalid HAL batch, rankId:" << rankId_ << " batchSize:" << params.batchSize);
         return BM_INVALID_PARAM;
     }
-    auto ret = PrepareCopy(direction, options.stream);
+    auto ret = PrepareCopy(direction, options);
     if (ret != BM_OK) {
         return ret;
     }

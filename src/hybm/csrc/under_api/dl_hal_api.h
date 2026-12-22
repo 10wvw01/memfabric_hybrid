@@ -74,8 +74,8 @@ using halMemTransShareableHandleFunc = int (*)(drv_mem_handle_type, struct MemSh
 using halMemGetAllocationGranularityFunc = int (*)(const struct drv_mem_prop *, drv_mem_granularity_options, size_t *);
 using halMemAllocFunc = int (*)(void **, uint64_t, uint64_t);
 using halMemFreeFunc = int (*)(void *);
-using halMemCpyAsyncFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *);
-using halMemCpyAsyncWaitFinishFunc = DVresult (*)(uint64_t);
+using HalMemCpyAsyncFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *);
+using HalMemCpyAsyncWaitFinishFunc = DVresult (*)(uint64_t);
 using drvMemGetAttributeFunc = DVresult (*)(DVdeviceptr, struct DVattribute *);
 using dcmiInitFunc = int32_t (*)();
 using dcmiGetAffinityCpuInfoFunc = int32_t (*)(int32_t, char *, int32_t *);
@@ -508,7 +508,7 @@ public:
         return pHalMemCpyAsync != nullptr && pHalMemCpyAsyncWaitFinish != nullptr;
     }
 
-    static Result HalMemCpyAsync(void *dst, const void *src, size_t size, uint64_t &copyFd) noexcept;
+    static Result HalMemCpyAsync(DVdeviceptr dst, DVdeviceptr src, size_t size, uint64_t &copyFd) noexcept;
     static Result HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept;
 
     static inline int DrvMemGetAttribute(DVdeviceptr vptr, struct DVattribute *attr)
@@ -588,8 +588,8 @@ private:
     static halMemGetAllocationGranularityFunc pHalMemGetAllocationGranularity;
     static halMemAllocFunc pHalMemAlloc;
     static halMemFreeFunc pHalMemFree;
-    static halMemCpyAsyncFunc pHalMemCpyAsync;
-    static halMemCpyAsyncWaitFinishFunc pHalMemCpyAsyncWaitFinish;
+    static HalMemCpyAsyncFunc pHalMemCpyAsync;
+    static HalMemCpyAsyncWaitFinishFunc pHalMemCpyAsyncWaitFinish;
     static drvMemGetAttributeFunc pDrvMemGetAttribute;
 };
 
