@@ -138,8 +138,8 @@ private:
 
     int ImportPeerEntities(const std::vector<RankFullInfo> &others) noexcept;
     int ImportPeerSlices(const std::vector<RankFullInfo> &others) noexcept;
-    // 过滤掉已 REMOVE、或属于旧实例（baseInfo 与最近一次 ADD 不一致）的 peer，返回可建链的 rank 列表
     std::vector<uint32_t> SelectEstablishTargets(const std::vector<RankFullInfo> &peers) const noexcept;
+    Result TopologyPreflight();
 
 private:
     bool inited_ = false;
