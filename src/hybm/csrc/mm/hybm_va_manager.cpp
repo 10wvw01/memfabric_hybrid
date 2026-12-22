@@ -238,7 +238,7 @@ Result HybmVaManager::GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) co
         return BM_INVALID_PARAM;
     }
 
-    if (soc_ == ASCEND_950) {
+    if (soc_ == ASCEND_950 || soc_ == ASCEND_310P) {
         DVattribute attr{};
         auto ret = DlHalApi::DrvMemGetAttribute(static_cast<DVdeviceptr>(va), &attr);
         if (ret != BM_OK) {
@@ -260,9 +260,12 @@ Result HybmVaManager::GetLocalMemoryType(uint64_t va, hybm_mem_type &memType) co
 uint8_t HybmVaManager::ClassifyAddressMask(const uint64_t va)
 {
     auto r = QueryAddr(va);
-    // 已 import → 单 GLOBAL
-    if (r.inAllocGva && r.importedRankId != INVALID_RANK_ID) {
-        return (r.memType == HYBM_MEM_TYPE_DEVICE) ? BIT_GLOBAL_DEVICE : BIT_GLOBAL_HOST;
+    if (r.inAllocGva) {
+        if (r.importedRankId != INVALID_RANK_ID) {
+            return (r.memType == HYBM_MEM_TYPE_DEVICE) ? BIT_GLOBAL_DEVICE : BIT_GLOBAL_HOST;
+        }
+        return (r.memType == HYBM_MEM_TYPE_DEVICE) ? (BIT_LOCAL_DEVICE | BIT_GLOBAL_DEVICE)
+                                                    : (BIT_LOCAL_HOST | BIT_GLOBAL_HOST);
     }
     // reservedMap_ → GVA，已在 allocatedMap_ 中才设有效位
     {
