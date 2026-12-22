@@ -195,6 +195,7 @@ struct AllocatedGvaInfo {
     BaseAllocatedGvaInfo base;
     AddressOwnership ownership{AddressOwnership::Local};
     ShareHandleStr shareHandle; // share_info (binary-safe string), empty when not registered
+    bool crossCard{false};
 
     AllocatedGvaInfo() = default;
     explicit AllocatedGvaInfo(BaseAllocatedGvaInfo b, AddressOwnership ownership = AddressOwnership::Local)
@@ -266,6 +267,7 @@ struct AddrQueryResult {
     hybm_mem_type memType{HYBM_MEM_TYPE_BUTT};
     bool imported{false};
     bool requiresTranslation{false};
+    bool crossCard{false};
 };
 
 /*
@@ -396,6 +398,7 @@ private:
             result.inAllocGva = true;
             result.memType = info.base.memType;
             result.imported = info.IsImported();
+            result.crossCard = info.crossCard;
             const auto localVa = info.base.va[info.base.memType == HYBM_MEM_TYPE_DEVICE ? HVM_DVA : HVM_HVA];
             result.requiresTranslation = localVa != 0 && localVa != info.base.va[HVM_GVA];
         }
