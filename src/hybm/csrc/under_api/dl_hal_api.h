@@ -74,7 +74,6 @@ using halMemTransShareableHandleFunc = int (*)(drv_mem_handle_type, struct MemSh
 using halMemGetAllocationGranularityFunc = int (*)(const struct drv_mem_prop *, drv_mem_granularity_options, size_t *);
 using halMemAllocFunc = int (*)(void **, uint64_t, uint64_t);
 using halMemFreeFunc = int (*)(void *);
-using drvMemcpyFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t);
 using halMemCpyAsyncFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *);
 using halMemCpyAsyncWaitFinishFunc = DVresult (*)(uint64_t);
 using drvMemGetAttributeFunc = DVresult (*)(DVdeviceptr, struct DVattribute *);
@@ -504,12 +503,11 @@ public:
         return pHalMemFree(pp);
     }
 
-    static bool HasMemcpy() noexcept
+    static bool HasAsyncMemcpy() noexcept
     {
-        return pDrvMemcpy != nullptr;
+        return pHalMemCpyAsync != nullptr && pHalMemCpyAsyncWaitFinish != nullptr;
     }
 
-    static Result DrvMemcpy(void *dst, const void *src, size_t size) noexcept;
     static Result HalMemCpyAsync(void *dst, const void *src, size_t size, uint64_t &copyFd) noexcept;
     static Result HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept;
 
@@ -590,7 +588,6 @@ private:
     static halMemGetAllocationGranularityFunc pHalMemGetAllocationGranularity;
     static halMemAllocFunc pHalMemAlloc;
     static halMemFreeFunc pHalMemFree;
-    static drvMemcpyFunc pDrvMemcpy;
     static halMemCpyAsyncFunc pHalMemCpyAsync;
     static halMemCpyAsyncWaitFinishFunc pHalMemCpyAsyncWaitFinish;
     static drvMemGetAttributeFunc pDrvMemGetAttribute;

@@ -72,8 +72,8 @@ HostDataOpHalMemcpy::~HostDataOpHalMemcpy()
 Result HostDataOpHalMemcpy::Initialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
-    if (!DlHalApi::HasMemcpy()) {
-        BM_LOG_ERROR("310P 缺少 HAL drvMemcpy，rankId:" << rankId_);
+    if (!DlHalApi::HasAsyncMemcpy()) {
+        BM_LOG_ERROR("310P 缺少 halMemCpyAsync 或 halMemCpyAsyncWaitFinish，rankId:" << rankId_);
         return BM_UNDER_API_UNLOAD;
     }
     inited_ = true;
@@ -126,14 +126,15 @@ void HostDataOpHalMemcpy::TransformVa(void *&src, void *&dst, hybm_data_copy_dir
 
 Result HostDataOpHalMemcpy::CopyDevice(void *dst, const void *src, size_t size, bool async) noexcept
 {
-    const auto ret = async ? DlHalApi::HalMemCpyAsync(dst, src, size, copyFd_) : DlHalApi::DrvMemcpy(dst, src, size);
+    // 310P 的 halMemcpy 无法覆盖 H2D 和 D2H，统一使用 HAL 异步提交，同步调用在返回前等待完成。
+    const auto ret = DlHalApi::HalMemCpyAsync(dst, src, size, copyFd_);
     if (ret != BM_OK) {
-        BM_LOG_ERROR((async ? "halMemCpyAsync" : "drvMemcpy") << " failed, rankId:" << rankId_ << " src:" << src
-                                                              << " dst:" << dst << " size:" << size << " ret:" << ret);
+        BM_LOG_ERROR("halMemCpyAsync failed, rankId:" << rankId_ << " src:" << src << " dst:" << dst << " size:" << size
+                                                      << " ret:" << ret);
         return ret;
     }
-    pending_ = async;
-    return BM_OK;
+    pending_ = true;
+    return async ? BM_OK : FinishPending();
 }
 
 Result HostDataOpHalMemcpy::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice,
@@ -198,7 +199,7 @@ Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_dire
         std::memmove(params.dest, params.src, params.dataSize);
         return BM_OK;
     }
-    // HAL 异步接口只接受 H2D 和 D2H，drvMemcpy 对共享设备地址的 D2D 也有限制。
+    // 共享设备地址之间的拷贝拆为 D2H 和 H2D，避免直接提交共享地址的 D2D。
     if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(params.dest, srcGva)) ||
         (dstDevice && NeedsHostStaging(params.src, dstGva))) {
         return CopyStaged(params, srcDevice, dstDevice, async);

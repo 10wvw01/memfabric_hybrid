@@ -255,19 +255,10 @@ int halMemFree(void *pp)
     return 0;
 }
 
-DVresult drvMemcpy(DVdeviceptr dst, size_t capacity, DVdeviceptr src, size_t size)
-{
-    if (dst == 0 || src == 0 || size > capacity) {
-        return RETURN_ERROR;
-    }
-    std::memmove(reinterpret_cast<void *>(dst), reinterpret_cast<const void *>(src), size);
-    return RETURN_OK;
-}
-
 // 延迟到等待时才读取源地址，可以检测提前释放或覆盖中转内存的问题。
 DVresult halMemCpyAsync(DVdeviceptr dst, size_t capacity, DVdeviceptr src, size_t size, uint64_t *fd)
 {
-    if (fd == nullptr || size > capacity) {
+    if (fd == nullptr || dst == 0 || src == 0 || size > capacity) {
         return RETURN_ERROR;
     }
     auto pending = new (std::nothrow) PendingHalCopy{dst, src, size};
@@ -278,6 +269,10 @@ DVresult halMemCpyAsync(DVdeviceptr dst, size_t capacity, DVdeviceptr src, size_
 DVresult halMemCpyAsyncWaitFinish(uint64_t fd)
 {
     std::unique_ptr<PendingHalCopy> copy(reinterpret_cast<PendingHalCopy *>(fd));
-    return copy ? drvMemcpy(copy->dst, copy->size, copy->src, copy->size) : RETURN_ERROR;
+    if (copy == nullptr) {
+        return RETURN_ERROR;
+    }
+    std::memmove(reinterpret_cast<void *>(copy->dst), reinterpret_cast<const void *>(copy->src), copy->size);
+    return RETURN_OK;
 }
 }

@@ -54,11 +54,9 @@ protected:
     {
         GlobalMockObject::reset();
         ASSERT_EQ(hybm_init(DEVICE_ID, 0U), BM_OK);
-        syncCopy_ = DlHalApi::pDrvMemcpy;
         submit_ = DlHalApi::pHalMemCpyAsync;
         wait_ = DlHalApi::pHalMemCpyAsyncWaitFinish;
         streamSync_ = DlRtApi::pRtStreamSynchronize;
-        ASSERT_NE(syncCopy_, nullptr);
         ASSERT_NE(submit_, nullptr);
         ASSERT_NE(wait_, nullptr);
         async_.flags = ASYNC_COPY_FLAG;
@@ -74,7 +72,6 @@ protected:
                 mgr.RemoveOneVaInfo(gva);
             }
         }
-        DlHalApi::pDrvMemcpy = syncCopy_;
         DlHalApi::pHalMemCpyAsync = submit_;
         DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
         DlRtApi::pRtStreamSynchronize = streamSync_;
@@ -85,7 +82,6 @@ protected:
 
     HostDataOpHalMemcpy op_{LOCAL_RANK};
     ExtOptions async_{};
-    drvMemcpyFunc syncCopy_{};
     halMemCpyAsyncFunc submit_{};
     halMemCpyAsyncWaitFinishFunc wait_{};
     rtStreamSynchronizeFunc streamSync_{};
@@ -116,10 +112,13 @@ TEST_F(HybmDataOpHalMemcpyTest, RejectsInvalidInputsAndMissingSymbols)
     EXPECT_EQ(op_.BatchDataCopy(empty, D2D, {}), BM_INVALID_PARAM);
     DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
     EXPECT_EQ(op_.DataCopy(params, H2D, async_), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(op_.DataCopy(params, D2H, {}), BM_UNDER_API_UNLOAD);
     EXPECT_EQ(op_.Wait(0), BM_OK);
     op_.UnInitialize();
     EXPECT_EQ(op_.DataCopy(params, H2D, {}), BM_NOT_INITIALIZED);
-    DlHalApi::pDrvMemcpy = nullptr;
+    EXPECT_EQ(op_.Initialize(), BM_UNDER_API_UNLOAD);
+    DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
+    DlHalApi::pHalMemCpyAsync = nullptr;
     EXPECT_EQ(op_.Initialize(), BM_UNDER_API_UNLOAD);
     EXPECT_EQ(dst, 0UL);
 }
@@ -266,7 +265,7 @@ TEST_F(HybmDataOpHalMemcpyTest, StagedHostCopiesAndFailedRead)
     ASSERT_EQ(op_.CopyStaged({&dev, &dst, sizeof(src)}, true, false, false), BM_OK);
     ASSERT_EQ(dst, src);
     dst = 0UL;
-    DlHalApi::pDrvMemcpy = [](DVdeviceptr, size_t, DVdeviceptr, size_t) { return COPY_ERROR; };
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
     EXPECT_EQ(op_.CopyStaged({&dev, &dst, sizeof(src)}, true, false, false), COPY_ERROR);
     EXPECT_EQ(dst, 0UL);
 }
@@ -289,8 +288,27 @@ TEST_F(HybmDataOpHalMemcpyTest, SubmissionAndWaitErrorsDoNotReplayCopy)
     EXPECT_EQ(op_.Wait(0), COPY_ERROR);
     EXPECT_EQ(op_.Wait(0), BM_OK);
     EXPECT_EQ(dst, 0UL);
+    DlHalApi::pHalMemCpyAsync = submit_;
+    DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
     EXPECT_EQ(op_.DataCopy(params, H2D, {}), BM_OK);
     EXPECT_EQ(dst, src);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, SyncCopyReportsHalErrorsBeforeReturning)
+{
+    uint64_t src = 1UL;
+    uint64_t dst = 0UL;
+    hybm_copy_params params{&src, &dst, sizeof(src)};
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
+    EXPECT_EQ(op_.DataCopy(params, H2D, {}), COPY_ERROR);
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *fd) {
+        *fd = 0UL;
+        return BM_OK;
+    };
+    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t) { return COPY_ERROR; };
+    EXPECT_EQ(op_.DataCopy(params, D2H, {}), COPY_ERROR);
+    EXPECT_EQ(op_.Wait(0), BM_OK);
+    EXPECT_EQ(dst, 0UL);
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, FailedBatchStopsAtFirstError)
