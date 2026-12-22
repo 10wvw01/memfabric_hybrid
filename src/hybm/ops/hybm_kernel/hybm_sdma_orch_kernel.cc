@@ -203,11 +203,6 @@ struct SdmaWaitBudget {
     uint64_t startNs = 0;
     uint64_t polls = 0;
 
-    void Reset()
-    {
-        polls = 0;
-    }
-
     bool CanRetry(uint32_t sqId, const char *resource)
     {
         if (polls++ % kSdmaClockInterval != 0) {
@@ -230,8 +225,10 @@ struct SdmaWaitBudget {
 };
 
 // 两种暂时不可用的状态只在调度器内部传递，不能作为 kernel 错误码上报。
-constexpr int32_t kSqBusy = -1;
-constexpr int32_t kStageBusy = -2;
+enum SdmaRetryStatus : int32_t {
+    kSqBusy = -1,
+    kStageBusy = -2,
+};
 
 // SQE硬件提交队列保留一个空槽，用于区分空队列和满队列。
 // 等待硬件消费前先提交已有任务，避免当前批次尚未提交而无法前进。
@@ -253,7 +250,7 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
     // 每次调度只刷新一次。空间仍不足时让主循环检查停止标志和运行期限。
     const int32_t ret = cp1QueryProp(p->devId, c->sqId, DRV_SQCQ_PROP_SQ_HEAD, &c->sqHead, nullptr);
     if (ret != 0) {
-        fprintf(stderr, "ERROR: SDMA SQ head query failed: sqId=%u ret=%d\n", c->sqId, ret);
+        fprintf(stderr, "ERROR: SDMA SQ head query failed: devId=%u sqId=%u ret=%d\n", p->devId, c->sqId, ret);
         return 1363;
     }
     return available() >= count ? 0 : kSqBusy;
@@ -635,8 +632,8 @@ int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16
             if (ret != 0) {
                 return ret;
             }
-            scan.sqSpaceWait.Reset();
-            scan.stageSlotWait[q].Reset();
+            scan.sqSpaceWait = {};
+            scan.stageSlotWait[q] = {};
             ++scan.heads[q];
             ++ctx->result->consumed;
             ++batch;

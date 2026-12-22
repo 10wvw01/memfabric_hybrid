@@ -540,6 +540,7 @@ TEST_F(SdmaBatchTest, BusyStagePreservesFifoAndLetsOtherQueuesSubmit)
     EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), seq + 2);
     EXPECT_EQ(context.result->consumed, 3U);
     EXPECT_EQ(scan.stageSlotWait[0].polls, 0U);
+    EXPECT_EQ(scan.stageSlotWait[0].startNs, 0U);
 }
 
 TEST_F(SdmaBatchTest, BlockedQueuesResumeIndependentlyWithoutSpinning)
@@ -598,6 +599,7 @@ TEST_F(SdmaBatchTest, FullSqYieldsAndResumesAtBlockedQueue)
     EXPECT_EQ(scan.heads[2], 1U);
     EXPECT_EQ(context.result->consumed, 3U);
     EXPECT_EQ(scan.sqSpaceWait.polls, 0U);
+    EXPECT_EQ(scan.sqSpaceWait.startNs, 0U);
 }
 
 TEST_F(SdmaBatchTest, SharedSqTimeoutSurvivesSchedulerPasses)
