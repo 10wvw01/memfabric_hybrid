@@ -19,9 +19,12 @@ std::mutex DlAclApi::gMutex;
 void *DlAclApi::rtHandle;
 const char *DlAclApi::gAscendAclLibName = "libascendcl.so";
 
+aclrtGetDeviceInfoFunc DlAclApi::pAclrtGetDeviceInfo = nullptr;
 aclrtGetDeviceFunc DlAclApi::pAclrtGetDevice = nullptr;
 aclrtSetDeviceFunc DlAclApi::pAclrtSetDevice = nullptr;
 aclrtDeviceEnablePeerAccessFunc DlAclApi::pAclrtDeviceEnablePeerAccess = nullptr;
+aclrtDeviceDisablePeerAccessFunc DlAclApi::pAclrtDeviceDisablePeerAccess = nullptr;
+aclrtDeviceCanAccessPeerFunc DlAclApi::pAclrtDeviceCanAccessPeer = nullptr;
 aclrtCreateStreamFunc DlAclApi::pAclrtCreateStream = nullptr;
 aclrtCreateStreamWithConfigFunc DlAclApi::pAclrtCreateStreamWithConfig = nullptr;
 
@@ -31,8 +34,12 @@ aclrtGetNotifyIdFunc DlAclApi::pAclrtGetNotifyId = nullptr;
 aclrtDestroyNotifyFunc DlAclApi::pAclrtDestroyNotify = nullptr;
 aclrtWaitAndResetNotifyFunc DlAclApi::pAclrtWaitAndResetNotify = nullptr;
 aclrtGetCurrentContextFunc DlAclApi::pAclrtGetCurrentContext = nullptr;
+aclrtCreateContextFunc DlAclApi::pAclrtCreateContext = nullptr;
+aclrtSetCurrentContextFunc DlAclApi::pAclrtSetCurrentContext = nullptr;
+aclrtDestroyContextFunc DlAclApi::pAclrtDestroyContext = nullptr;
 aclrtSetStreamAttributeFunc DlAclApi::pAclrtSetStreamAttribute = nullptr;
 aclrtDestroyStreamFunc DlAclApi::pAclrtDestroyStream = nullptr;
+aclrtGetLastErrorFunc DlAclApi::pAclrtGetLastError = nullptr;
 aclrtSynchronizeStreamFunc DlAclApi::pAclrtSynchronizeStream = nullptr;
 aclrtBinaryLoadFromFileFunc DlAclApi::pAclrtBinaryLoadFromFile = nullptr;
 aclrtBinaryGetFunctionFunc DlAclApi::pAclrtBinaryGetFunction = nullptr;
@@ -40,6 +47,7 @@ aclrtKernelArgsInitFunc DlAclApi::pAclrtKernelArgsInit = nullptr;
 aclrtKernelArgsAppendFunc DlAclApi::pAclrtKernelArgsAppend = nullptr;
 aclrtKernelArgsFinalizeFunc DlAclApi::pAclrtKernelArgsFinalize = nullptr;
 aclrtLaunchKernelWithConfigFunc DlAclApi::pAclrtLaunchKernelWithConfig = nullptr;
+aclrtLaunchKernelWithHostArgsFunc DlAclApi::pAclrtLaunchKernelWithHostArgs = nullptr;
 aclrtMallocFunc DlAclApi::pAclrtMalloc = nullptr;
 aclrtFreeFunc DlAclApi::pAclrtFree = nullptr;
 aclrtMallocHostFunc DlAclApi::pAclrtMallocHost = nullptr;
@@ -57,6 +65,9 @@ rtIpcDestroyMemoryNameFunc DlAclApi::pRtIpcDestroyMemoryName = nullptr;
 rtIpcSetMemoryNameFunc DlAclApi::pRtIpcSetMemoryName = nullptr;
 rtIpcOpenMemoryFunc DlAclApi::pRtIpcOpenMemory = nullptr;
 rtIpcCloseMemoryFunc DlAclApi::pRtIpcCloseMemory = nullptr;
+aclrtIpcMemGetExportKeyFunc DlAclApi::pAclrtIpcMemGetExportKey = nullptr;
+aclrtIpcMemImportByKeyFunc DlAclApi::pAclrtIpcMemImportByKey = nullptr;
+aclrtIpcMemCloseFunc DlAclApi::pAclrtIpcMemClose = nullptr;
 aclrtGetSocNameFunc DlAclApi::pAclrtGetSocName = nullptr;
 aclsysGetVersionStrFunc DlAclApi::pAclsysGetVersionStr = nullptr;
 rtEnableP2PFunc DlAclApi::pRtEnableP2P = nullptr;
@@ -64,6 +75,18 @@ rtDisableP2PFunc DlAclApi::pRtDisableP2P = nullptr;
 rtMemcpyAsyncFunc DlAclApi::pRtMemcpyAsync = nullptr;
 rtGetLogicDevIdByUserDevIdFunc DlAclApi::pRtGetLogicDevIdByUserDevId = nullptr;
 aclrtGetPhyDevIdByLogicDevIdFunc DlAclApi::pAclrtGetPhyDevIdByLogicDevId = nullptr;
+aclrtGetLogicDevIdByPhyDevIdFunc DlAclApi::pAclrtGetLogicDevIdByPhyDevId = nullptr;
+
+aclrtMallocPhysicalFunc DlAclApi::pAclrtMallocPhysical = nullptr;
+aclrtFreePhysicalFunc DlAclApi::pAclrtFreePhysical = nullptr;
+aclrtReserveMemAddressFunc DlAclApi::pAclrtReserveMemAddress = nullptr;
+aclrtReleaseMemAddressFunc DlAclApi::pAclrtReleaseMemAddress = nullptr;
+aclrtMapMemFunc DlAclApi::pAclrtMapMem = nullptr;
+aclrtUnmapMemFunc DlAclApi::pAclrtUnmapMem = nullptr;
+aclrtMemExportToShareableHandleFunc DlAclApi::pAclrtMemExportToShareableHandle = nullptr;
+aclrtMemImportFromShareableHandleFunc DlAclApi::pAclrtMemImportFromShareableHandle = nullptr;
+aclrtMemSetAccessFunc DlAclApi::pAclrtMemSetAccess = nullptr;
+aclrtMemGetAllocationGranularityFunc DlAclApi::pAclrtMemGetAllocationGranularity = nullptr;
 
 Result DlAclApi::LoadLibrary(const std::string &libDirPath)
 {
@@ -86,9 +109,13 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     }
 
     /* load sym */
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetDeviceInfo, aclrtGetDeviceInfoFunc, rtHandle, "aclrtGetDeviceInfo");
     DL_LOAD_SYM(pAclrtGetDevice, aclrtGetDeviceFunc, rtHandle, "aclrtGetDevice");
     DL_LOAD_SYM(pAclrtSetDevice, aclrtSetDeviceFunc, rtHandle, "aclrtSetDevice");
     DL_LOAD_SYM(pAclrtDeviceEnablePeerAccess, aclrtDeviceEnablePeerAccessFunc, rtHandle, "aclrtDeviceEnablePeerAccess");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDeviceDisablePeerAccess, aclrtDeviceDisablePeerAccessFunc, rtHandle,
+                         "aclrtDeviceDisablePeerAccess");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDeviceCanAccessPeer, aclrtDeviceCanAccessPeerFunc, rtHandle, "aclrtDeviceCanAccessPeer");
     DL_LOAD_SYM(pAclrtCreateStream, aclrtCreateStreamFunc, rtHandle, "aclrtCreateStream");
     DL_LOAD_SYM(pAclrtCreateStreamWithConfig, aclrtCreateStreamWithConfigFunc, rtHandle, "aclrtCreateStreamWithConfig");
     DL_LOAD_SYM(pAclrtStreamGetId, aclrtStreamGetIdFunc, rtHandle, "aclrtStreamGetId");
@@ -97,8 +124,12 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pAclrtDestroyNotify, aclrtDestroyNotifyFunc, rtHandle, "aclrtDestroyNotify");
     DL_LOAD_SYM(pAclrtWaitAndResetNotify, aclrtWaitAndResetNotifyFunc, rtHandle, "aclrtWaitAndResetNotify");
     DL_LOAD_SYM(pAclrtGetCurrentContext, aclrtGetCurrentContextFunc, rtHandle, "aclrtGetCurrentContext");
+    DL_LOAD_SYM_OPTIONAL(pAclrtCreateContext, aclrtCreateContextFunc, rtHandle, "aclrtCreateContext");
+    DL_LOAD_SYM_OPTIONAL(pAclrtSetCurrentContext, aclrtSetCurrentContextFunc, rtHandle, "aclrtSetCurrentContext");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDestroyContext, aclrtDestroyContextFunc, rtHandle, "aclrtDestroyContext");
     DL_LOAD_SYM(pAclrtSetStreamAttribute, aclrtSetStreamAttributeFunc, rtHandle, "aclrtSetStreamAttribute");
     DL_LOAD_SYM(pAclrtDestroyStream, aclrtDestroyStreamFunc, rtHandle, "aclrtDestroyStream");
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetLastError, aclrtGetLastErrorFunc, rtHandle, "aclrtGetLastError");
     DL_LOAD_SYM(pAclrtSynchronizeStream, aclrtSynchronizeStreamFunc, rtHandle, "aclrtSynchronizeStream");
     DL_LOAD_SYM_OPTIONAL(pAclrtBinaryLoadFromFile, aclrtBinaryLoadFromFileFunc, rtHandle, "aclrtBinaryLoadFromFile");
     DL_LOAD_SYM_OPTIONAL(pAclrtBinaryGetFunction, aclrtBinaryGetFunctionFunc, rtHandle, "aclrtBinaryGetFunction");
@@ -107,6 +138,8 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM_OPTIONAL(pAclrtKernelArgsFinalize, aclrtKernelArgsFinalizeFunc, rtHandle, "aclrtKernelArgsFinalize");
     DL_LOAD_SYM_OPTIONAL(pAclrtLaunchKernelWithConfig, aclrtLaunchKernelWithConfigFunc, rtHandle,
                          "aclrtLaunchKernelWithConfig");
+    DL_LOAD_SYM_OPTIONAL(pAclrtLaunchKernelWithHostArgs, aclrtLaunchKernelWithHostArgsFunc, rtHandle,
+                         "aclrtLaunchKernelWithHostArgs");
     DL_LOAD_SYM(pAclrtMalloc, aclrtMallocFunc, rtHandle, "aclrtMalloc");
     DL_LOAD_SYM(pAclrtFree, aclrtFreeFunc, rtHandle, "aclrtFree");
     DL_LOAD_SYM(pAclrtMallocHost, aclrtMallocHostFunc, rtHandle, "aclrtMallocHost");
@@ -124,6 +157,9 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pRtIpcDestroyMemoryName, rtIpcDestroyMemoryNameFunc, rtHandle, "rtIpcDestroyMemoryName");
     DL_LOAD_SYM(pRtIpcOpenMemory, rtIpcOpenMemoryFunc, rtHandle, "rtIpcOpenMemory");
     DL_LOAD_SYM(pRtIpcCloseMemory, rtIpcCloseMemoryFunc, rtHandle, "rtIpcCloseMemory");
+    DL_LOAD_SYM_OPTIONAL(pAclrtIpcMemGetExportKey, aclrtIpcMemGetExportKeyFunc, rtHandle, "aclrtIpcMemGetExportKey");
+    DL_LOAD_SYM_OPTIONAL(pAclrtIpcMemImportByKey, aclrtIpcMemImportByKeyFunc, rtHandle, "aclrtIpcMemImportByKey");
+    DL_LOAD_SYM_OPTIONAL(pAclrtIpcMemClose, aclrtIpcMemCloseFunc, rtHandle, "aclrtIpcMemClose");
     DL_LOAD_SYM(pAclrtGetSocName, aclrtGetSocNameFunc, rtHandle, "aclrtGetSocName");
     DL_LOAD_SYM_OPTIONAL(pAclsysGetVersionStr, aclsysGetVersionStrFunc, rtHandle, "aclsysGetVersionStr");
     DL_LOAD_SYM(pRtEnableP2P, rtEnableP2PFunc, rtHandle, "rtEnableP2P");
@@ -131,7 +167,24 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pRtGetLogicDevIdByUserDevId, rtGetLogicDevIdByUserDevIdFunc, rtHandle, "rtGetLogicDevIdByUserDevId");
     DL_LOAD_SYM_OPTIONAL(pAclrtGetPhyDevIdByLogicDevId, aclrtGetPhyDevIdByLogicDevIdFunc, rtHandle,
                          "aclrtGetPhyDevIdByLogicDevId");
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetLogicDevIdByPhyDevId, aclrtGetLogicDevIdByPhyDevIdFunc, rtHandle,
+                         "aclrtGetLogicDevIdByPhyDevId");
     DL_LOAD_SYM(pRtMemcpyAsync, rtMemcpyAsyncFunc, rtHandle, "rtMemcpyAsyncWithoutCheckKind");
+
+    /* ACL VMM兼容符号按需加载；310P物理内存流程使用HAL接口 */
+    DL_LOAD_SYM_OPTIONAL(pAclrtMallocPhysical, aclrtMallocPhysicalFunc, rtHandle, "aclrtMallocPhysical");
+    DL_LOAD_SYM_OPTIONAL(pAclrtFreePhysical, aclrtFreePhysicalFunc, rtHandle, "aclrtFreePhysical");
+    DL_LOAD_SYM_OPTIONAL(pAclrtReserveMemAddress, aclrtReserveMemAddressFunc, rtHandle, "aclrtReserveMemAddress");
+    DL_LOAD_SYM_OPTIONAL(pAclrtReleaseMemAddress, aclrtReleaseMemAddressFunc, rtHandle, "aclrtReleaseMemAddress");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMapMem, aclrtMapMemFunc, rtHandle, "aclrtMapMem");
+    DL_LOAD_SYM_OPTIONAL(pAclrtUnmapMem, aclrtUnmapMemFunc, rtHandle, "aclrtUnmapMem");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemExportToShareableHandle, aclrtMemExportToShareableHandleFunc, rtHandle,
+                         "aclrtMemExportToShareableHandle");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemImportFromShareableHandle, aclrtMemImportFromShareableHandleFunc, rtHandle,
+                         "aclrtMemImportFromShareableHandle");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemSetAccess, aclrtMemSetAccessFunc, rtHandle, "aclrtMemSetAccess");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemGetAllocationGranularity, aclrtMemGetAllocationGranularityFunc, rtHandle,
+                         "aclrtMemGetAllocationGranularity");
 
     gLoaded = true;
     return BM_OK;
@@ -171,6 +224,9 @@ AscendSocType DlAclApi::GetAscendSocType()
         } else if (socName.find("Ascend910_95") != std::string::npos ||
                    socName.find("Ascend950") != std::string::npos) {
             return AscendSocType::ASCEND_950;
+        } else if (socName.find("Ascend310P") != std::string::npos ||
+                   socName.find("Ascend_310P") != std::string::npos) {
+            return AscendSocType::ASCEND_310P;
         }
 
         return AscendSocType::ASCEND_UNKNOWN;
@@ -186,12 +242,16 @@ void DlAclApi::CleanupLibrary()
         return;
     }
 
+    pAclrtGetDeviceInfo = nullptr;
     pAclrtGetDevice = nullptr;
     pAclrtSetDevice = nullptr;
     pAclrtDeviceEnablePeerAccess = nullptr;
+    pAclrtDeviceDisablePeerAccess = nullptr;
+    pAclrtDeviceCanAccessPeer = nullptr;
     pAclrtCreateStream = nullptr;
     pAclrtCreateStreamWithConfig = nullptr;
     pAclrtDestroyStream = nullptr;
+    pAclrtGetLastError = nullptr;
     pAclrtSynchronizeStream = nullptr;
     pAclrtBinaryLoadFromFile = nullptr;
     pAclrtBinaryGetFunction = nullptr;
@@ -199,6 +259,7 @@ void DlAclApi::CleanupLibrary()
     pAclrtKernelArgsAppend = nullptr;
     pAclrtKernelArgsFinalize = nullptr;
     pAclrtLaunchKernelWithConfig = nullptr;
+    pAclrtLaunchKernelWithHostArgs = nullptr;
     pAclrtMalloc = nullptr;
     pAclrtFree = nullptr;
     pAclrtMallocHost = nullptr;
@@ -221,9 +282,26 @@ void DlAclApi::CleanupLibrary()
     pAclrtDestroyNotify = nullptr;
     pAclrtWaitAndResetNotify = nullptr;
     pAclrtGetCurrentContext = nullptr;
+    pAclrtCreateContext = nullptr;
+    pAclrtSetCurrentContext = nullptr;
+    pAclrtDestroyContext = nullptr;
     pAclrtSetStreamAttribute = nullptr;
     pAclrtGetPhyDevIdByLogicDevId = nullptr;
     pAclsysGetVersionStr = nullptr;
+    pAclrtGetLogicDevIdByPhyDevId = nullptr;
+    pAclrtMallocPhysical = nullptr;
+    pAclrtFreePhysical = nullptr;
+    pAclrtReserveMemAddress = nullptr;
+    pAclrtReleaseMemAddress = nullptr;
+    pAclrtMapMem = nullptr;
+    pAclrtUnmapMem = nullptr;
+    pAclrtMemExportToShareableHandle = nullptr;
+    pAclrtMemImportFromShareableHandle = nullptr;
+    pAclrtMemSetAccess = nullptr;
+    pAclrtMemGetAllocationGranularity = nullptr;
+    pAclrtIpcMemGetExportKey = nullptr;
+    pAclrtIpcMemImportByKey = nullptr;
+    pAclrtIpcMemClose = nullptr;
 
     if (rtHandle != nullptr) {
         dlclose(rtHandle);

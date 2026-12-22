@@ -135,8 +135,11 @@ typedef enum aclrtMemMallocPolicy {
 } aclrtMemMallocPolicy;
 
 using aclrtSetDeviceFunc = int32_t (*)(int32_t);
+using aclrtGetDeviceInfoFunc = int32_t (*)(uint32_t, int32_t, int64_t *);
 using aclrtGetDeviceFunc = int32_t (*)(int32_t *);
 using aclrtDeviceEnablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
+using aclrtDeviceDisablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
+using aclrtDeviceCanAccessPeerFunc = int32_t (*)(int32_t *, int32_t, int32_t);
 using aclrtCreateStreamFunc = int (*)(void **);
 using aclrtCreateStreamWithConfigFunc = int (*)(void **, int32_t, uint32_t);
 using aclrtStreamGetIdFunc = int (*)(void *, int32_t *);
@@ -145,8 +148,12 @@ using aclrtGetNotifyIdFunc = int (*)(void *, uint32_t *);
 using aclrtDestroyNotifyFunc = int (*)(void *);
 using aclrtWaitAndResetNotifyFunc = int (*)(void *, void *, uint32_t);
 using aclrtGetCurrentContextFunc = int (*)(void **);
+using aclrtCreateContextFunc = int (*)(void **, int32_t);
+using aclrtSetCurrentContextFunc = int (*)(void *);
+using aclrtDestroyContextFunc = int (*)(void *);
 using aclrtSetStreamAttributeFunc = int (*)(void *, aclrtStreamAttr, aclrtStreamAttrValue *);
 using aclrtDestroyStreamFunc = int (*)(void *);
+using aclrtGetLastErrorFunc = int (*)(int32_t);
 using aclrtSynchronizeStreamFunc = int (*)(void *);
 using aclrtMallocFunc = int32_t (*)(void **, size_t, uint32_t);
 using aclrtFreeFunc = int (*)(void *);
@@ -166,8 +173,16 @@ using rtEnableP2PFunc = int32_t (*)(uint32_t, uint32_t, uint32_t);
 using rtDisableP2PFunc = int32_t (*)(uint32_t, uint32_t);
 using rtGetLogicDevIdByUserDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
 using aclrtGetPhyDevIdByLogicDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
+using aclrtGetLogicDevIdByPhyDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
 using rtIpcOpenMemoryFunc = int32_t (*)(void **, const char *);
 using rtIpcCloseMemoryFunc = int32_t (*)(const void *);
+using aclrtIpcMemGetExportKeyFunc = int32_t (*)(void *, uint64_t, char *, uint64_t, uint64_t);
+using aclrtIpcMemImportByKeyFunc = int32_t (*)(void **, const char *, uint64_t);
+using aclrtIpcMemCloseFunc = int32_t (*)(const char *);
+
+constexpr uint64_t ACL_RT_IPC_MEM_EXPORT_FLAG_DISABLE_PID_VALIDATION = 1ULL;
+constexpr uint64_t ACL_RT_IPC_MEM_IMPORT_FLAG_DEFAULT = 0ULL;
+constexpr uint64_t ACL_RT_IPC_MEM_IMPORT_FLAG_ENABLE_PEER_ACCESS = 1ULL;
 using rtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
 using aclrtGetSocNameFunc = const char *(*)();
 using aclsysGetVersionStrFunc = int32_t (*)(char *, char *); // (pkgName, versionStr)
@@ -180,6 +195,78 @@ using aclrtKernelArgsAppendFunc = int32_t (*)(aclrtArgsHandle, void *, size_t, a
 using aclrtKernelArgsFinalizeFunc = int32_t (*)(aclrtArgsHandle);
 using aclrtLaunchKernelWithConfigFunc = int32_t (*)(aclrtFuncHandle, uint32_t, void *, aclrtLaunchKernelCfg *,
                                                     aclrtArgsHandle, void *);
+/* host args 版 launch(KFC 通道用; placeHolderArray 仅传 nullptr, 以 void* 镜像声明) */
+using aclrtLaunchKernelWithHostArgsFunc = int32_t (*)(aclrtFuncHandle, uint32_t, void *,
+                                                      aclrtLaunchKernelCfg *, void *, size_t, void *, size_t);
+
+using aclrtDrvMemHandle = void *;
+using aclrtContext = void *;
+
+/* Must match aclrtMemAttr in CANN acl_rt.h — members are sequential from 0.
+ * Do NOT assign explicit values; the auto-increment order must match CANN exactly. */
+enum class aclrtMemAttr : uint32_t {
+    ACL_DDR_MEM,
+    ACL_HBM_MEM,
+    ACL_DDR_MEM_HUGE,
+    ACL_DDR_MEM_NORMAL,
+    ACL_HBM_MEM_HUGE,
+    ACL_HBM_MEM_NORMAL,
+    ACL_DDR_MEM_P2P_HUGE,
+    ACL_DDR_MEM_P2P_NORMAL,
+    ACL_HBM_MEM_P2P_HUGE,
+    ACL_HBM_MEM_P2P_NORMAL,
+    ACL_HBM_MEM_HUGE1G,
+    ACL_HBM_MEM_P2P_HUGE1G,
+    ACL_MEM_NORMAL,
+    ACL_MEM_HUGE,
+    ACL_MEM_HUGE1G,
+    ACL_MEM_P2P_NORMAL,
+    ACL_MEM_P2P_HUGE,
+    ACL_MEM_P2P_HUGE1G,
+};
+
+enum class aclrtMemHandleType : uint32_t {
+    ACL_MEM_HANDLE_TYPE_NONE = 0,
+    ACL_MEM_HANDLE_TYPE_POSIX = 2,
+};
+
+constexpr uint64_t ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION = 1ULL;
+
+/* ACL runtime error: driver internal error (e.g. P2P enable ioctl failed on same-card dies).
+ * In 310P3 same-card cross-die scenarios, halDeviceEnableP2P returns this when P2P is
+ * already configured or not needed — treat as non-fatal in EnableRemotePeerAccess. */
+constexpr int32_t ACL_ERROR_RT_DRV_INTERNAL_ERROR = 507899;
+
+/* aclrtMemAccessDesc.flags bit field: read + write access */
+constexpr uint32_t ACL_RT_MEM_ACCESS_FLAGS_READWRITE = 0x3U;
+
+/* aclrtPhysicalMemProp.allocationType: pinned allocation (matches CANN acl_rt.h) */
+constexpr uint32_t ACL_MEM_ALLOCATION_TYPE_PINNED = 0U;
+
+struct aclrtPhysicalMemProp {
+    aclrtMemHandleType handleType;
+    uint32_t allocationType;
+    uint32_t memAttr;
+    aclrtMemLocation location;
+    uint64_t reserve;
+};
+
+using aclrtMallocPhysicalFunc = int32_t (*)(aclrtDrvMemHandle *, size_t, const aclrtPhysicalMemProp *, uint64_t);
+using aclrtFreePhysicalFunc = int32_t (*)(aclrtDrvMemHandle);
+using aclrtReserveMemAddressFunc = int32_t (*)(void **, size_t, size_t, void *, uint64_t);
+using aclrtReleaseMemAddressFunc = int32_t (*)(void *);
+using aclrtMapMemFunc = int32_t (*)(void *, size_t, size_t, aclrtDrvMemHandle, uint64_t);
+using aclrtUnmapMemFunc = int32_t (*)(void *);
+using aclrtMemExportToShareableHandleFunc = int32_t (*)(aclrtDrvMemHandle, aclrtMemHandleType, uint64_t, uint64_t *);
+using aclrtMemImportFromShareableHandleFunc = int32_t (*)(uint64_t, int32_t, aclrtDrvMemHandle *);
+struct aclrtMemAccessDesc {
+    uint32_t flags; /* aclrtMemAccessFlags */
+    aclrtMemLocation location;
+    uint8_t rsv[12];
+};
+
+using aclrtMemSetAccessFunc = int32_t (*)(void *, size_t, aclrtMemAccessDesc *, size_t);
+using aclrtMemGetAllocationGranularityFunc = int32_t (*)(const aclrtPhysicalMemProp *, uint32_t, size_t *);
 
 class DlAclApi {
 public:
@@ -197,11 +284,20 @@ public:
             return pAclrtSetDevice(deviceId);
         }
         int32_t nowDeviceId = -1;
-        if (AclrtGetDevice(&nowDeviceId) == 0 && nowDeviceId == deviceId) {
+        void *context = nullptr;
+        if (AclrtGetDevice(&nowDeviceId) == 0 && nowDeviceId == deviceId && AclrtGetCurrentContext(&context) == 0 &&
+            context != nullptr) {
             return BM_OK;
-        } else {
-            return pAclrtSetDevice(deviceId);
         }
+        return pAclrtSetDevice(deviceId);
+    }
+
+    static inline Result AclrtGetDeviceInfo(uint32_t deviceId, int32_t attr, int64_t *value)
+    {
+        if (pAclrtGetDeviceInfo == nullptr) {
+            return BM_DL_FUNCTION_FAILED;
+        }
+        return pAclrtGetDeviceInfo(deviceId, attr, value);
     }
 
     static inline Result AclrtGetDevice(int32_t *deviceId)
@@ -218,6 +314,22 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtDeviceEnablePeerAccess(peerDeviceId, flags);
+    }
+
+    static inline Result AclrtDeviceDisablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+    {
+        if (pAclrtDeviceDisablePeerAccess == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtDeviceDisablePeerAccess(peerDeviceId, flags);
+    }
+
+    static inline Result AclrtDeviceCanAccessPeer(int32_t *canAccessPeer, int32_t deviceId, int32_t peerDeviceId)
+    {
+        if (pAclrtDeviceCanAccessPeer == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtDeviceCanAccessPeer(canAccessPeer, deviceId, peerDeviceId);
     }
 
     static inline Result AclrtCreateStream(void **stream)
@@ -284,6 +396,30 @@ public:
         return pAclrtGetCurrentContext(context);
     }
 
+    static inline Result AclrtCreateContext(void **context, int32_t deviceId)
+    {
+        if (pAclrtCreateContext == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtCreateContext(context, deviceId);
+    }
+
+    static inline Result AclrtSetCurrentContext(void *context)
+    {
+        if (pAclrtSetCurrentContext == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtSetCurrentContext(context);
+    }
+
+    static inline Result AclrtDestroyContext(void *context)
+    {
+        if (pAclrtDestroyContext == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtDestroyContext(context);
+    }
+
     static inline Result AclrtSetStreamAttribute(void *stream, aclrtStreamAttr stmAttrType, aclrtStreamAttrValue *value)
     {
         if (pAclrtSetStreamAttribute == nullptr) {
@@ -298,6 +434,15 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtDestroyStream(stream);
+    }
+
+    static inline Result AclrtGetLastError(int32_t level)
+    {
+        if (pAclrtGetLastError == nullptr) {
+            BM_LOG_ERROR("aclrtGetLastError unavailable, level: " << level);
+            return BM_DL_FUNCTION_FAILED;
+        }
+        return pAclrtGetLastError(level);
     }
 
     static inline Result AclrtSynchronizeStream(void *stream)
@@ -359,6 +504,19 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtLaunchKernelWithConfig(funcHandle, blockDim, stream, cfg, argsHandle, reserved);
+    }
+
+    /* host args 版 kernel 提交(KFC 通道: 命令串作为 host args 透传设备 OS 执行) */
+    static inline Result AclrtLaunchKernelWithHostArgs(aclrtFuncHandle funcHandle, uint32_t numBlocks,
+                                                       void *stream, aclrtLaunchKernelCfg *cfg, void *hostArgs,
+                                                       size_t argsSize, void *placeHolderArray,
+                                                       size_t placeHolderNum)
+    {
+        if (pAclrtLaunchKernelWithHostArgs == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtLaunchKernelWithHostArgs(funcHandle, numBlocks, stream, cfg, hostArgs, argsSize,
+                                              placeHolderArray, placeHolderNum);
     }
 
     static inline Result AclrtMalloc(void **ptr, size_t count, uint32_t type)
@@ -502,6 +660,31 @@ public:
         return pRtIpcCloseMemory(ptr);
     }
 
+    static inline Result AclrtIpcMemGetExportKey(void *devPtr, uint64_t size, char *key, uint64_t keyLen,
+                                                 uint64_t flags)
+    {
+        if (pAclrtIpcMemGetExportKey == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtIpcMemGetExportKey(devPtr, size, key, keyLen, flags);
+    }
+
+    static inline Result AclrtIpcMemImportByKey(void **devPtr, const char *key, uint64_t flags)
+    {
+        if (pAclrtIpcMemImportByKey == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtIpcMemImportByKey(devPtr, key, flags);
+    }
+
+    static inline Result AclrtIpcMemClose(const char *key)
+    {
+        if (pAclrtIpcMemClose == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtIpcMemClose(key);
+    }
+
     static inline const char *AclrtGetSocName()
     {
 #ifdef NO_XPU
@@ -546,6 +729,16 @@ public:
         return pAclrtGetPhyDevIdByLogicDevId(logicDevId, phyDevId);
     }
 
+    /* 物理设备号 → 本进程逻辑设备号(ASCEND_RT_VISIBLE_DEVICES 重映射下两者不同;
+     * EnablePeerAccess 等接口以本进程逻辑号为入参, 传物理号会误指或越界) */
+    static inline Result AclrtGetLogicDevIdByPhyDevId(const int32_t phyDevId, int32_t *const logicDevId)
+    {
+        if (pAclrtGetLogicDevIdByPhyDevId == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtGetLogicDevIdByPhyDevId(phyDevId, logicDevId);
+    }
+
     static inline Result RtMemcpyAsync(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind,
                                        void *stream)
     {
@@ -555,6 +748,91 @@ public:
         return pRtMemcpyAsync(dst, destMax, src, count, kind, stream);
     }
 
+    static inline Result AclrtMallocPhysical(aclrtDrvMemHandle *handle, size_t size, const aclrtPhysicalMemProp *prop,
+                                             uint64_t flags)
+    {
+        if (pAclrtMallocPhysical == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMallocPhysical(handle, size, prop, flags);
+    }
+
+    static inline Result AclrtFreePhysical(aclrtDrvMemHandle handle)
+    {
+        if (pAclrtFreePhysical == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtFreePhysical(handle);
+    }
+
+    static inline Result AclrtReserveMemAddress(void **virPtr, size_t size, size_t alignment, void *expectPtr,
+                                                uint64_t flags)
+    {
+        if (pAclrtReserveMemAddress == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtReserveMemAddress(virPtr, size, alignment, expectPtr, flags);
+    }
+
+    static inline Result AclrtReleaseMemAddress(void *virPtr)
+    {
+        if (pAclrtReleaseMemAddress == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtReleaseMemAddress(virPtr);
+    }
+
+    static inline Result AclrtMapMem(void *virPtr, size_t size, size_t offset, aclrtDrvMemHandle handle, uint64_t flags)
+    {
+        if (pAclrtMapMem == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMapMem(virPtr, size, offset, handle, flags);
+    }
+
+    static inline Result AclrtUnmapMem(void *virPtr)
+    {
+        if (pAclrtUnmapMem == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtUnmapMem(virPtr);
+    }
+
+    static inline Result AclrtMemExportToShareableHandle(aclrtDrvMemHandle handle, aclrtMemHandleType handleType,
+                                                         uint64_t flags, uint64_t *shareableHandle)
+    {
+        if (pAclrtMemExportToShareableHandle == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMemExportToShareableHandle(handle, handleType, flags, shareableHandle);
+    }
+
+    static inline Result AclrtMemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId,
+                                                           aclrtDrvMemHandle *handle)
+    {
+        if (pAclrtMemImportFromShareableHandle == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMemImportFromShareableHandle(shareableHandle, deviceId, handle);
+    }
+
+    static inline Result AclrtMemGetAllocationGranularity(const aclrtPhysicalMemProp *prop, uint32_t option,
+                                                          size_t *granularity)
+    {
+        if (pAclrtMemGetAllocationGranularity == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMemGetAllocationGranularity(prop, option, granularity);
+    }
+
+    static inline Result AclrtMemSetAccess(void *virPtr, size_t size, aclrtMemAccessDesc *desc, size_t count)
+    {
+        if (pAclrtMemSetAccess == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtMemSetAccess(virPtr, size, desc, count);
+    }
+
 private:
     static std::mutex gMutex;
     static bool gLoaded;
@@ -562,8 +840,11 @@ private:
     static const char *gAscendAclLibName;
 
     static aclrtSetDeviceFunc pAclrtSetDevice;
+    static aclrtGetDeviceInfoFunc pAclrtGetDeviceInfo;
     static aclrtGetDeviceFunc pAclrtGetDevice;
     static aclrtDeviceEnablePeerAccessFunc pAclrtDeviceEnablePeerAccess;
+    static aclrtDeviceDisablePeerAccessFunc pAclrtDeviceDisablePeerAccess;
+    static aclrtDeviceCanAccessPeerFunc pAclrtDeviceCanAccessPeer;
     static aclrtCreateStreamFunc pAclrtCreateStream;
     static aclrtCreateStreamWithConfigFunc pAclrtCreateStreamWithConfig;
     static aclrtStreamGetIdFunc pAclrtStreamGetId;
@@ -572,8 +853,12 @@ private:
     static aclrtDestroyNotifyFunc pAclrtDestroyNotify;
     static aclrtWaitAndResetNotifyFunc pAclrtWaitAndResetNotify;
     static aclrtGetCurrentContextFunc pAclrtGetCurrentContext;
+    static aclrtCreateContextFunc pAclrtCreateContext;
+    static aclrtSetCurrentContextFunc pAclrtSetCurrentContext;
+    static aclrtDestroyContextFunc pAclrtDestroyContext;
     static aclrtSetStreamAttributeFunc pAclrtSetStreamAttribute;
     static aclrtDestroyStreamFunc pAclrtDestroyStream;
+    static aclrtGetLastErrorFunc pAclrtGetLastError;
     static aclrtSynchronizeStreamFunc pAclrtSynchronizeStream;
     static aclrtBinaryLoadFromFileFunc pAclrtBinaryLoadFromFile;
     static aclrtBinaryGetFunctionFunc pAclrtBinaryGetFunction;
@@ -581,6 +866,7 @@ private:
     static aclrtKernelArgsAppendFunc pAclrtKernelArgsAppend;
     static aclrtKernelArgsFinalizeFunc pAclrtKernelArgsFinalize;
     static aclrtLaunchKernelWithConfigFunc pAclrtLaunchKernelWithConfig;
+    static aclrtLaunchKernelWithHostArgsFunc pAclrtLaunchKernelWithHostArgs;
     static aclrtMallocFunc pAclrtMalloc;
     static aclrtFreeFunc pAclrtFree;
     static aclrtMallocHostFunc pAclrtMallocHost;
@@ -598,6 +884,9 @@ private:
     static rtIpcDestroyMemoryNameFunc pRtIpcDestroyMemoryName;
     static rtIpcOpenMemoryFunc pRtIpcOpenMemory;
     static rtIpcCloseMemoryFunc pRtIpcCloseMemory;
+    static aclrtIpcMemGetExportKeyFunc pAclrtIpcMemGetExportKey;
+    static aclrtIpcMemImportByKeyFunc pAclrtIpcMemImportByKey;
+    static aclrtIpcMemCloseFunc pAclrtIpcMemClose;
     static aclrtGetSocNameFunc pAclrtGetSocName;
     static aclsysGetVersionStrFunc pAclsysGetVersionStr;
     static rtEnableP2PFunc pRtEnableP2P;
@@ -605,6 +894,18 @@ private:
     static rtMemcpyAsyncFunc pRtMemcpyAsync;
     static rtGetLogicDevIdByUserDevIdFunc pRtGetLogicDevIdByUserDevId;
     static aclrtGetPhyDevIdByLogicDevIdFunc pAclrtGetPhyDevIdByLogicDevId;
+    static aclrtGetLogicDevIdByPhyDevIdFunc pAclrtGetLogicDevIdByPhyDevId;
+
+    static aclrtMallocPhysicalFunc pAclrtMallocPhysical;
+    static aclrtFreePhysicalFunc pAclrtFreePhysical;
+    static aclrtReserveMemAddressFunc pAclrtReserveMemAddress;
+    static aclrtReleaseMemAddressFunc pAclrtReleaseMemAddress;
+    static aclrtMapMemFunc pAclrtMapMem;
+    static aclrtUnmapMemFunc pAclrtUnmapMem;
+    static aclrtMemExportToShareableHandleFunc pAclrtMemExportToShareableHandle;
+    static aclrtMemImportFromShareableHandleFunc pAclrtMemImportFromShareableHandle;
+    static aclrtMemSetAccessFunc pAclrtMemSetAccess;
+    static aclrtMemGetAllocationGranularityFunc pAclrtMemGetAllocationGranularity;
 };
 } // namespace mf
 } // namespace ock

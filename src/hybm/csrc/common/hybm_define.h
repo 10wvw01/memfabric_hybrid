@@ -71,13 +71,15 @@ constexpr uint64_t HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE01UL;
 constexpr uint64_t DRAM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE02UL;
 constexpr uint64_t VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE03UL;
 constexpr uint64_t VMM_BASE_DRAM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE04UL;
+constexpr uint64_t ACL_VMM_HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE05UL; // 保留既有VMM共享分片标记值
 constexpr uint64_t EXPORT_INFO_VERSION = 0x1UL;
 
 constexpr uint16_t SEGMENT_TYPE_VMM = 0x1U;
 constexpr uint16_t SEGMENT_TYPE_USER_DEV = 0x2U;
 constexpr uint16_t SEGMENT_TYPE_DEFAULT = 0x10U;
 constexpr uint16_t SEGMENT_TYPE_OFFSET = 8U;
-constexpr uint16_t UNIFIED_EXCHANGE_SEG_INFO_SIZE = 192U; /* all exchange info padding to same size */
+constexpr uint16_t UNIFIED_EXCHANGE_SEG_INFO_SIZE =
+    200U; /* all exchange info padding to same size, 192+8 for physicalChipId and deviceUserId */
 
 inline bool IsDramSlice(uint64_t magic)
 {
@@ -85,7 +87,8 @@ inline bool IsDramSlice(uint64_t magic)
 }
 inline bool IsHbmSlice(uint64_t magic)
 {
-    return magic == HBM_SLICE_EXPORT_INFO_MAGIC || magic == VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
+    return magic == HBM_SLICE_EXPORT_INFO_MAGIC || magic == VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC ||
+           magic == ACL_VMM_HBM_SLICE_EXPORT_INFO_MAGIC;
 }
 
 inline bool IsArmArch()
@@ -101,7 +104,24 @@ enum AscendSocType {
     ASCEND_910B,
     ASCEND_910C,
     ASCEND_950,
+    ASCEND_310P,
 };
+
+/* Integer constants for C API consumers that cannot include this enum */
+constexpr int32_t SOC_TYPE_310P = 4;
+
+/* 310P3 Duo: two dies per physical card. deviceId/2 identifies the physical card.
+ * dev0/dev1 → card0, dev2/dev3 → card1, etc.
+ * Encapsulate the /2 division to avoid magic numbers scattered across the codebase. */
+static inline uint32_t PhysicalCardId(uint32_t deviceId) noexcept
+{
+    return deviceId / 2U;
+}
+
+static inline bool IsSamePhysicalCard(uint32_t devA, uint32_t devB) noexcept
+{
+    return PhysicalCardId(devA) == PhysicalCardId(devB);
+}
 
 enum DeviceSystemInfoType {
     INFO_TYPE_VERSION = 1,
@@ -127,7 +147,11 @@ struct HybmDeviceMeta {
     uint64_t symmetricSize;
     uint64_t qpInfoAddress;
     uint64_t sdmaWorkSpace;
-    uint64_t reserved[11]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
+    /* 310P 协同模式复用本槽: sdmaWorkSpace 承载协同工作区(result/overflow)
+     * ——与 A3 血统的"设备发起 SDMA 工作区"为同一概念, 两机制平台互斥不同时写;
+     * 设备侧统一经 smem_shm_get_sdma_workspace_address() 读取(见 smem_shm_aicore_base_meta.h) */
+    uint64_t physSize;          /* 段物理大小(=建池 localSize; 设备侧邮箱保留区定位) */
+    uint64_t reserved[10];      // 对齐保留槽, 总尺寸 128B 不变
 };
 
 typedef struct {
