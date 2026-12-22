@@ -37,6 +37,7 @@ using MemSegmentPtr = std::shared_ptr<MemSegment>;
 struct MemSliceStatus {
     MemSlicePtr slice;
     void *handle;
+    bool sameCardOnly{false}; // 310P普通设备DDR共享限于同卡。
 
     explicit MemSliceStatus(MemSlicePtr s) noexcept : slice{std::move(s)}, handle(nullptr) {}
     MemSliceStatus(MemSlicePtr s, void *h) noexcept : slice{std::move(s)}, handle(h) {}
@@ -122,6 +123,9 @@ public:
     /*
      * check whether address range belongs to the local portion of this segment
      * @return true if within the local rank's allocated portion
+     * 契约: 目前仅 HOST 侧 SHM 路径依赖此判定(entity 层 DRAM 段使用);
+     * HBM 段(DevLegacy/VmmBased)默认 false 且无调用方, 勿在 HBM 路径引入依赖,
+     * 如需统一各段行为请与段基类重构一并设计(见 310p 开发计划 TODO)
      */
     virtual bool IsLocalRange(const void *begin, uint64_t size) const noexcept
     {
@@ -198,6 +202,7 @@ public:
 protected:
     static void FillSysBootIdInfo() noexcept;
     static Result EnableRemotePeerAccess(int32_t remotePhyId) noexcept;
+    static bool IsSameCard(uint32_t peerId) noexcept;
 
 protected:
     const MemSegmentOptions options_;
@@ -210,6 +215,7 @@ protected:
     static int deviceId_;
     static int logicDeviceId_;
     static int devicePhyId_;
+    static uint32_t physicalChipId_;
     static uint32_t pid_;
     static uint32_t sdid_;
     static uint32_t serverId_;
