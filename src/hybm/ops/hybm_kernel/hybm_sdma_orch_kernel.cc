@@ -82,7 +82,9 @@ constexpr uint32_t DRV_SQCQ_PROP_SQ_BASE = 6;   // 属性编号: SQ 环基址
 constexpr uint32_t DRV_SQCQ_PROP_SQ_DEPTH = 7;  // 属性编号: SQ 环深度
 constexpr uint32_t kInfoValueLen = 8;           // HAL 请求 value 数组长度(配置/查询同)
 constexpr size_t kSqeSize = 64;                 // SQE 尺寸(64B = 8×u64)
-constexpr uint64_t kSdmaWaitTimeoutNs = 1000000000ULL;
+constexpr uint64_t kNanosecondsPerSecond = 1000000000ULL;
+// 原先 SQ 和暂存槽的累计休眠预算均约为 1 秒。保留这一容错时间，避免短暂拥塞导致通信提前退出。
+constexpr uint64_t kSdmaWaitTimeoutSeconds = 1;
 constexpr uint32_t kSdmaClockInterval = 64;
 
 constexpr int32_t kSdmaDoorbellError = 1390; // 提交 SQ tail 失败，写入结果区供主机诊断
@@ -214,7 +216,7 @@ struct SdmaWaitBudget {
         if (polls == 1) {
             startNs = now;
         }
-        if (now - startNs >= kSdmaWaitTimeoutNs) {
+        if (now - startNs >= kSdmaWaitTimeoutSeconds * kNanosecondsPerSecond) {
             fprintf(stderr, "ERROR: SDMA wait timeout: sqId=%u resource=%s\n", sqId, resource);
             return false;
         }
@@ -239,7 +241,7 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
     if (c->sqTail == 0 || flushBatchDoorbell(p, c) != 0) {
         return 1363;
     }
-    SdmaWaitBudget wait;
+    SdmaWaitBudget sqSpaceWait;
     do {
         uint32_t liveHead = 0;
         if (cp1QueryProp(p->devId, c->sqId, DRV_SQCQ_PROP_SQ_HEAD, &liveHead, nullptr) != 0) {
@@ -249,7 +251,7 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
         if (available() >= count) {
             return 0;
         }
-    } while (wait.CanRetry(c->sqId, "SQ space"));
+    } while (sqSpaceWait.CanRetry(c->sqId, "SQ space"));
     return 1363;
 }
 
@@ -475,9 +477,9 @@ int32_t waitForStageSlot(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, ui
     if (flushRet != 0) {
         return flushRet;
     }
-    SdmaWaitBudget wait;
+    SdmaWaitBudget stageSlotWait;
     while (loadCell(previousStamp) < previous + 1) {
-        if (!wait.CanRetry(ctx->sqId, "stage completion")) {
+        if (!stageSlotWait.CanRetry(ctx->sqId, "stage completion")) {
             return 1366;
         }
     }
@@ -629,7 +631,7 @@ int32_t readMonotonicNs(uint64_t &now)
     // 使用系统调用，避免libc的VDSO路径读取当前AICPU环境不可用的计数寄存器。
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts) != 0)
         return 1370;
-    now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+    now = static_cast<uint64_t>(ts.tv_sec) * kNanosecondsPerSecond + static_cast<uint64_t>(ts.tv_nsec);
     return 0;
 }
 
@@ -645,7 +647,7 @@ int32_t initEpochBudget(const ock::mf::HybmSdmaOrchParam *p, EpochBudget &budget
     if (readMonotonicNs(now) != 0)
         return 1370;
     budget.heartbeatTicks = static_cast<uint64_t>(seconds) * HYBM_SDMA_ORCH_HEARTBEAT_HZ;
-    budget.deadlineNs = now + static_cast<uint64_t>(seconds) * 1000000000ULL;
+    budget.deadlineNs = now + static_cast<uint64_t>(seconds) * kNanosecondsPerSecond;
     return 0;
 }
 
