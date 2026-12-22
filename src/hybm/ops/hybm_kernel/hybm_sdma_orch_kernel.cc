@@ -87,6 +87,8 @@ constexpr uint64_t kNanosecondsPerSecond = 1000000000ULL;
 constexpr uint64_t kSdmaWaitTimeoutSeconds = 1;
 constexpr uint32_t kSdmaClockInterval = 64;
 
+constexpr int32_t kSdmaSqSpaceError = 1360;
+constexpr int32_t kSdmaStageWaitError = 1366;
 constexpr int32_t kSdmaDoorbellError = 1390; // 提交 SQ tail 失败，写入结果区供主机诊断
 
 // HAL 请求结构(HAL 侧按定长 value 数组解释; 前五域为定位五元组)
@@ -226,8 +228,8 @@ struct SdmaWaitBudget {
 
 // 两种暂时不可用的状态只在调度器内部传递，不能作为 kernel 错误码上报。
 enum SdmaRetryStatus : int32_t {
-    kSqBusy = -1,
-    kStageBusy = -2,
+    SQ_BUSY = -1,
+    STAGE_BUSY = -2,
 };
 
 // SQE硬件提交队列保留一个空槽，用于区分空队列和满队列。
@@ -250,10 +252,11 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
     // 每次调度只刷新一次。空间仍不足时让主循环检查停止标志和运行期限。
     const int32_t ret = cp1QueryProp(p->devId, c->sqId, DRV_SQCQ_PROP_SQ_HEAD, &c->sqHead, nullptr);
     if (ret != 0) {
-        fprintf(stderr, "ERROR: SDMA SQ head query failed: devId=%u sqId=%u ret=%d\n", p->devId, c->sqId, ret);
+        (void)fprintf(stderr, "ERROR: SDMA SQ head query failed: devId=%u sqId=%u ret=%d\n",
+                      p->devId, c->sqId, ret);
         return 1363;
     }
-    return available() >= count ? 0 : kSqBusy;
+    return available() >= count ? 0 : SQ_BUSY;
 }
 
 int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8_t sqe[kSqeSize])
@@ -403,7 +406,7 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
     const uint32_t descriptors = (mail.len ? 1U : 0U) + (signalDst ? 1U : 0U) + 1U;
     const uint32_t count = ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) ? descriptors + 1 : descriptors;
     if (reserveSqeSpace(p, ctx, count) != 0) {
-        return 1360;
+        return kSdmaSqSpaceError;
     }
     // 固件将 doorbell 尾值 0 当作空环；插入自拷贝占位使提交尾值非零。
     if ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) {
@@ -421,7 +424,7 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
                           p->overflowAddr, ssid, sqeOpcode);
         int32_t r = submitSqe(p, ctx, sqe);
         if (r != 0) {
-            return 1360; // 错误码: SQ 持续满/查询失败
+            return kSdmaSqSpaceError; // 错误码: SQ 持续满/查询失败
         }
     }
     if (signalDst) {
@@ -464,7 +467,7 @@ int32_t flushBatchDoorbell(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx)
 }
 
 // 前次 DMA 读完暂存槽后才能覆盖。完成戳已到达时，保留当前批次到批末再提交。
-int32_t checkStageSlot(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint32_t queueIdx, uint64_t seq)
+int32_t CheckStageSlot(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint32_t queueIdx, uint64_t seq)
 {
     if (seq < SMEM_SHM_SDMA_RS_STAGE_SLOTS) {
         return 0;
@@ -476,13 +479,13 @@ int32_t checkStageSlot(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
         return 0;
     }
     if (!ctx->pendingDoorbell) {
-        return kStageBusy;
+        return STAGE_BUSY;
     }
     const int32_t flushRet = flushBatchDoorbell(p, ctx);
     if (flushRet != 0) {
         return flushRet;
     }
-    return loadCell(previousStamp) >= previous + 1 ? 0 : kStageBusy;
+    return loadCell(previousStamp) >= previous + 1 ? 0 : STAGE_BUSY;
 }
 
 // 消费请求并推进本端游标；队列标识对端和发起 block。
@@ -545,7 +548,7 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     const uint64_t stageSlot = p->resBase + SMEM_SHM_SDMA_RS_STAGE + queueIdx * SMEM_SHM_SDMA_RS_STAGE_STRIDE +
                                 (seq % SMEM_SHM_SDMA_RS_STAGE_SLOTS) * sizeof(HybmSdmaReqMail);
     // 先确认私有暂存槽可复用，再为整组描述符申请共享 SQ，重试前不改写任何槽位。
-    const int32_t stageRet = checkStageSlot(p, ctx, queueIdx, seq);
+    const int32_t stageRet = CheckStageSlot(p, ctx, queueIdx, seq);
     if (stageRet != 0) {
         return stageRet;
     }
@@ -553,7 +556,7 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     const uint32_t count = (ctx->sqTail + descriptors) % ctx->sqDepth == 0 ? descriptors + 1 : descriptors;
     const int32_t spaceRet = reserveSqeSpace(p, ctx, count);
     if (spaceRet != 0) {
-        return spaceRet == kSqBusy ? kSqBusy : 1360;
+        return spaceRet == SQ_BUSY ? SQ_BUSY : kSdmaSqSpaceError;
     }
     uint64_t *st = reinterpret_cast<uint64_t *>(stageSlot);
     if (hasSignal) { st[1] = signalValue; }
@@ -591,8 +594,8 @@ struct ScanContext {
         if (stageSlotWait[q].CanRetry(sqId, "stage completion")) {
             return true;
         }
-        fprintf(stderr, "ERROR: SDMA stage unavailable: queue=%u seq=%llu\n", q,
-                static_cast<unsigned long long>(heads[q]));
+        (void)fprintf(stderr, "ERROR: SDMA stage unavailable: queue=%u seq=%llu\n", q,
+                      static_cast<unsigned long long>(heads[q]));
         return false;
     }
 };
@@ -618,19 +621,16 @@ int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16
                 continue;
             }
             const int32_t ret = consumeOneMail(p, ctx, ssid, q, scan.heads[q]);
-            if (ret == kStageBusy) {
-                if (!scan.CanRetryStage(ctx->sqId, q)) {
-                    return 1366;
-                }
+            if (ret == STAGE_BUSY && scan.CanRetryStage(ctx->sqId, q)) {
                 continue;
             }
-            if (ret == kSqBusy) {
+            if (ret == SQ_BUSY) {
                 // 所有队列共用同一 SQ。保留重试顺位，避免较小的请求持续抢占空位。
                 scan.next = ordinal;
-                return scan.sqSpaceWait.CanRetry(ctx->sqId, "SQ space") ? 0 : 1360;
+                return scan.sqSpaceWait.CanRetry(ctx->sqId, "SQ space") ? 0 : kSdmaSqSpaceError;
             }
             if (ret != 0) {
-                return ret;
+                return ret == STAGE_BUSY ? kSdmaStageWaitError : ret;
             }
             scan.sqSpaceWait = {};
             scan.stageSlotWait[q] = {};

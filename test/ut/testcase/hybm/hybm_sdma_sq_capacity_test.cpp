@@ -196,7 +196,7 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
 TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 {
     nextHead = 0;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), kSqBusy);
+    EXPECT_EQ(submitSqe(&param, &context, sqe), SQ_BUSY);
     EXPECT_EQ(context.sqTail, 7U);
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
     EXPECT_EQ(queryCount, 1U);
@@ -444,7 +444,7 @@ TEST_F(SdmaDirectionTest, UnfinishedPreviousTransferPreventsStageOverwrite)
     const uint64_t stage = param.resBase + SMEM_SHM_SDMA_RS_STAGE;
     ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
     storeCell(stage, 99);
-    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), kStageBusy);
+    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), STAGE_BUSY);
     EXPECT_EQ(clockCalls, 0U);
     EXPECT_EQ(sleepCount, 0U);
     EXPECT_EQ(loadCell(stage), 99U);
