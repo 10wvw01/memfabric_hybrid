@@ -75,7 +75,8 @@ public:
     static SmemGroupEnginePtr Create(const StorePtr &store, const SmemGroupOption &option);
 
 public:
-    SmemNetGroupEngine(const StoreManagerPtr &store, const SmemGroupOption &option) : store_(store), option_(option)
+    SmemNetGroupEngine(const StoreManagerPtr &store, const SmemGroupOption &option)
+        : store_(store), option_(option), groupEventKey_(store->GetCompleteKey(SMEM_GROUP_LISTEN_EVENT_KEY))
     {
         groupInfo_.groupSize = option_.rankSize;
         joined_ = !option_.dynamic;
@@ -171,6 +172,7 @@ private:
 
     StoreManagerPtr store_ = nullptr;
     SmemGroupOption option_;
+    std::string groupEventKey_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     int32_t groupVersion_ = 0;
     uint32_t allGatherGroupSn_ = 0;

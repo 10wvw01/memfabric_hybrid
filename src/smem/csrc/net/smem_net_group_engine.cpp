@@ -895,7 +895,7 @@ uint32_t SmemNetGroupEngine::ReWatchEvent()
 {
     uint32_t wid;
     // The group event key lives on the core store, bypassing the prefix store
-    auto ret = store_->GetCoreStore()->Watch(SMEM_GROUP_LISTEN_EVENT_KEY,
+    auto ret = store_->GetCoreStore()->Watch(groupEventKey_,
                                              std::bind(&SmemNetGroupEngine::GroupWatchCb, this, std::placeholders::_1,
                                                        std::placeholders::_2, std::placeholders::_3),
                                              wid);
@@ -1025,7 +1025,7 @@ void SmemNetGroupEngine::GroupListenLinkState()
             }
             // maybe join event has retried, signal up listen event thread
             if (currentEvents.size() > 0) {
-                GroupWatchCb(SM_OK, SMEM_GROUP_LISTEN_EVENT_KEY, SMEM_GROUP_NOTIFY_EVENT);
+                GroupWatchCb(SM_OK, groupEventKey_, SMEM_GROUP_NOTIFY_EVENT);
             }
         }
         currentLinkDownCount_.fetch_sub(currentEvents.size());
@@ -1138,7 +1138,7 @@ Result SmemNetGroupEngine::DoLinkDownOnce(uint32_t rankId)
     SM_LOG_DEBUG("remove generate_info:" << info << " base:" << groupInfo_);
     std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
     if (info.version & 1) {
-        int ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+        int ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
         if (ret != StoreErrorCode::RESTORE) {
             if (ret != SM_OK) {
                 SM_LOG_ERROR("cas event failed! ret:" << ret);
@@ -1166,7 +1166,7 @@ wait_done:
     info = GenerateInfo(NULL_EVNET, rankId, old);
     SM_LOG_DEBUG("generate info:" << info);
     std::string str((char *)&info, SMEM_GROUP_INFO_SIZE);
-    auto ret2 = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, str, old);
+    auto ret2 = store_->GetCoreStore()->Cas(groupEventKey_, old, str, old);
     if (ret2 != SM_OK) {
         SM_LOG_ERROR("reset group event failed, ret: " << ret2 << " expect:" << info);
     } else {
@@ -1221,7 +1221,7 @@ void SmemNetGroupEngine::GroupWatchCb(int result, const std::string &key, const 
         ctxRet = SM_ERROR;
     }
 
-    if (key != SMEM_GROUP_LISTEN_EVENT_KEY) {
+    if (key != groupEventKey_) {
         ctxRet = SM_ERROR;
     }
 
@@ -1379,7 +1379,7 @@ void SmemNetGroupEngine::TryCleanOldEvent()
             ClearBitmapForRank(info, oldInfo.targetRank);
         }
         std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
-        ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+        ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
         if (ret == SM_OK || ret == RESTORE) {
             // nothing
         }
@@ -1420,7 +1420,7 @@ Result SmemNetGroupEngine::GroupJoin()
         std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
         SM_LOG_DEBUG("join generate_info:" << info << " base:" << groupInfo_);
         if (info.version & 1) {
-            auto ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+            auto ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
             if (ret == SM_OK) { // will cas ok if key not exist
                 lastSubmitVersion_.store(info.version);
                 break;
@@ -1446,7 +1446,7 @@ Result SmemNetGroupEngine::GroupJoin()
     }
     SM_LOG_DEBUG("generate info:" << info);
     std::string str((char *)&info, SMEM_GROUP_INFO_SIZE);
-    auto ret2 = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, str, old);
+    auto ret2 = store_->GetCoreStore()->Cas(groupEventKey_, old, str, old);
     if (ret2 != SM_OK) {
         SM_LOG_ERROR("reset group event failed, ret: " << ret2 << " expect:" << info);
     } else {
@@ -1481,7 +1481,7 @@ Result SmemNetGroupEngine::GroupUpdate()
         std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
         SM_LOG_DEBUG("update generate_info:" << info << " base:" << groupInfo_);
         if (info.version & 1) {
-            auto ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+            auto ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
             if (ret == SM_OK) { // will cas ok if key not exist
                 lastSubmitVersion_.store(info.version);
                 break;
@@ -1505,7 +1505,7 @@ Result SmemNetGroupEngine::GroupUpdate()
     }
     SM_LOG_DEBUG("update generate info:" << info);
     std::string str((char *)&info, SMEM_GROUP_INFO_SIZE);
-    auto ret2 = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, str, old);
+    auto ret2 = store_->GetCoreStore()->Cas(groupEventKey_, old, str, old);
     if (ret2 != SM_OK) {
         SM_LOG_ERROR("reset group event failed, ret: " << ret2 << " expect:" << info);
     } else {
@@ -1562,7 +1562,7 @@ Result SmemNetGroupEngine::GroupLeave()
         std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
         SM_LOG_DEBUG("leave generate_info:" << info << " base:" << groupInfo_);
         if (info.version & 1) {
-            auto ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+            auto ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
             if (ret == SM_OK) {
                 lastSubmitVersion_.store(info.version);
                 break;
@@ -1600,7 +1600,7 @@ Result SmemNetGroupEngine::GroupLeave()
     SmemGroupInfo info = GenerateInfo(NULL_EVNET, option_.rank, old);
     SM_LOG_DEBUG("generate info:" << info);
     std::string str((char *)&info, SMEM_GROUP_INFO_SIZE);
-    auto ret2 = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, str, old);
+    auto ret2 = store_->GetCoreStore()->Cas(groupEventKey_, old, str, old);
     if (ret2 != SM_OK) {
         SM_LOG_ERROR("reset group event failed, ret: " << ret2 << " expect:" << info);
     } else {
@@ -1643,7 +1643,7 @@ int32_t SmemNetGroupEngine::LinkReconnectHandler()
 
     std::string old;
     std::string val((char *)&info, SMEM_GROUP_INFO_SIZE);
-    auto ret = store_->GetCoreStore()->Cas(SMEM_GROUP_LISTEN_EVENT_KEY, old, val, old);
+    auto ret = store_->GetCoreStore()->Cas(groupEventKey_, old, val, old);
     if (ret == SM_OK) { // will cas ok if key not exist
         SM_LOG_TRACE("set group info success, rank:" << option_.rank);
     } else {
