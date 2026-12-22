@@ -13,6 +13,7 @@
 #ifndef MF_HYBM_CORE_DL_RT_API_H
 #define MF_HYBM_CORE_DL_RT_API_H
 
+#include <functional>
 #include <mutex>
 #include "hybm_common_include.h"
 #include "dl_rt_def.h"
@@ -22,14 +23,14 @@ namespace mf {
 using rtStreamGetSqidFunc = int32_t (*)(const void *, uint32_t *);
 using rtStreamGetCqidFunc = int32_t (*)(const void *, uint32_t *, uint32_t *);
 using rtGetDevResAddressFunc = int32_t (*)(rtDevResInfo *, rtDevResAddrInfo *);
-using RtStreamHandle = void *;
-using RtStreamSynchronizeFunc = int32_t (*)(RtStreamHandle);
+struct RtStreamHandle;
+using RtStreamSynchronizeFunc = std::function<int32_t(RtStreamHandle *)>;
 
 class DlRtApi {
 public:
     static Result LoadLibrary();
     static void CleanupLibrary();
-    static Result RtStreamSynchronize(RtStreamHandle stream);
+    static Result RtStreamSynchronize(RtStreamHandle *stream);
 
     static inline Result RtStreamGetSqid(const void *stm, uint32_t *sqId)
     {

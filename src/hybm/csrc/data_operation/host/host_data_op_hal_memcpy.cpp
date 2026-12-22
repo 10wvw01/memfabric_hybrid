@@ -230,7 +230,7 @@ Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, cons
         return BM_OK;
     }
     // HAL 句柄不能加入外部流。先等流中已有任务结束，拷贝完成后再允许调用者提交后续任务。
-    auto ret = DlRtApi::RtStreamSynchronize(stream);
+    auto ret = DlRtApi::RtStreamSynchronize(static_cast<RtStreamHandle *>(stream));
     if (ret != BM_OK) {
         BM_LOG_ERROR("rtStreamSynchronize failed, rankId:" << rankId_ << " stream:" << stream << " ret:" << ret);
     }
