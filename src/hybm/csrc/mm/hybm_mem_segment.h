@@ -143,6 +143,12 @@ public:
 
     virtual bool CheckSdmaReaches(uint32_t rankId) const noexcept;
 
+    // 仅共享 HBM 的 VMM 段能从导入的切片确认同卡对端。
+    virtual uint32_t SameCardPeerRank() const noexcept
+    {
+        return UINT32_MAX;
+    }
+
     static Result InitDeviceInfo(int devId);
 
     Result RegisterMemCommon(const void *addr, uint64_t size, MemSlicePtr &slice);

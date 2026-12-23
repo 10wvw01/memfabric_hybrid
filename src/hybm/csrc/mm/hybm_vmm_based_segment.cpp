@@ -715,6 +715,17 @@ Result HybmVmmBasedSegment::Import(const std::vector<std::string> &allExInfo, vo
     return BM_OK;
 }
 
+uint32_t HybmVmmBasedSegment::SameCardPeerRank() const noexcept
+{
+    // Validate310PTopology 已保证每张卡只有两个不同的 die，rank 顺序可以任意排列。
+    for (const auto &info : imports_) {
+        if (info.rankId != options_.rankId && IsSameCard(info.devicePhyId)) {
+            return info.rankId;
+        }
+    }
+    return UINT32_MAX;
+}
+
 uint64_t HybmVmmBasedSegment::ReserveLva(const HostSdmaExportInfo &im)
 {
     if (Is310PPath()) {

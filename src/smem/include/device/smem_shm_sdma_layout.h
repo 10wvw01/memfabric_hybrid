@@ -56,6 +56,8 @@ constexpr uint64_t SMEM_SHM_SDMA_RS_SIGNAL_STRIDE = 0x400;
 constexpr uint64_t SMEM_SHM_SDMA_SIGNAL_FLAG = 1ULL << 39;
 // 初始化后保持不变，与游标及通知参数分开占用缓存行。
 constexpr uint64_t SMEM_SHM_SDMA_RS_PRODUCER_MASK = 0xEF800;
+// 同一只读缓存行的第二个字保存 TP4 同卡对端 rank + 1，零表示尚未确认。
+constexpr uint64_t SMEM_SHM_SDMA_RS_SAME_CARD_PEER = SMEM_SHM_SDMA_RS_PRODUCER_MASK + sizeof(uint64_t);
 static_assert(SMEM_SHM_SDMA_RS_SIGNAL + 48 * SMEM_SHM_SDMA_RS_SIGNAL_STRIDE <=
               SMEM_SHM_SDMA_RS_PRODUCER_MASK, "producer mask overlaps signal parameters");
 static_assert(SMEM_SHM_SDMA_RS_PRODUCER_MASK + 64 <= SMEM_SHM_SDMA_RESERVED, "producer mask exceeds reserved area");

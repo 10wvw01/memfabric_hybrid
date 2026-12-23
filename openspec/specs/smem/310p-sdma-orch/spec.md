@@ -72,6 +72,8 @@ get SHALL 由读取端独立发起，源端只需保证数据就绪。
 远端操作数 SHALL 位于可用共享内存中，本端操作数允许普通 GM；地址和长度按 4 字节对齐，
 单条请求长度不得超过 UINT32_MAX，零长度直接成功且不推进任何队列序号。
 put 和 get SHALL 支持 COPY、ADD_FP16 和 ADD_FP32，默认执行 COPY。
+310P TP4 的非零长度 put ADD SHALL 只允许同卡对端，按导入切片的物理设备号判断。
+跨卡或对端信息缺失时，普通和带通知的 put ADD SHALL 在入队前返回 false，保持请求序号和通知不变。
 get ADD SHALL 读取对端源数据并逐元素累加到本端已初始化的目标。
 
 host 保留 smem_shm_sdma_get_workspace 就绪查询，无效 handle 返回 NULL。

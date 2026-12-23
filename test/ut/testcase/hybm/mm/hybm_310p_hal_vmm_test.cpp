@@ -386,6 +386,20 @@ TEST_F(Hybm310PHalVmmTest, FourRanksImportTwoCompleteCards)
               BM_OK);
     EXPECT_EQ(segment.imports_.size(), 3U);
     EXPECT_EQ(segment.p2pLeases_.size(), 2U);
+    EXPECT_EQ(segment.SameCardPeerRank(), 1U);
+}
+
+TEST_F(Hybm310PHalVmmTest, FourRanksFindSameCardPeerByPhysicalDevice)
+{
+    MemSegmentOptions options{};
+    options.rankCnt = 4;
+    HybmVmmBasedSegment segment(options, 0);
+    EXPECT_EQ(segment.SameCardPeerRank(), UINT32_MAX);
+    MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t))
+        .expects(exactly(2)).will(returnValue(BM_OK));
+    ASSERT_EQ(segment.Import({Encode(SharingInfo(7, false, 1)), Encode(SharingInfo(5, false, 2)),
+                              Encode(SharingInfo(6, false, 3))}, nullptr), BM_OK);
+    EXPECT_EQ(segment.SameCardPeerRank(), 2U);
 }
 
 TEST_F(Hybm310PHalVmmTest, FourRanksAcceptCompleteCardsWithReorderedRanksAndRepeatedSlices)

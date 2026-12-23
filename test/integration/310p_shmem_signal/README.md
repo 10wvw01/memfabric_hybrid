@@ -50,7 +50,7 @@ TP2 默认执行模式 0～9，TP4 默认执行模式 0～11。用 `MODES` 指�
 两阶段使用不同的就绪和确认信号，避免提前覆盖对端还在读取的数据。
 
 例如，第一阶段的同卡配对为 0↔1、2↔3 时，第二阶段配对为 0↔2、1↔3。
-跨卡 PUT ADD 存在超时风险，未纳入常规测试，详见 [Issue #67](https://gitcode.com/GDD_ESCC/memfabric_hybrid/issues/67)。
+TP4 首轮按物理设备号核对三个对端的 FP16、FP32 PUT ADD 权限。仅解析队列，不提交跨卡归约请求。详见 [Issue #67](https://gitcode.com/GDD_ESCC/memfabric_hybrid/issues/67)。
 
 ## 读取失败信息
 

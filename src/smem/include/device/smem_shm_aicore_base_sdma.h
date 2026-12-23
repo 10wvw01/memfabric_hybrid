@@ -143,6 +143,11 @@ SMEM_SHM_INLINE_AICORE bool SdmaResolveQueue(const smem_shm_sdma_ctx_t &ctx, __g
         srcRemote == dstRemote || isGet != get) {
         return false;
     }
+    // TP2 建池已限定同卡。TP4 仅允许向同卡对端直接累加，拒绝时尚未预留队列槽。
+    if (ctx.rankSize == 4 && !get && op != SMEM_SHM_SDMA_OP_COPY &&
+        SdmaReadCell(ctx.res, SMEM_SHM_SDMA_RS_SAME_CARD_PEER) != static_cast<uint64_t>(peer) + 1) {
+        return false;
+    }
     const uint64_t usable = ctx.phys - SMEM_SHM_SDMA_RESERVED;
     const uint64_t offset = reinterpret_cast<uint64_t>(isGet ? src : dst) - remoteSeg;
     if (offset >= usable || len > usable - offset) { return false; }
