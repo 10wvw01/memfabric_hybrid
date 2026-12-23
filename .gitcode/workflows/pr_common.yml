@@ -22,6 +22,8 @@ env:
   IS_MANYLINUX: TRUE
   PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
   PIP_TRUSTED_HOST: pypi.tuna.tsinghua.edu.cn
+  PR_ID: ${{ atomgit.event.pull_request.number }}
+  REPO_FULL_NAME: ${{ atomgit.event.repository.full_name }}
 
 jobs:
   associate_pr_comment:
@@ -94,3 +96,63 @@ jobs:
             git fetch --no-tags origin "refs/heads/${PR_BASE_REF:?}"
           fi
           python3 .gitcode/workflows/scripts/lizard_pr.py "$PR_BASE_SHA" HEAD
+
+  issue_check:
+    name: Issue check
+    runs-on: [ self-hosted, default, arm, cpu=32 ]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_arm:memfabric_version_v5
+    timeout-minutes: 10
+    permissions:
+      pr: read
+      issue: read
+
+    steps:
+      - name: Check associated issue
+        run: |
+          set -euo pipefail
+
+          if ! rpm -q curl jq >/dev/null 2>&1; then
+            yum install -y curl jq
+          fi
+
+          api_root="${ATOMGIT_API_URL:-https://api.gitcode.com}"
+          api_root="${api_root%/}"
+          api_root="${api_root%/v5}"
+          api_root="${api_root%/v8}"
+          api_root="${api_root%/api}"
+
+          issues_url="${api_root}/api/v5/repos/${REPO_FULL_NAME}/pulls/${PR_ID}/issues"
+
+          if ! issues_json="$(curl -fsSL \
+            -H "PRIVATE-TOKEN: ${{ atomgit.token }}" \
+            -H "Accept: application/json" \
+            "${issues_url}" 2>/dev/null)"; then
+            issues_json="$(curl -fsSL \
+              -H "Authorization: token ${{ atomgit.token }}" \
+              -H "Accept: application/json" \
+              "${issues_url}")"
+          fi
+          issues_count="$(jq \
+            'if type == "array" then length else -1 end' \
+            <<<"${issues_json}")"
+
+          if [[ "${issues_count}" == "0" ]]; then
+            echo "PR #${PR_ID} 未关联 Issue，门禁失败。"
+            exit 1
+          fi
+
+          if [[ "${issues_count}" -lt 0 ]]; then
+            echo "获取 PR 关联 Issue 失败，接口返回内容不是数组。"
+            exit 1
+          fi
+
+          if jq -e \
+            'length > 0 and .[0].number != null' \
+            <<<"${issues_json}" >/dev/null; then
+            echo "PR #${PR_ID} 已关联 Issue。"
+            exit 0
+          fi
+
+          echo "PR #${PR_ID} 返回了 Issue 数据，但没有有效的 Issue 编号。"
+          exit 1
