@@ -479,10 +479,9 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     const uint64_t usable = p->physSize - SMEM_SHM_SDMA_RESERVED;
     const uint64_t remoteOffset = remoteAddr - peerSegExpect;
     const uint64_t ownSeg = p->poolBaseGva + static_cast<uint64_t>(p->rank) * p->symSize;
-    const bool dstRemote = dstSeg >= p->poolBaseGva &&
-                           dstSeg - p->poolBaseGva < p->symSize * p->rankCount && dstSeg != ownSeg;
+    const uint64_t poolEnd = p->poolBaseGva + p->symSize * p->rankCount;
     if (peerSeg != peerSegExpect || remoteOffset >= usable || mail.len > usable - remoteOffset ||
-        (isGet && dstRemote) ||
+        (isGet && !SmemShmSdmaGetDstValid(mail.dst, mail.len, p->poolBaseGva, poolEnd, ownSeg, usable)) ||
         (sqeOpcode != 0 && sqeOpcode != HYBM_SDMA_SQE_OP_FP32_ADD &&
          sqeOpcode != HYBM_SDMA_SQE_OP_FP16_ADD)) {
         return 1330;

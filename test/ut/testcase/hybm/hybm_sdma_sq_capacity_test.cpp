@@ -413,6 +413,35 @@ TEST_F(SdmaDirectionTest, GetRejectsAnotherPeerDestinationInFourRankPool)
     }
 }
 
+TEST_F(SdmaDirectionTest, GetRejectsRangesOverlappingReservedOrOtherSegments)
+{
+    param.rankCount = 4;
+    param.physSize = param.symSize / 2;
+    const uint64_t end = param.poolBaseGva + param.physSize - SMEM_SHM_SDMA_RESERVED;
+    const uint64_t next = param.poolBaseGva + param.symSize;
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+    for (const uint64_t op : {0ULL, (0x5244ULL << 48) | (0x02ULL << 40),
+                              (0x5244ULL << 48) | (0x03ULL << 40)}) {
+        for (uint64_t dst : {end - 4, end, next - 4, param.poolBaseGva - 4, UINT64_MAX - 3}) {
+            SetMail(true, op);
+            mail->dst = dst;
+            EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+            EXPECT_EQ(context.sqTail, 0U);
+            EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+        }
+    }
+}
+
+TEST_F(SdmaDirectionTest, GetAcceptsRangeEndingExactlyAtReservedArea)
+{
+    SetMail(true);
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+    mail->dst = param.poolBaseGva + param.physSize - SMEM_SHM_SDMA_RESERVED - 80 * 1024;
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    EXPECT_EQ(DescriptorAddress(0, 40), mail->dst);
+    EXPECT_EQ(context.sqTail, 2U);
+}
+
 TEST_F(SdmaDirectionTest, GetRejectsUnsupportedReductionEncoding)
 {
     SetMail(true, (0x5244ULL << 48) | (0x04ULL << 40));
