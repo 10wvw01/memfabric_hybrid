@@ -174,7 +174,8 @@ struct HybmDeviceMeta {
     uint64_t symmetricSize;
     uint64_t qpInfoAddress;
     uint64_t sdmaWorkSpace;
-    uint64_t reserved[11]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
+    uint64_t physSize;
+    uint64_t reserved[10]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
 };
 
 typedef struct {
