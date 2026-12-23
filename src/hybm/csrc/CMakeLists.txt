@@ -11,6 +11,7 @@
 
 include_directories(
         ${PROJECT_HYBM_SRC_BASE}/include
+        ${PROJECT_HYBM_SRC_BASE}/../smem/include/device # Shared SDMA layout: smem_shm_sdma_layout.h
         ${PROJECT_HYBM_SRC_BASE}/csrc/common
         ${PROJECT_HYBM_SRC_BASE}/csrc/data_operation
         ${PROJECT_HYBM_SRC_BASE}/csrc/data_operation/host

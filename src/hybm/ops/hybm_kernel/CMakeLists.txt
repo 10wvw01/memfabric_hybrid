@@ -15,6 +15,7 @@ set(AICPU_INCLUDE_DIRS
     ${PROJECT_HYBM_SRC_BASE}/include
     ${PROJECT_HYBM_SRC_BASE}/csrc/common
     ${PROJECT_HYBM_SRC_BASE}/csrc/under_api
+    ${PROJECT_HYBM_SRC_BASE}/../smem/include/device
     ${_ASCEND_INC_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -87,6 +88,78 @@ add_custom_command(
 message("==================hybm ai cpu ops compile done====================================")
 
 add_custom_target(cann_hybm_kernel ALL DEPENDS ${AICPU_SO_OUTPUT} ${AICPU_JSON_OUTPUT} ${AICPU_TAR_OUTPUT})
+
+if(NOT HYBM_OPS_STANDALONE)
+    set(SDMA_ORCH_SO_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch.so")
+    set(SDMA_ORCH_JSON_CUST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/libmf_sdma_orch.json")
+    set(SDMA_ORCH_JSON_CUST_OUT "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch.json")
+    set(SDMA_ORCH_JSON_LAUNCH_OUT "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch_launch.json")
+    set(SDMA_ORCH_JSON_LAUNCH_TEMPLATE "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch_launch.json.in")
+
+    if(DEFINED ENV{MF_SDMA_DBG_MAIL})
+        set(MF_SDMA_DBG_MAIL "$ENV{MF_SDMA_DBG_MAIL}" CACHE BOOL "Enable SDMA request diagnostics" FORCE)
+    else()
+        option(MF_SDMA_DBG_MAIL "Enable SDMA request diagnostics" OFF)
+    endif()
+    set(SDMA_ORCH_DEBUG_FLAGS)
+    if(MF_SDMA_DBG_MAIL)
+        list(APPEND SDMA_ORCH_DEBUG_FLAGS -DMF_SDMA_DBG_MAIL)
+    endif()
+    set(SDMA_ORCH_DEBUG_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/sdma_debug_flags.txt")
+    file(GENERATE OUTPUT "${SDMA_ORCH_DEBUG_CONFIG}" CONTENT "MF_SDMA_DBG_MAIL=${MF_SDMA_DBG_MAIL}\n")
+
+    add_custom_command(
+        OUTPUT ${SDMA_ORCH_SO_OUTPUT}
+        COMMAND ${AICPU_COMPILER}
+            -shared -O2 -std=c++17 -fPIC
+            ${AICPU_INC_FLAGS}
+            -o ${SDMA_ORCH_SO_OUTPUT}
+            ${SDMA_ORCH_DEBUG_FLAGS}
+            ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_orch_kernel.cc
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_orch_kernel.cc
+                ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_contract.h
+                ${PROJECT_HYBM_SRC_BASE}/../smem/include/device/smem_shm_sdma_layout.h
+                ${SDMA_ORCH_DEBUG_CONFIG}
+        COMMENT "Compiling 310P sdma orchestrator kernel (libmf_sdma_orch.so)"
+    )
+
+    add_custom_command(
+        OUTPUT ${SDMA_ORCH_JSON_CUST_OUT}
+        COMMAND ${CMAKE_COMMAND} -E copy ${SDMA_ORCH_JSON_CUST_SRC} ${SDMA_ORCH_JSON_CUST_OUT}
+        DEPENDS ${SDMA_ORCH_JSON_CUST_SRC}
+        COMMENT "Copying sdma orchestrator CUST json"
+    )
+
+    file(WRITE "${SDMA_ORCH_JSON_LAUNCH_TEMPLATE}"
+"{
+    \"HybmSdmaOrchEpoch\": {
+        \"opInfo\": {
+            \"opKernelLib\": \"KFCKernel\",
+            \"kernelSo\": \"libmf_sdma_orch.so\",
+            \"functionName\": \"HybmSdmaOrchEpoch\"
+        }
+    }
+}
+")
+    add_custom_command(
+        OUTPUT ${SDMA_ORCH_JSON_LAUNCH_OUT}
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${SDMA_ORCH_JSON_LAUNCH_TEMPLATE} ${SDMA_ORCH_JSON_LAUNCH_OUT}
+        DEPENDS ${SDMA_ORCH_SO_OUTPUT} ${SDMA_ORCH_JSON_LAUNCH_TEMPLATE}
+        COMMENT "Generating sdma orchestrator launch json"
+    )
+
+    add_custom_target(mf_sdma_orch_kernel ALL
+        DEPENDS ${SDMA_ORCH_SO_OUTPUT} ${SDMA_ORCH_JSON_CUST_OUT} ${SDMA_ORCH_JSON_LAUNCH_OUT})
+
+    install(FILES ${SDMA_ORCH_SO_OUTPUT}
+            DESTINATION ${TARGET_INSTALL_DIR}/hybm/aicpu_kernel
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+
+    install(FILES ${SDMA_ORCH_JSON_CUST_OUT} ${SDMA_ORCH_JSON_LAUNCH_OUT}
+            DESTINATION ${TARGET_INSTALL_DIR}/hybm/aicpu_kernel
+            PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+endif()
 
 install(FILES ${AICPU_JSON_OUTPUT}
         DESTINATION ${TARGET_INSTALL_DIR}/hybm/aicpu_kernel

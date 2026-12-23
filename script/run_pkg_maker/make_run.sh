@@ -66,6 +66,12 @@ cp -r "${OUTPUT_DIR}"/smem/include/* ${PKG_DIR}/include/smem/
 cp "${OUTPUT_DIR}"/smem/lib64/* ${PKG_DIR}/"${ARCH_OS}"/lib64
 cp -r "${OUTPUT_DIR}"/hybm/include/* ${PKG_DIR}/include/hybm/
 cp "${OUTPUT_DIR}"/hybm/lib64/libmf_hybm_core.so ${PKG_DIR}/"${ARCH_OS}"/lib64/
+if [ "${XPU_TYPE}" = "NPU" ] && [ -f "${OUTPUT_DIR}/hybm/aicpu_kernel/libmf_sdma_orch.so" ]; then
+    mkdir -p "${PKG_DIR}/${ARCH_OS}/hybm/aicpu_kernel"
+    for asset in libmf_sdma_orch.so libmf_sdma_orch.json libmf_sdma_orch_launch.json; do
+        cp "${OUTPUT_DIR}/hybm/aicpu_kernel/${asset}" "${PKG_DIR}/${ARCH_OS}/hybm/aicpu_kernel/"
+    done
+fi
 
 if [ "${BUILD_PYTHON}" = "ON" ]; then
     cp -r "${OUTPUT_DIR}"/memfabric_hybrid/wheel/*.whl ${PKG_DIR}/"${ARCH_OS}"/wheel/
