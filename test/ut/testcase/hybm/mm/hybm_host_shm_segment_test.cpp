@@ -13,6 +13,9 @@
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <limits>
 #include <vector>
 
@@ -23,6 +26,7 @@
 #undef protected
 
 #include "hybm_ex_info_transfer.h"
+#include "hybm_va_manager.h"
 
 using namespace ock::mf;
 
@@ -185,6 +189,7 @@ TEST_F(HybmHostShmSegmentTest, Import_DeduplicatesDuplicateRanksIntoImports)
 
     ShmExportInfo first{};
     first.rankId = 0U;
+    first.bootIdHead = segment.bootIdHead_;
     first.sliceIndex = 1U;
     first.mappingOffset = 128U;
     first.size = HYBM_LARGE_PAGE_SIZE;
@@ -197,6 +202,7 @@ TEST_F(HybmHostShmSegmentTest, Import_DeduplicatesDuplicateRanksIntoImports)
 
     ShmExportInfo second{};
     second.rankId = 2U;
+    second.bootIdHead = segment.bootIdHead_;
     second.sliceIndex = 3U;
     second.mappingOffset = 512U;
     second.size = HYBM_LARGE_PAGE_SIZE;
@@ -267,4 +273,54 @@ TEST_F(HybmHostShmSegmentTest, ReleaseSliceMemory_NullSlice_NoCrash)
     HybmHostShmSegment segment(MakeOptions(), 0);
     auto ret = segment.ReleaseSliceMemory(nullptr);
     EXPECT_NE(ret, BM_OK);
+}
+
+TEST_F(HybmHostShmSegmentTest, RejectsInvalidRankAndRemoteMachineBeforeMapping)
+{
+    HybmHostShmSegment segment(MakeOptions(), 0);
+    ShmExportInfo info{};
+    info.rankId = segment.options_.rankCnt;
+    info.bootIdHead = segment.bootIdHead_;
+    std::string ex;
+    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, ex), BM_OK);
+    EXPECT_EQ(segment.Import({ex}, nullptr), BM_INVALID_PARAM);
+    info.rankId = 0;
+    info.bootIdHead ^= 1;
+    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, ex), BM_OK);
+    EXPECT_EQ(segment.Import({ex}, nullptr), BM_INVALID_PARAM);
+    EXPECT_TRUE(segment.imports_.empty());
+}
+
+TEST_F(HybmHostShmSegmentTest, SdmaTracksRemoteHvaOnlyWhileMapped)
+{
+    // 使用独占文件，避免触碰同机业务进程的 rank 0 和 1。
+    const uint32_t peer = 100 + getpid() % 1000;
+    const auto size = HYBM_LARGE_PAGE_SIZE;
+    HybmHostShmSegment owner(MakeOptions(size, peer + 1, peer), 0);
+    owner.useHugetlbfs_ = false;
+    auto path = owner.GetShmFilePath(peer);
+    owner.localShmFd_ = open(path.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    ASSERT_GE(owner.localShmFd_, 0);
+    ASSERT_EQ(ftruncate(owner.localShmFd_, size), 0);
+    HybmHostShmSegment segment(MakeOptions(size, peer + 1, 0), 0);
+    const auto total = size * (peer + 1UL);
+    auto base = mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    ASSERT_NE(base, MAP_FAILED);
+    segment.globalVirtualAddress_ = static_cast<uint8_t *>(base);
+    segment.totalVirtualSize_ = total;
+    segment.importedHugetlbfsFlags_[peer] = false;
+    const auto gva = reinterpret_cast<uint64_t>(base) + size * peer;
+    auto &mgr = HybmVaManager::GetInstance();
+    ASSERT_EQ(segment.MapImportedShm(peer), BM_OK);
+    ASSERT_TRUE(segment.CheckSdmaReaches(peer));
+    auto [info, found] = mgr.FindAllocByVa(gva + 16);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(info.base.va[HVM_HVA], gva);
+    EXPECT_EQ(info.importedRankId, peer);
+    ASSERT_EQ(segment.RemoveImported({peer}), BM_OK);
+    EXPECT_FALSE(segment.CheckSdmaReaches(peer));
+    EXPECT_FALSE(mgr.FindAllocByVa(gva, HVM_HVA).second);
+    ASSERT_EQ(segment.MapImportedShm(peer), BM_OK);
+    ASSERT_EQ(segment.Unmap(), BM_OK);
+    EXPECT_FALSE(mgr.FindAllocByVa(gva).second);
 }

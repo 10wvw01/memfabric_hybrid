@@ -35,7 +35,8 @@ struct ShmExportInfo {
     MemSegType memSegType{};
     MemSegInfoExchangeType exchangeType{};
     bool useHugetlbfs{false};
-    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 56]{};
+    uint32_t bootIdHead{0}; // 310P SDMA 在打开本机共享文件前校验对端主机。
+    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 60]{};
 };
 
 static_assert(sizeof(ShmExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE, "ShmExportInfo must match UNIFIED_EXCHANGE_SEG_INFO_SIZE");
@@ -45,6 +46,7 @@ public:
     explicit HybmHostShmSegment(const MemSegmentOptions &options, int eid) : MemSegment{options, eid} {}
     ~HybmHostShmSegment() override;
 
+    bool CheckSdmaReaches(uint32_t rankId) const noexcept override;
     Result ValidateOptions() noexcept override;
     Result ReserveMemorySpace(void **address) noexcept override;
     Result UnReserveMemorySpace() noexcept override;

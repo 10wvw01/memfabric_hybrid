@@ -5,7 +5,7 @@
 
 与 06/03 号示例不同点:
 - 仅适用于 Atlas 300I Duo(Ascend310P3), HBM 池走 310P 专用 HAL VMM 链路
-  (HAL 物理内存与 64 位共享句柄、本端导入和映射，G2G 通过 HAL 分块读写主机中转内存)
+  (HAL 物理内存与 64 位共享句柄、本端导入和映射，同卡同步 G2G 在驱动支持时通过 HWTS 直发)
 - world_size=2 固定映射 dev0/dev1(同一张卡的两个 die)
 - 双池: HBM 池(SDMA op 位) + DRAM 池(HOST_SHM), 两个独立 entity
 """
