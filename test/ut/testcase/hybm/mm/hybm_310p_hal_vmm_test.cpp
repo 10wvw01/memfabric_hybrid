@@ -7,7 +7,7 @@
 #undef protected
 #undef private
 
-#include "dl_acl_api.h"
+#include "vendor/vendor_api.h"
 #include "hybm_va_manager.h"
 #include "hybm_ex_info_transfer.h"
 #include <cstring>
@@ -41,7 +41,7 @@ int SetAttribute(uint64_t shareable, ShareHandleAttrType type, ShareHandleAttr a
     return attributeResult;
 }
 
-int SetContext(int32_t device, bool)
+int SetContext(AscendApiImpl *, int32_t device, bool)
 {
     lastContext = device;
     return BM_OK;
@@ -57,7 +57,7 @@ int ImportHandle(uint64_t shareable, uint32_t device, drv_mem_handle_t **handle)
     return importResult;
 }
 
-int TranslateDevice(int32_t device, int32_t *logic)
+int TranslateDevice(AscendApiImpl *, int32_t device, int32_t *logic)
 {
     EXPECT_EQ(device, 0);
     *logic = 7;
@@ -124,7 +124,9 @@ protected:
         attributeResult = mapResult = importResult = translateResult = accessResult = BM_OK;
         releaseCount = unmapCount = 0;
         lastContext = -1;
-        MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+        MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+            .stubs()
+            .will(returnValue(ASCEND_310P));
         MOCKER_CPP(&DlHalApi::HalMemRelease, int (*)(drv_mem_handle_t *)).stubs().will(invoke(ReleaseImported));
         MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).stubs().will(invoke(UnmapImported));
     }
@@ -178,19 +180,24 @@ protected:
         return encoded;
     }
 
+    ock::mf::Result ImportEntries(HybmVmmBasedSegment &segment, const std::vector<std::string> &allExInfo)
+    {
+        std::vector<ImportEntryKind> entryKinds(allExInfo.size(), ImportEntryKind::PeerSlice);
+        return segment.Import(allExInfo, nullptr, HYBM_IMPORT_RANK_INVALID, entryKinds);
+    }
+
     HostSdmaExportInfo PrepareImport()
     {
         HostSdmaExportInfo info{};
         info.devicePhyId = 5;
-        info.deviceUserId = 1;
         info.rankId = 1;
         info.size = HYBM_LARGE_PAGE_SIZE;
         std::memcpy(info.shareHandle.share_info, &SHARED_HANDLE, sizeof(SHARED_HANDLE));
-        MOCKER_CPP(&DlAclApi::AclrtSetDevice, ock::mf::Result(*)(int32_t, bool)).stubs().will(invoke(SetContext));
-        MOCKER_CPP(&DlAclApi::AclrtDeviceCanAccessPeer, ock::mf::Result(*)(int32_t *, int32_t, int32_t))
+        MOCKER_CPP(&AscendApiImpl::SetDevice, ock::mf::Result(*)(AscendApiImpl *, int32_t, bool))
             .stubs()
-            .will(returnValue(BM_OK));
-        MOCKER_CPP(&DlAclApi::RtGetLogicDevIdByUserDevId, ock::mf::Result(*)(int32_t, int32_t *))
+            .will(invoke(SetContext));
+        MOCKER_CPP(&AscendApiImpl::GetLogicDevIdByUserDevId,
+                   ock::mf::Result(*)(AscendApiImpl *, int32_t, int32_t *))
             .stubs()
             .will(invoke(TranslateDevice));
         MOCKER_CPP(&DlHalApi::HalMemImportFromShareableHandle, int (*)(uint64_t, uint32_t, drv_mem_handle_t **))
@@ -353,7 +360,7 @@ TEST_F(Hybm310PHalVmmTest, LegacyDescriptorRejectsCrossCardBeforePeerEnable)
     std::string encoded;
     ASSERT_EQ(LiteralExInfoTranslater<HostSdmaExportInfo>{}.Serialize(info, encoded), BM_OK);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({encoded}, nullptr), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {encoded}), BM_NOT_SUPPORTED);
     EXPECT_TRUE(segment.imports_.empty());
 }
 
@@ -363,7 +370,7 @@ TEST_F(Hybm310PHalVmmTest, TwoRanksRejectCrossCardP2pDdrBeforePeerEnable)
     options.rankCnt = 2;
     HybmVmmBasedSegment segment(options, 0);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(6, false))}, nullptr), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(6, false))}), BM_NOT_SUPPORTED);
     EXPECT_TRUE(segment.imports_.empty());
 }
 
@@ -380,9 +387,8 @@ TEST_F(Hybm310PHalVmmTest, FourRanksImportTwoCompleteCards)
         .expects(once())
         .with(eq(7))
         .will(returnValue(BM_OK));
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
-                              Encode(SharingInfo(7, false, 3))},
-                             nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
+                                      Encode(SharingInfo(7, false, 3))}),
               BM_OK);
     EXPECT_EQ(segment.imports_.size(), 3U);
     EXPECT_EQ(segment.p2pLeases_.size(), 2U);
@@ -407,13 +413,11 @@ TEST_F(Hybm310PHalVmmTest, FourRanksRejectThreeOrFourCardsBeforePeerEnable)
     options.rankCnt = 4;
     HybmVmmBasedSegment segment(options, 0);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
-                              Encode(SharingInfo(8, false, 3))},
-                             nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
+                                      Encode(SharingInfo(8, false, 3))}),
               BM_NOT_SUPPORTED);
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(6, false, 1)), Encode(SharingInfo(8, false, 2)),
-                              Encode(SharingInfo(10, false, 3))},
-                             nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(6, false, 1)), Encode(SharingInfo(8, false, 2)),
+                                      Encode(SharingInfo(10, false, 3))}),
               BM_NOT_SUPPORTED);
     EXPECT_TRUE(segment.imports_.empty());
 }
@@ -424,13 +428,12 @@ TEST_F(Hybm310PHalVmmTest, FourRanksRejectDuplicateDieAndInconsistentRankDevices
     options.rankCnt = 4;
     HybmVmmBasedSegment segment(options, 0);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
-                              Encode(SharingInfo(6, false, 3))},
-                             nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(6, false, 2)),
+                                      Encode(SharingInfo(6, false, 3))}),
               BM_NOT_SUPPORTED);
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(7, false, 1))}, nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(7, false, 1))}),
               BM_NOT_SUPPORTED);
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(7, false, 4))}, nullptr), BM_INVALID_PARAM);
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(7, false, 4))}), BM_INVALID_PARAM);
     EXPECT_TRUE(segment.imports_.empty());
 }
 
@@ -442,7 +445,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksValidateTopologyAcrossIncrementalImports)
     segment.imports_.push_back(SharingInfo(6, false, 2));
     EXPECT_EQ(segment.Validate310PSharing({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(7, false, 3))}), BM_OK);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(8, false, 3))}, nullptr),
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(5, false, 1)), Encode(SharingInfo(8, false, 3))}),
               BM_NOT_SUPPORTED);
     EXPECT_EQ(segment.imports_.size(), 1U);
 }
@@ -455,7 +458,7 @@ TEST_F(Hybm310PHalVmmTest, EmptyDevicePoolsStillValidateTopology)
     auto info = SharingInfo(6, false);
     info.size = 0;
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(info)}, nullptr), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(info)}), BM_NOT_SUPPORTED);
 }
 
 TEST_F(Hybm310PHalVmmTest, CrossCardRejectsRemoteDdrAndMixedDescriptorsBeforePeerEnable)
@@ -466,9 +469,9 @@ TEST_F(Hybm310PHalVmmTest, CrossCardRejectsRemoteDdrAndMixedDescriptorsBeforePee
     auto same = SharingInfo(5, true);
     auto cross = SharingInfo(6, false, 2);
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(6, true, 2))}, nullptr), BM_NOT_SUPPORTED);
-    EXPECT_EQ(segment.Import({Encode(same), Encode(cross)}, nullptr), BM_NOT_SUPPORTED);
-    EXPECT_EQ(segment.Import({Encode(cross), Encode(same)}, nullptr), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(6, true, 2))}), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(same), Encode(cross)}), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(cross), Encode(same)}), BM_NOT_SUPPORTED);
     EXPECT_TRUE(segment.imports_.empty());
 }
 
@@ -480,7 +483,7 @@ TEST_F(Hybm310PHalVmmTest, CrossCardRejectsLocalDdrBeforePeerEnable)
     auto local = PrepareExport(segment);
     segment.slices_.at(local->index_).sameCardOnly = true;
     MOCKER_CPP(&MemSegment::EnableRemotePeerAccess, ock::mf::Result(*)(int32_t)).expects(never());
-    EXPECT_EQ(segment.Import({Encode(SharingInfo(6, false, 2))}, nullptr), BM_NOT_SUPPORTED);
+    EXPECT_EQ(ImportEntries(segment, {Encode(SharingInfo(6, false, 2))}), BM_NOT_SUPPORTED);
     EXPECT_TRUE(segment.imports_.empty());
     segment.slices_.clear();
 }

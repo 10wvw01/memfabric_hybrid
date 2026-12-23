@@ -10,83 +10,73 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/* P1 UT：310P SOC 识别 + ACL VMM 符号层 */
 #include <gtest/gtest.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <string>
-#include "hybm.h"
-#include "dl_acl_api.h"
-#include "hybm_define.h"
+
+#define private public
+#include "vendor/ascend/ascend_api_impl.h"
+#undef private
 
 namespace ock {
 namespace mf {
-
-/* ---- SOC 类型获取(stub 环境, GetAscendSocType 内部缓存) ---- */
-TEST(DlAclApiVmmTest, GetAscendSocType_StubEnv)
-{
-    auto socType = DlAclApi::GetAscendSocType();
-    ASSERT_TRUE(socType == AscendSocType::ASCEND_310P || socType == AscendSocType::ASCEND_UNKNOWN ||
-                socType == AscendSocType::ASCEND_910B || socType == AscendSocType::ASCEND_910C ||
-                socType == AscendSocType::ASCEND_950);
+namespace {
+constexpr size_t VMM_SIZE = 2UL * 1024UL * 1024UL;
 }
 
-/* ---- ACL VMM 符号加载: stub 环境下 hybm_init 后 wrapper 可调用(非 UNLOAD) ---- */
-class DlAclApiVmmInitTest : public testing::Test {
-protected:
-    void SetUp() override
-    {
-        Result ret = hybm_init(0, 0);
-        ASSERT_EQ(ret, BM_OK) << "hybm_init failed, ret=" << ret;
-    }
-    void TearDown() override
-    {
-        hybm_uninit();
-    }
-};
-
-TEST_F(DlAclApiVmmInitTest, VmmSymbolsLoaded)
+TEST(AscendApiVmmTest, Maps310PSocNameSpellings)
 {
-    aclrtContext ctx = nullptr;
-    ASSERT_NE(DlAclApi::AclrtCreateContext(&ctx, 0), BM_UNDER_API_UNLOAD);
-    ASSERT_NE(DlAclApi::AclrtSetCurrentContext(ctx), BM_UNDER_API_UNLOAD);
-    ASSERT_NE(DlAclApi::AclrtDestroyContext(ctx), BM_UNDER_API_UNLOAD);
+    AscendApiImpl api;
+    api.pAclrtGetSocName_ = []() -> const char * { return "Ascend310P"; };
+    EXPECT_EQ(api.GetSocName(), ASCEND_310P);
 
+    api.pAclrtGetSocName_ = []() -> const char * { return "Ascend_310P"; };
+    EXPECT_EQ(api.GetSocName(), ASCEND_310P);
+}
+
+TEST(AscendApiVmmTest, MissingSocNameReturnsUnknown)
+{
+    AscendApiImpl api;
+    EXPECT_EQ(api.GetSocName(), ASCEND_UNKNOWN);
+}
+
+TEST(AscendApiVmmTest, UnloadedVmmWrappersReturnUnload)
+{
+    AscendApiImpl api;
     aclrtPhysicalMemProp prop{};
-    prop.handleType = aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE;
-    prop.allocationType = ACL_MEM_ALLOCATION_TYPE_PINNED;
-    prop.memAttr = static_cast<uint32_t>(aclrtMemAttr::ACL_MEM_P2P_HUGE);
-    prop.location.id = 0;
-    prop.location.type = aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE;
+    aclrtMemAccessDesc access{};
+    void *handle = nullptr;
+    void *address = nullptr;
+    size_t granularity = 0;
+    uint64_t shareableHandle = 0;
 
-    aclrtDrvMemHandle handle = nullptr;
-    ASSERT_EQ(DlAclApi::AclrtMallocPhysical(&handle, 2UL * 1024UL * 1024UL, &prop, 0), 0);
-    ASSERT_NE(handle, nullptr);
-    ASSERT_NE(DlAclApi::AclrtFreePhysical(handle), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MallocPhysical(&handle, VMM_SIZE, &prop, 0), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.FreePhysical(handle), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.ReserveMemAddress(&address, VMM_SIZE, 0, nullptr, 0), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.ReleaseMemAddress(address), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MapMem(address, VMM_SIZE, 0, handle, 0), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.UnmapMem(address), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MemSetAccess(address, VMM_SIZE, &access, 1), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MemGetAllocationGranularity(&prop, 1, &granularity), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MemExportToShareableHandle(handle,
+                                             static_cast<uint32_t>(aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE),
+                                             ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION, &shareableHandle),
+              BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.MemImportFromShareableHandle(shareableHandle, 0, &handle), BM_UNDER_API_UNLOAD);
+}
 
-    void *base = nullptr;
-    ASSERT_EQ(DlAclApi::AclrtReserveMemAddress(&base, 4UL * 1024UL * 1024UL, 0, nullptr, 0), 0);
-    ASSERT_NE(base, nullptr);
-    ASSERT_NE(DlAclApi::AclrtReleaseMemAddress(base), BM_UNDER_API_UNLOAD);
-    ASSERT_NE(DlAclApi::AclrtMapMem(base, 2UL * 1024UL * 1024UL, 0, handle, 0), BM_UNDER_API_UNLOAD);
-    ASSERT_NE(DlAclApi::AclrtUnmapMem(base), BM_UNDER_API_UNLOAD);
-
-    aclrtMemAccessDesc acc{};
-    acc.flags = ACL_RT_MEM_ACCESS_FLAGS_READWRITE;
-    acc.location.id = 0;
-    acc.location.type = aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE;
-    ASSERT_NE(DlAclApi::AclrtMemSetAccess(base, 2UL * 1024UL * 1024UL, &acc, 1), BM_UNDER_API_UNLOAD);
-
-    uint64_t sh = 0;
-    ASSERT_EQ(DlAclApi::AclrtMemExportToShareableHandle(handle, aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE,
-                                                        ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION, &sh),
-              0);
-    ASSERT_NE(sh, 0UL);
-    aclrtDrvMemHandle imported = nullptr;
-    ASSERT_EQ(DlAclApi::AclrtMemImportFromShareableHandle(sh, 0, &imported), 0);
-    ASSERT_NE(imported, nullptr);
-
-    size_t gran = 0;
-    ASSERT_EQ(DlAclApi::AclrtMemGetAllocationGranularity(&prop, 1U, &gran), 0);
-    ASSERT_EQ(gran, 2UL * 1024UL * 1024UL);
+TEST(AscendApiVmmTest, UnloadedPeerAndDeviceIdWrappersReturnUnload)
+{
+    AscendApiImpl api;
+    int32_t logicDeviceId = -1;
+    EXPECT_EQ(api.DeviceEnablePeerAccess(1, 0), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.DeviceDisablePeerAccess(1, 0), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(api.GetLogicDevIdByPhyDevId(1, &logicDeviceId), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(logicDeviceId, -1);
 }
 
 } // namespace mf
