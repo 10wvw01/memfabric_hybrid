@@ -23,6 +23,7 @@ const char *DlRtApi::gRtLibName = "libruntime.so";
 rtStreamGetSqidFunc DlRtApi::pRtStreamGetSqid = nullptr;
 rtStreamGetCqidFunc DlRtApi::pRtStreamGetCqid = nullptr;
 rtGetDevResAddressFunc DlRtApi::pRtGetDevResAddress = nullptr;
+RtStreamSynchronizeFunc DlRtApi::pRtStreamSynchronize = nullptr;
 
 Result DlRtApi::LoadLibrary()
 {
@@ -42,9 +43,25 @@ Result DlRtApi::LoadLibrary()
     DL_LOAD_SYM(pRtStreamGetSqid, rtStreamGetSqidFunc, rtHandle, "rtStreamGetSqid");
     DL_LOAD_SYM(pRtStreamGetCqid, rtStreamGetCqidFunc, rtHandle, "rtStreamGetCqid");
     DL_LOAD_SYM_OPTIONAL(pRtGetDevResAddress, rtGetDevResAddressFunc, rtHandle, "rtGetDevResAddress");
+    // 按运行时的原型加载，调用时由 C++ 将不透明流句柄转换为 void *。
+    using RtStreamSynchronizeSymbol = int32_t (*)(void *);
+    DL_LOAD_SYM_OPTIONAL(pRtStreamSynchronize, RtStreamSynchronizeSymbol, rtHandle, "rtStreamSynchronize");
 
     gLoaded = true;
     return BM_OK;
+}
+
+Result DlRtApi::RtStreamSynchronize(RtStreamHandle *stream)
+{
+    auto ret = LoadLibrary();
+    if (ret != BM_OK) {
+        return ret;
+    }
+    if (pRtStreamSynchronize == nullptr) {
+        BM_LOG_ERROR("rtStreamSynchronize 未加载，stream:" << stream);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pRtStreamSynchronize(stream);
 }
 
 void DlRtApi::CleanupLibrary()
@@ -57,6 +74,7 @@ void DlRtApi::CleanupLibrary()
     pRtStreamGetSqid = nullptr;
     pRtStreamGetCqid = nullptr;
     pRtGetDevResAddress = nullptr;
+    pRtStreamSynchronize = nullptr;
 
     if (rtHandle != nullptr) {
         dlclose(rtHandle);

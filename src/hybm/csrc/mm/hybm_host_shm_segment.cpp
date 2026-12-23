@@ -94,6 +94,13 @@ HybmHostShmSegment::~HybmHostShmSegment()
     FreeMemory();
 }
 
+bool HybmHostShmSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
+{
+    // 实体在预留地址前先检查本端能力，对端则必须已完成共享映射和地址登记。
+    return options_.dataOpType == HYBM_DOP_TYPE_SDMA && rankId < options_.rankCnt &&
+           (rankId == options_.rankId || mappedRemoteRanks_.count(rankId) != 0);
+}
+
 Result HybmHostShmSegment::ValidateOptions() noexcept
 {
     if (options_.segType != HYBM_MST_DRAM || options_.size == 0 || (options_.size % HYBM_LARGE_PAGE_SIZE) != 0) {
@@ -133,6 +140,7 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
     auto ret = MapLocalShm();
     if (ret != BM_OK) {
         munmap(globalVirtualAddress_, totalVirtualSize_);
+        HybmVaManager::GetInstance().FreeReserveGva(reinterpret_cast<uintptr_t>(globalVirtualAddress_));
         globalVirtualAddress_ = nullptr;
         totalVirtualSize_ = 0;
         localVirtualBase_ = nullptr;
@@ -204,6 +212,9 @@ Result HybmHostShmSegment::Export(const std::shared_ptr<MemSlice> &slice, std::s
     info.memSegType = HYBM_MST_DRAM;
     info.exchangeType = HYBM_INFO_EXG_IN_NODE;
     info.useHugetlbfs = useHugetlbfs_;
+    if (options_.dataOpType == HYBM_DOP_TYPE_SDMA) {
+        info.bootIdHead = bootIdHead_;
+    }
     auto ret = LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
         return BM_ERROR;
@@ -226,7 +237,11 @@ Result HybmHostShmSegment::Import(const std::vector<std::string> &allExInfo, voi
     std::unordered_set<uint32_t> rankIdSet;
     std::vector<bool> uniqueRankFlags(deserializedInfos.size(), false);
     for (auto i = 0U; i < deserializedInfos.size(); i++) {
-        if (deserializedInfos[i].magic != DRAM_SLICE_EXPORT_INFO_MAGIC) {
+        const auto &info = deserializedInfos[i];
+        if (info.magic != DRAM_SLICE_EXPORT_INFO_MAGIC || info.rankId >= options_.rankCnt ||
+            (options_.dataOpType == HYBM_DOP_TYPE_SDMA && info.bootIdHead != bootIdHead_)) {
+            BM_LOG_ERROR("Invalid host SHM import, rankId:" << info.rankId << " rankCount:" << options_.rankCnt
+                                                            << " bootIdHead:" << info.bootIdHead);
             return BM_INVALID_PARAM;
         }
         if (!rankIdSet.insert(deserializedInfos[i].rankId).second) {
@@ -250,14 +265,17 @@ Result HybmHostShmSegment::Import(const std::vector<std::string> &allExInfo, voi
 
 Result HybmHostShmSegment::Mmap() noexcept
 {
+    std::vector<uint32_t> added;
     for (const auto &im : imports_) {
-        if (im.rankId == options_.rankId) {
+        if (im.rankId == options_.rankId || mappedRemoteRanks_.count(im.rankId) != 0) {
             continue;
         }
         auto ret = MapImportedShm(im.rankId);
         if (ret != BM_OK) {
+            (void)RemoveImported(added);
             return ret;
         }
+        added.push_back(im.rankId);
     }
     imports_.clear();
     return BM_OK;
@@ -534,20 +552,27 @@ Result HybmHostShmSegment::MapImportedShm(uint32_t rankId) noexcept
         close(fd);
         return BM_ERROR;
     }
+    const auto gva = reinterpret_cast<uint64_t>(remoteBase);
+    auto ret = HybmVaManager::GetInstance().AddVaInfoFromExternal(
+        {gva, 0, gva, options_.size, HYBM_MEM_TYPE_HOST}, options_.rankId, rankId);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("AddVaInfoFromExternal failed for rank " << rankId << " ret:" << ret);
+        close(fd);
+        // 登记失败时保留已有的 VA 记录，仅撤销本次映射。
+        (void)RemapRemoteAsReserved(rankId);
+        return ret;
+    }
     importedShmFds_[rankId] = fd;
     mappedRemoteRanks_.insert(rankId);
-    auto ret = HybmVaManager::GetInstance().AddVaInfoFromExternal(
-        {reinterpret_cast<uint64_t>(remoteBase), 0, 0, options_.size, HYBM_MEM_TYPE_HOST}, options_.rankId, rankId);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("AddVaInfoFromExternal failed for rank " << rankId);
-    }
     return BM_OK;
 }
 
 Result HybmHostShmSegment::RemapRemoteAsReserved(uint32_t rankId) noexcept
 {
     auto *remoteBase = globalVirtualAddress_ + options_.size * rankId;
-    HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(remoteBase));
+    if (mappedRemoteRanks_.count(rankId) != 0) {
+        HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(remoteBase));
+    }
     void *reserved =
         mmap(remoteBase, options_.size, PROT_NONE, MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE | MAP_PRIVATE, -1, 0);
     if (reserved == MAP_FAILED || reserved != remoteBase) {

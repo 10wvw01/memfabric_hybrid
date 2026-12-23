@@ -1,7 +1,7 @@
 # 310P 单节点 BM SDMA 带宽测试
 
 按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
-设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
+设备池使用 SDMA 数据操作，内存管理和主机发起的拷贝都通过 310P HAL 执行。Host 池使用独立的 HOST_SHM 实体。
 程序支持单节点的两种设备拓扑：
 
 - TP2：一张 Duo 卡上的两个不同 die。
@@ -79,10 +79,11 @@ R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对�
 例如 rank 0/1 位于卡 A、rank 2/3 位于卡 B 时，0→1 与 2→3 为同卡传输，
 1→2 与 3→0 为跨卡传输。
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
-TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 ACL。
-TP4 跨卡的 pinned Host 拷贝复用普通 Host 中转，并等待完成；
-H2RD、RD2H 的跨卡中转耗时计入测量，实现见
-[`HostDataOpAclMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_acl_memcpy.cpp)。
+TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 HAL。
+TP4 跨卡的 pinned Host 拷贝和批量 D2D 拷贝会使用普通 Host 内存中转。
+同卡设备池之间的单次同步 G2G 在无外部流、无附加标志、长度不超过 UINT32_MAX 且驱动提供队列接口时走 HWTS。
+中转耗时计入测量，带宽仍按业务数据量计算。实现见
+[`HostDataOpSDMA 的 310P 实现`](../../src/hybm/csrc/data_operation/host/hybm_sdma_310p.cpp)。
 
 ## 计时与重复采集
 
@@ -117,6 +118,6 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
 | 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
 | 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
-| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡直接 ACL 拷贝；TP4 跨卡经普通 Host 中转 |
+| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡直接 HAL 拷贝，TP4 跨卡经普通 Host 中转 |
 
 直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。

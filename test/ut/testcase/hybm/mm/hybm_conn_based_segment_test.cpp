@@ -246,9 +246,6 @@ TEST_F(HybmConnBasedSegmentTest, MmapAndUnmap_RegisterAndClearImportedGva)
     auto options = MakeOptions(3U, 1U);
     HybmConnBasedSegment segment(options, 0);
 
-    /* Mmap 校验远端 gva 须落在预留区间内, 须先 reserve 再把 local/remote 的
-     * gva 构造到各自 rank 槽位内; 未 reserve 时基址为空, 任何 import.gva 都
-     * 过不了校验 */
     void *address = nullptr;
     ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
     auto gvaBase = reinterpret_cast<uint64_t>(address);
@@ -504,10 +501,10 @@ TEST_F(HybmConnBasedSegmentTest, UnReserveMemorySpace_NoInit_NoCrash)
     EXPECT_EQ(ret, BM_OK);
 }
 
-TEST_F(HybmConnBasedSegmentTest, CheckSdmaReaches_Default_ReturnsTrue)
+TEST_F(HybmConnBasedSegmentTest, CheckSdmaReaches_Default_ReturnsFalse)
 {
     HybmConnBasedSegment seg(MakeOptions(), 0);
-    EXPECT_TRUE(seg.CheckSdmaReaches(0));
+    EXPECT_FALSE(seg.CheckSdmaReaches(0));
 }
 
 TEST_F(HybmConnBasedSegmentTest, MemoryInRange_NullAddr_ReturnsFalse)

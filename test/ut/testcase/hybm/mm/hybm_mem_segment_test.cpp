@@ -18,12 +18,13 @@
 #include "hybm_mem_segment.h"
 #include "hybm_dev_legacy_segment.h"
 #include "hybm_conn_based_segment.h"
+#include "hybm_host_shm_segment.h"
+#include "hybm_va_manager.h"
 #include "hybm_vmm_based_segment.h"
 #include "hybm_dev_user_legacy_segment.h"
 #undef private
 #undef protected
 
-#include "hybm_va_manager.h"
 #include "hybm_ex_info_transfer.h"
 #include "hybm_gva_version.h"
 
@@ -753,18 +754,43 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_ReserveMemorySpace)
 }
 
 // 测试 MemSegment SDMA 可达性检查
-TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_CheckSdmaReaches)
+TEST_F(HybmMemSegmentTest, Create310PFixedHostPoolUsesShmOnlyForLocalSdma)
 {
-    ock::mf::MemSegmentOptions options{};
-    options.segType = ock::mf::HYBM_MST_DRAM;
-    options.maxSize = ock::mf::HYBM_LARGE_PAGE_SIZE;
-    options.rankCnt = 1;
-    options.rankId = 0;
-
-    ock::mf::HybmConnBasedSegment segment(options, 100);
-    // HybmConnBasedSegment::CheckSdmaReaches override 返回 true
-    bool sdmaReaches = segment.CheckSdmaReaches(0);
-    EXPECT_EQ(sdmaReaches, true);
+    using namespace ock::mf;
+    MemSegmentOptions options{};
+    options.segType = HYBM_MST_DRAM;
+    options.rankCnt = 2;
+    options.size = HYBM_LARGE_PAGE_SIZE;
+    options.maxSize = options.size;
+    options.dataOpType = HYBM_DOP_TYPE_SDMA;
+    MOCKER(MemSegment::InitDeviceInfo).stubs().will(returnValue(0));
+    const auto saved = MemSegment::socType_;
+    const auto savedVaSoc = HybmVaManager::GetInstance().soc_;
+    MemSegment::socType_ = ASCEND_310P;
+    auto create = [&]() { return MemSegment::Create(options, 0); };
+    auto seg = std::dynamic_pointer_cast<HybmHostShmSegment>(create());
+    EXPECT_NE(seg, nullptr);
+    if (seg) {
+        EXPECT_TRUE(seg->CheckSdmaReaches(0));
+        EXPECT_FALSE(seg->CheckSdmaReaches(1));
+    }
+    options.shmFd = 3;
+    EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    options.shmFd = -1;
+    options.maxSize *= 2;
+    EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    options.maxSize = options.size;
+    options.infoExType = HYBM_INFO_EXG_CROSS_NODE_SDMA;
+    EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    options.infoExType = HYBM_INFO_EXG_IN_NODE;
+    options.dataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_TCP);
+    EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    options.dataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    auto host = std::dynamic_pointer_cast<HybmHostShmSegment>(create());
+    EXPECT_NE(host, nullptr);
+    EXPECT_FALSE(host && host->CheckSdmaReaches(0));
+    MemSegment::socType_ = saved;
+    HybmVaManager::GetInstance().soc_ = savedVaSoc;
 }
 
 // =========================

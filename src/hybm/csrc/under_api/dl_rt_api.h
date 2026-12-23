@@ -13,6 +13,7 @@
 #ifndef MF_HYBM_CORE_DL_RT_API_H
 #define MF_HYBM_CORE_DL_RT_API_H
 
+#include <functional>
 #include <mutex>
 #include "hybm_common_include.h"
 #include "dl_rt_def.h"
@@ -23,10 +24,18 @@ using rtStreamGetSqidFunc = int32_t (*)(const void *, uint32_t *);
 using rtStreamGetCqidFunc = int32_t (*)(const void *, uint32_t *, uint32_t *);
 using rtGetDevResAddressFunc = int32_t (*)(rtDevResInfo *, rtDevResAddrInfo *);
 
+// 流由运行时创建和管理，HYBM 只传递句柄，不构造或解引用流对象。
+struct RtStreamHandle {
+    RtStreamHandle() = delete;
+};
+
+using RtStreamSynchronizeFunc = std::function<int32_t(RtStreamHandle *)>;
+
 class DlRtApi {
 public:
     static Result LoadLibrary();
     static void CleanupLibrary();
+    static Result RtStreamSynchronize(RtStreamHandle *stream);
 
     static inline Result RtStreamGetSqid(const void *stm, uint32_t *sqId)
     {
@@ -61,6 +70,7 @@ private:
     static rtStreamGetSqidFunc pRtStreamGetSqid;
     static rtStreamGetCqidFunc pRtStreamGetCqid;
     static rtGetDevResAddressFunc pRtGetDevResAddress;
+    static RtStreamSynchronizeFunc pRtStreamSynchronize;
 };
 } // namespace mf
 } // namespace ock

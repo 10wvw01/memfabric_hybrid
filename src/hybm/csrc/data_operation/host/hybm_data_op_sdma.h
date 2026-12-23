@@ -12,7 +12,9 @@
 #ifndef MEM_FABRIC_HYBRID_HYBM_DATA_OPERATOR_SDMA_H
 #define MEM_FABRIC_HYBRID_HYBM_DATA_OPERATOR_SDMA_H
 
+#include <optional>
 #include <unordered_map>
+#include "hybm_sdma_310p.h"
 #include "mf_rwlock.h"
 #include "hybm_data_operator.h"
 #include "hybm_stream.h"
@@ -22,7 +24,8 @@ namespace ock {
 namespace mf {
 class HostDataOpSDMA : public DataOperator {
 public:
-    explicit HostDataOpSDMA() noexcept;
+    HostDataOpSDMA() noexcept = default;
+    explicit HostDataOpSDMA(uint32_t rankId) noexcept;
     ~HostDataOpSDMA() override;
 
     Result Initialize() noexcept override;
@@ -67,6 +70,7 @@ private:
     Result InnerWait(const ExtOptions &options, int32_t waitId) noexcept;
 
 private:
+    std::optional<Sdma310P> sdma310p_;
     bool inited_ = false;
 
     void *paramSpace_ = nullptr;

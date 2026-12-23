@@ -46,6 +46,8 @@ using halGetIdleVaNodeInRangeFunc = void *(*)(uint64_t va, void *rbtree_queue);
 using halInsertAllocedTreeFunc = int32_t (*)(void *RbtreeNode, void *rbtree_queue);
 using halFreeRbtreeNodeFunc = void (*)(void *RbNode, void *rbtree_queue);
 
+using HalSqMemGetFunc = int (*)(uint32_t, halSqMemGetInput *, halSqMemGetOutput *);
+using HalSqMsgSendFunc = int (*)(uint32_t, halSqMsgInfo *);
 using halSqTaskSendFunc = int (*)(uint32_t, halTaskSendInfo *);
 using halCqReportRecvFunc = int (*)(uint32_t, halReportRecvInfo *);
 using halSqCqAllocateFunc = int (*)(uint32_t, halSqCqInputInfo *, halSqCqOutputInfo *);
@@ -74,6 +76,8 @@ using halMemTransShareableHandleFunc = int (*)(drv_mem_handle_type, struct MemSh
 using halMemGetAllocationGranularityFunc = int (*)(const struct drv_mem_prop *, drv_mem_granularity_options, size_t *);
 using halMemAllocFunc = int (*)(void **, uint64_t, uint64_t);
 using halMemFreeFunc = int (*)(void *);
+using HalMemCpyAsyncFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *);
+using HalMemCpyAsyncWaitFinishFunc = DVresult (*)(uint64_t);
 using drvMemGetAttributeFunc = DVresult (*)(DVdeviceptr, struct DVattribute *);
 using dcmiInitFunc = int32_t (*)();
 using dcmiGetAffinityCpuInfoFunc = int32_t (*)(int32_t, char *, int32_t *);
@@ -277,6 +281,14 @@ public:
         }
         return pFreeRbtreeNode(RbtreeNode, rbtree_queue);
     }
+
+    static bool HasHwtsQueue() noexcept
+    {
+        return pHalSqMemGet != nullptr && pHalSqMsgSend != nullptr;
+    }
+    // 只有尚未提交且连续槽位不足时才返回此值，调用者可更换空闲流。
+    static constexpr int HWTS_NO_SLOTS = 15; // DRV_ERROR_OUT_OF_CMD_SLOT
+    static Result SubmitHwts(uint32_t deviceId, uint32_t sqId, const void *commands, size_t bytes) noexcept;
 
     static inline int HalSqTaskSend(uint32_t devId, struct halTaskSendInfo *info)
     {
@@ -501,6 +513,14 @@ public:
         return pHalMemFree(pp);
     }
 
+    static bool HasAsyncMemcpy() noexcept
+    {
+        return pHalMemCpyAsync != nullptr && pHalMemCpyAsyncWaitFinish != nullptr;
+    }
+
+    static Result HalMemCpyAsync(DVdeviceptr dst, DVdeviceptr src, size_t size, uint64_t &copyFd) noexcept;
+    static Result HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept;
+
     static inline int DrvMemGetAttribute(DVdeviceptr vptr, struct DVattribute *attr)
     {
         if (pDrvMemGetAttribute == nullptr) {
@@ -550,6 +570,8 @@ private:
     static halInsertAllocedTreeFunc pInsertAllocedTree;
     static halFreeRbtreeNodeFunc pFreeRbtreeNode;
 
+    static HalSqMemGetFunc pHalSqMemGet;
+    static HalSqMsgSendFunc pHalSqMsgSend;
     static halSqTaskSendFunc pHalSqTaskSend;
     static halCqReportRecvFunc pHalCqReportRecv;
     static halSqCqAllocateFunc pHalSqCqAllocate;
@@ -578,6 +600,8 @@ private:
     static halMemGetAllocationGranularityFunc pHalMemGetAllocationGranularity;
     static halMemAllocFunc pHalMemAlloc;
     static halMemFreeFunc pHalMemFree;
+    static HalMemCpyAsyncFunc pHalMemCpyAsync;
+    static HalMemCpyAsyncWaitFinishFunc pHalMemCpyAsyncWaitFinish;
     static drvMemGetAttributeFunc pDrvMemGetAttribute;
 };
 

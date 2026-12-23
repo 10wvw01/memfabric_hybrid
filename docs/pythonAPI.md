@@ -320,6 +320,10 @@ class BmDataOpType(Enum):
 
 #### BigMemory类
 
+310P 使用 `BmDataOpType.SDMA` 时，`copy_data` 和 `copy_data_batch` 通过 HAL 执行设备拷贝。
+未传入外部流的异步拷贝需要调用 `wait()` 后再复用缓冲区。启用外部流时，
+接口会先等待流中已有任务结束，再完成拷贝并返回。同卡设备池间的单次同步 G2G 满足[直发条件](310p/使用指南.md)时通过 HWTS 搬运，其他设备间拷贝使用主机内存中转。
+
 ```python
 class BigMemory:
     def join(flags = 0) -> int:
@@ -494,6 +498,9 @@ class ShmDataOpType(Enum):
 ### 1. 常用类型
 
 #### TransferEngine类
+
+在 310P 上使用 `TransDataOpType.SDMA` 时，带外部流的单次和批量异步读写提交接口会阻塞调用线程。
+接口先等待外部流中已有任务结束，再执行 HAL 拷贝，成功返回后即可使用数据。
 
 ```python
 class TransferEngine:
