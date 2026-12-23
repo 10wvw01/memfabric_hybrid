@@ -80,6 +80,10 @@ inline const std::string MF_CONFIG_STORE_PORT_START =
 inline const std::string MF_CONFIG_STORE_PORT_END =
     GetEnvStr("MF_CONFIG_STORE_PORT_END", "MEMFABRIC_HYBRID_CONFIG_STORE_PORT_END");
 
+inline const std::string MF_SDMA_ORCH_DISABLE = GetEnvStr("MF_SDMA_ORCH_DISABLE");
+inline const std::string MF_SDMA_ORCH_DIR = GetEnvStr("MF_SDMA_ORCH_DIR");
+inline const std::string MF_SDMA_ORCH_EPOCH_BUDGET_S = GetEnvStr("MF_SDMA_ORCH_EPOCH_BUDGET_S");
+
 inline const std::string MF_GROUP_JOIN_MAX_TIMEOUT = GetEnvStr("MF_GROUP_JOIN_MAX_TIMEOUT");
 inline const std::string MF_GROUP_RETRY_TIME = GetEnvStr("MF_GROUP_RETRY_TIME", "MF_SMEM_GROUP_RETRY_TIME");
 inline const std::string MF_QP_READY_CHECK_TIMEOUT_BASE = GetEnvStr("MF_QP_READY_CHECK_TIMEOUT_BASE");

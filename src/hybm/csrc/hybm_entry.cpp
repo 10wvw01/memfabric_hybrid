@@ -32,6 +32,7 @@
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
 #include "dl_api.h"
+#include "hybm_sdma_orchestrator.h"
 
 using namespace ock::mf;
 
@@ -43,6 +44,7 @@ int32_t initedDeviceId = -1;
 void *g_allocHandle = nullptr;
 HalVmmBuffer g_metaHalBuffer;
 bool g_metaCleanupPending = false;
+bool g_sdmaInitHeld = false;
 
 std::mutex initMutex;
 } // namespace
@@ -70,6 +72,33 @@ static inline Result hybm_load_library()
     return BM_OK;
 }
 
+static void hybm_release_init_sdma()
+{
+    if (g_sdmaInitHeld) {
+        SdmaOrchestrator::GetInstance().Release();
+        g_sdmaInitHeld = false;
+    }
+}
+
+static Result hybm_prepare_init_sdma(uint16_t deviceId, uint64_t flags)
+{
+#if defined(ASCEND_NPU)
+    if (g_sdmaInitHeld || (flags & HYBM_FLAG_INIT_SHMEM_META) == 0 ||
+        VendorApi::Api()->GetSocName() != AscendSocType::ASCEND_310P || SdmaOrchestrator::Disabled()) {
+        return BM_OK;
+    }
+    auto ret = VendorApi::Api()->SetDevice(deviceId);
+    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "set SDMA init device failed, deviceId: " << deviceId);
+    ret = SdmaOrchestrator::GetInstance().Acquire(deviceId);
+    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "prepare SDMA during init failed, deviceId: " << deviceId);
+    g_sdmaInitHeld = true;
+#else
+    (void)deviceId;
+    (void)flags;
+#endif
+    return BM_OK;
+}
+
 HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
 {
     std::unique_lock<std::mutex> lockGuard{initMutex};
@@ -84,9 +113,17 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
             return BM_ERROR;
         }
         BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_load_library(), "load library failed");
+        const bool hadSdmaInit = g_sdmaInitHeld;
+        BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_prepare_init_sdma(deviceId, flags), "prepare SHMEM SDMA failed");
         if (g_baseAddr == 0) {
             auto ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
-            BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "init shm meta failed");
+            if (ret != BM_OK) {
+                if (!hadSdmaInit) {
+                    hybm_release_init_sdma();
+                }
+                BM_LOG_ERROR("init shm meta failed, deviceId: " << deviceId << " ret: " << ret);
+                return ret;
+            }
         }
 
         initialized++;
@@ -102,8 +139,12 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
         BM_LOG_WARN("init ptracer module not successful, result: " << ret << ", msg: " << ptracer_get_last_err_msg());
     }
 
-    ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
+    ret = hybm_prepare_init_sdma(deviceId, flags);
+    if (ret == BM_OK) {
+        ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
+    }
     if (ret != BM_OK) {
+        hybm_release_init_sdma();
         VendorApi::Api()->ResetOwnedDevices();
         ptracer_uninit();
         DlApi::CleanupLibrary();
@@ -130,6 +171,7 @@ HYBM_API void hybm_uninit()
         return;
     }
 
+    hybm_release_init_sdma();
     if (!g_metaCleanupPending) {
         ptracer_uninit();
     }

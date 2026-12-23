@@ -185,6 +185,7 @@ typedef struct {
     hybm_tls_config tlsOption;
     int dramShmFd;
     hybm_deployment_mode deploymentMode;
+    uint32_t sdmaProducerMask; /* 310P SHMEM logical block mask; zero selects the default 0x00FF. */
 } hybm_options;
 
 typedef enum {

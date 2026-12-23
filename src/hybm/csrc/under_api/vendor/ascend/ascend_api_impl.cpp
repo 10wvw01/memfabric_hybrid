@@ -54,6 +54,7 @@ Result AscendApiImpl::LoadLibrary()
 
     DL_LOAD_SYM(pAclrtGetDevice_, aclrtGetDeviceFunc, rtHandle_, "aclrtGetDevice");
     DL_LOAD_SYM_OPTIONAL(pAclrtGetDeviceCount_, aclrtGetDeviceCountFunc, rtHandle_, "aclrtGetDeviceCount");
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetDeviceInfo_, aclrtGetDeviceInfoFunc, rtHandle_, "aclrtGetDeviceInfo");
     DL_LOAD_SYM(pAclrtSetDevice_, aclrtSetDeviceFunc, rtHandle_, "aclrtSetDevice");
     DL_LOAD_SYM_OPTIONAL(pAclrtResetDevice_, aclrtResetDeviceFunc, rtHandle_, "aclrtResetDevice");
     DL_LOAD_SYM(pRtDeviceGetBareTgid_, rtDeviceGetBareTgidFunc, rtHandle_, "rtDeviceGetBareTgid");
@@ -69,7 +70,9 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pAclrtDestroyNotify_, aclrtDestroyNotifyFunc, rtHandle_, "aclrtDestroyNotify");
     DL_LOAD_SYM(pAclrtWaitAndResetNotify_, aclrtWaitAndResetNotifyFunc, rtHandle_, "aclrtWaitAndResetNotify");
     DL_LOAD_SYM(pAclrtGetCurrentContext_, aclrtGetCurrentContextFunc, rtHandle_, "aclrtGetCurrentContext");
+    DL_LOAD_SYM_OPTIONAL(pAclrtCreateContext_, aclrtCreateContextFunc, rtHandle_, "aclrtCreateContext");
     DL_LOAD_SYM(pAclrtSetCurrentContext_, aclrtSetCurrentContextFunc, rtHandle_, "aclrtSetCurrentContext");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDestroyContext_, aclrtDestroyContextFunc, rtHandle_, "aclrtDestroyContext");
     DL_LOAD_SYM(pAclrtSetStreamAttribute_, aclrtSetStreamAttributeFunc, rtHandle_, "aclrtSetStreamAttribute");
     DL_LOAD_SYM(pAclrtDestroyStream_, aclrtDestroyStreamFunc, rtHandle_, "aclrtDestroyStream");
     DL_LOAD_SYM(pAclrtSynchronizeStream_, aclrtSynchronizeStreamFunc, rtHandle_, "aclrtSynchronizeStream");
@@ -112,6 +115,9 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM_OPTIONAL(pAclrtBinaryGetFunction_, aclrtBinaryGetFunctionFunc, rtHandle_, "aclrtBinaryGetFunction");
     DL_LOAD_SYM_OPTIONAL(pAclrtLaunchKernelWithConfig_, aclrtLaunchKernelWithConfigFunc, rtHandle_,
                          "aclrtLaunchKernelWithConfig");
+    DL_LOAD_SYM_OPTIONAL(pAclrtLaunchKernelWithHostArgs_, aclrtLaunchKernelWithHostArgsFunc, rtHandle_,
+                         "aclrtLaunchKernelWithHostArgs");
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetLastError_, aclrtGetLastErrorFunc, rtHandle_, "aclrtGetLastError");
     DL_LOAD_SYM_OPTIONAL(pAclrtKernelArgsInit_, aclrtKernelArgsInitFunc, rtHandle_, "aclrtKernelArgsInit");
     DL_LOAD_SYM_OPTIONAL(pAclrtKernelArgsAppend_, aclrtKernelArgsAppendFunc, rtHandle_, "aclrtKernelArgsAppend");
     DL_LOAD_SYM_OPTIONAL(pAclrtKernelArgsFinalize_, aclrtKernelArgsFinalizeFunc, rtHandle_, "aclrtKernelArgsFinalize");
@@ -148,6 +154,7 @@ void AscendApiImpl::CleanupLibrary()
 
     pAclrtGetDevice_ = nullptr;
     pAclrtGetDeviceCount_ = nullptr;
+    pAclrtGetDeviceInfo_ = nullptr;
     pAclrtSetDevice_ = nullptr;
     pAclrtResetDevice_ = nullptr;
     pRtDeviceGetBareTgid_ = nullptr;
@@ -166,10 +173,14 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtDestroyNotify_ = nullptr;
     pAclrtWaitAndResetNotify_ = nullptr;
     pAclrtGetCurrentContext_ = nullptr;
+    pAclrtCreateContext_ = nullptr;
     pAclrtSetCurrentContext_ = nullptr;
+    pAclrtDestroyContext_ = nullptr;
     pAclrtBinaryLoadFromFile_ = nullptr;
     pAclrtBinaryGetFunction_ = nullptr;
     pAclrtLaunchKernelWithConfig_ = nullptr;
+    pAclrtLaunchKernelWithHostArgs_ = nullptr;
+    pAclrtGetLastError_ = nullptr;
     pAclrtKernelArgsInit_ = nullptr;
     pAclrtKernelArgsAppend_ = nullptr;
     pAclrtKernelArgsFinalize_ = nullptr;
@@ -338,6 +349,14 @@ Result AscendApiImpl::GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32
     return pRtGetDeviceInfo_(deviceId, moduleType, infoType, val);
 }
 
+Result AscendApiImpl::GetDeviceAttribute(uint32_t deviceId, int32_t attr, int64_t *value)
+{
+    if (pAclrtGetDeviceInfo_ == nullptr) {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtGetDeviceInfo_(deviceId, attr, value);
+}
+
 Result AscendApiImpl::DeviceGetBareTgid(uint32_t *pid)
 {
     if (pRtDeviceGetBareTgid_ == nullptr) {
@@ -491,12 +510,28 @@ Result AscendApiImpl::GetCurrentContext(void **context)
     return pAclrtGetCurrentContext_(context);
 }
 
+Result AscendApiImpl::CreateContext(void **context, int32_t deviceId)
+{
+    if (pAclrtCreateContext_ == nullptr) {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtCreateContext_(context, deviceId);
+}
+
 Result AscendApiImpl::SetCurrentContext(void *context)
 {
     if (pAclrtSetCurrentContext_ == nullptr) {
         return BM_UNDER_API_UNLOAD;
     }
     return pAclrtSetCurrentContext_(context);
+}
+
+Result AscendApiImpl::DestroyContext(void *context)
+{
+    if (pAclrtDestroyContext_ == nullptr) {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtDestroyContext_(context);
 }
 
 Result AscendApiImpl::BinaryLoadFromFile(const char *binPath, void *options, void **binHandle)
@@ -526,6 +561,27 @@ Result AscendApiImpl::LaunchKernelWithConfig(void *funcHandle, uint32_t blockDim
     return pAclrtLaunchKernelWithConfig_(static_cast<aclrtFuncHandle>(funcHandle), blockDim, stream,
                                          static_cast<aclrtLaunchKernelCfg *>(cfg),
                                          static_cast<aclrtArgsHandle>(argsHandle), reserved);
+}
+
+Result AscendApiImpl::LaunchKernelWithHostArgs(void *funcHandle, uint32_t blockDim, void *stream, void *cfg,
+                                               void *hostArgs, size_t hostArgsSize, void *placeHolderArray,
+                                               size_t placeHolderNum)
+{
+    if (pAclrtLaunchKernelWithHostArgs_ == nullptr) {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtLaunchKernelWithHostArgs_(static_cast<aclrtFuncHandle>(funcHandle), blockDim, stream,
+                                           static_cast<aclrtLaunchKernelCfg *>(cfg), hostArgs, hostArgsSize,
+                                           placeHolderArray, placeHolderNum);
+}
+
+Result AscendApiImpl::GetLastError(int32_t level)
+{
+    if (pAclrtGetLastError_ == nullptr) {
+        BM_LOG_ERROR("aclrtGetLastError unavailable, level: " << level);
+        return BM_DL_FUNCTION_FAILED;
+    }
+    return pAclrtGetLastError_(level);
 }
 
 Result AscendApiImpl::KernelArgsInit(void *funcHandle, void **argsHandle)

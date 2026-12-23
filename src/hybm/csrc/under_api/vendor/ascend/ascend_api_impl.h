@@ -85,6 +85,7 @@ using aclrtGetDeviceFunc = int32_t (*)(int32_t *);
 using aclrtDeviceEnablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
 using aclrtDeviceDisablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
 using aclrtGetDeviceCountFunc = int32_t (*)(uint32_t *);
+using aclrtGetDeviceInfoFunc = int32_t (*)(uint32_t, int32_t, int64_t *);
 using rtDeviceGetBareTgidFunc = int32_t (*)(uint32_t *);
 using rtGetDeviceInfoFunc = int32_t (*)(uint32_t, int32_t, int32_t, int64_t *val);
 using aclrtCreateStreamFunc = int (*)(void **);
@@ -101,11 +102,16 @@ using aclrtGetNotifyIdFunc = int (*)(void *, uint32_t *);
 using aclrtDestroyNotifyFunc = int (*)(void *);
 using aclrtWaitAndResetNotifyFunc = int (*)(void *, void *, uint32_t);
 using aclrtGetCurrentContextFunc = int (*)(void **);
+using aclrtCreateContextFunc = int (*)(void **, int32_t);
 using aclrtSetCurrentContextFunc = int (*)(void *);
+using aclrtDestroyContextFunc = int (*)(void *);
 using aclrtBinaryLoadFromFileFunc = int32_t (*)(const char *, aclrtBinaryLoadOptions *, aclrtBinHandle *);
 using aclrtBinaryGetFunctionFunc = int32_t (*)(const aclrtBinHandle, const char *, aclrtFuncHandle *);
 using aclrtLaunchKernelWithConfigFunc = int32_t (*)(aclrtFuncHandle, uint32_t, void *, aclrtLaunchKernelCfg *,
                                                     aclrtArgsHandle, void *);
+using aclrtLaunchKernelWithHostArgsFunc = int32_t (*)(aclrtFuncHandle, uint32_t, void *, aclrtLaunchKernelCfg *,
+                                                      void *, size_t, void *, size_t);
+using aclrtGetLastErrorFunc = int (*)(int32_t);
 using aclrtKernelArgsInitFunc = int32_t (*)(aclrtFuncHandle, aclrtArgsHandle *);
 using aclrtKernelArgsAppendFunc = int32_t (*)(aclrtArgsHandle, void *, size_t, aclrtParamHandle *);
 using aclrtKernelArgsFinalizeFunc = int32_t (*)(aclrtArgsHandle);
@@ -162,6 +168,7 @@ public:
     int64_t OutstandingDeviceRefs() const noexcept override;
     Result GetDeviceCount(uint32_t *count) override;
     Result GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) override;
+    Result GetDeviceAttribute(uint32_t deviceId, int32_t attr, int64_t *value) override;
     Result DeviceGetBareTgid(uint32_t *pid) override;
 
     Result CreateStream(void **stream) override;
@@ -184,12 +191,17 @@ public:
     Result RDMADBSend(uint32_t dbIndex, uint64_t dbInfo, void *stream) override;
 
     Result GetCurrentContext(void **context) override;
+    Result CreateContext(void **context, int32_t deviceId) override;
     Result SetCurrentContext(void *context) override;
+    Result DestroyContext(void *context) override;
 
     Result BinaryLoadFromFile(const char *binPath, void *options, void **binHandle) override;
     Result BinaryGetFunction(void *binHandle, const char *kernelName, void **funcHandle) override;
     Result LaunchKernelWithConfig(void *funcHandle, uint32_t blockDim, void *stream, void *cfg, void *argsHandle,
                                   void *reserved) override;
+    Result LaunchKernelWithHostArgs(void *funcHandle, uint32_t blockDim, void *stream, void *cfg, void *hostArgs,
+                                    size_t hostArgsSize, void *placeHolderArray, size_t placeHolderNum) override;
+    Result GetLastError(int32_t level) override;
     Result KernelArgsInit(void *funcHandle, void **argsHandle) override;
     Result KernelArgsAppend(void *argsHandle, void *param, size_t paramSize, void **paramHandle) override;
     Result KernelArgsFinalize(void *argsHandle) override;
@@ -250,6 +262,7 @@ private:
     aclrtResetDeviceFunc pAclrtResetDevice_ = nullptr;
     aclrtGetDeviceFunc pAclrtGetDevice_ = nullptr;
     aclrtGetDeviceCountFunc pAclrtGetDeviceCount_ = nullptr;
+    aclrtGetDeviceInfoFunc pAclrtGetDeviceInfo_ = nullptr;
     rtDeviceGetBareTgidFunc pRtDeviceGetBareTgid_ = nullptr;
     rtGetDeviceInfoFunc pRtGetDeviceInfo_ = nullptr;
     aclrtCreateStreamFunc pAclrtCreateStream_ = nullptr;
@@ -266,10 +279,14 @@ private:
     aclrtDestroyNotifyFunc pAclrtDestroyNotify_ = nullptr;
     aclrtWaitAndResetNotifyFunc pAclrtWaitAndResetNotify_ = nullptr;
     aclrtGetCurrentContextFunc pAclrtGetCurrentContext_ = nullptr;
+    aclrtCreateContextFunc pAclrtCreateContext_ = nullptr;
     aclrtSetCurrentContextFunc pAclrtSetCurrentContext_ = nullptr;
+    aclrtDestroyContextFunc pAclrtDestroyContext_ = nullptr;
     aclrtBinaryLoadFromFileFunc pAclrtBinaryLoadFromFile_ = nullptr;
     aclrtBinaryGetFunctionFunc pAclrtBinaryGetFunction_ = nullptr;
     aclrtLaunchKernelWithConfigFunc pAclrtLaunchKernelWithConfig_ = nullptr;
+    aclrtLaunchKernelWithHostArgsFunc pAclrtLaunchKernelWithHostArgs_ = nullptr;
+    aclrtGetLastErrorFunc pAclrtGetLastError_ = nullptr;
     aclrtKernelArgsInitFunc pAclrtKernelArgsInit_ = nullptr;
     aclrtKernelArgsAppendFunc pAclrtKernelArgsAppend_ = nullptr;
     aclrtKernelArgsFinalizeFunc pAclrtKernelArgsFinalize_ = nullptr;
