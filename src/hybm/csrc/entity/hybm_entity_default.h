@@ -134,6 +134,7 @@ private:
     Result InitDramSegment();
     Result InitTransManager();
     Result InitDataOperator();
+    Result ConfigureOrchOnce(hybm_mem_slice_t slice);
     void PruneUnreachableSdma(hybm_options &dataOptions) const noexcept;
     bool IsStandaloneShmUrmaEnabled() const noexcept;
     Result ConnectProviderPeers(const uint32_t *ranks, uint32_t count);
@@ -174,6 +175,9 @@ private:
     std::shared_ptr<DataOperator> dataOperator_;
     bool localShmUrmaEnabled_{false};
     bool transportPrepared_{false};
+    bool orchAcquired_{false};
+    bool orchConfigured_{false};
+    hybm_mem_slice_t orchSlice_{nullptr};
     mutable std::mutex transportMutex_;
     std::mutex importMutex_;
     transport::TransManagerPtr transportManager_;

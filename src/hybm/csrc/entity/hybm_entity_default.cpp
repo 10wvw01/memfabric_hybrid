@@ -37,6 +37,7 @@
 #include "device_urma_transport_manager.h"
 #include "hybm_gva.h"
 #include "hybm_logger.h"
+#include "hybm_sdma_orchestrator.h"
 #include "hybm_ptracer.h"
 #include "hybm_va_manager.h"
 #include "mf_fault_injection_point.h"
@@ -236,6 +237,9 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
         return BM_OK;
     }
 
+    if (orchAcquired_) {
+        SdmaOrchestrator::GetInstance().StopEpoch();
+    }
     if (providerServer_ != nullptr) {
         std::lock_guard<std::mutex> lock(transportMutex_);
         if (providerPeerClient_ != nullptr) {
@@ -323,7 +327,37 @@ int32_t MemEntityDefault::AllocLocalMemory(uint64_t size, hybm_mem_type mType, u
         }
     }
 
-    return UpdateHybmDeviceInfo(0);
+    ret = UpdateHybmDeviceInfo(0);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    return ConfigureOrchOnce(slice);
+}
+
+Result MemEntityDefault::ConfigureOrchOnce(hybm_mem_slice_t slice)
+{
+    if (!orchAcquired_ || orchConfigured_) {
+        return BM_OK;
+    }
+    if (options_.rankCount > SMEM_SHM_SDMA_MAX_RANKS) {
+        BM_LOG_ERROR("orch rankCount exceeds layout limit, rankCount: "
+                     << options_.rankCount << " maxRanks: " << SMEM_SHM_SDMA_MAX_RANKS << " entityId: " << id_
+                     << " rankId: " << options_.rankId);
+        return BM_INVALID_PARAM;
+    }
+    const uint64_t ownSeg = reinterpret_cast<uint64_t>(hbmGva_) + options_.maxHBMSize * options_.rankId;
+    const uint64_t poolBase = reinterpret_cast<uint64_t>(hbmGva_);
+    auto ret = SdmaOrchestrator::GetInstance().ConfigureOrch(ownSeg, options_.deviceVASpace, options_.maxHBMSize,
+                                                             options_.rankId, poolBase, options_.rankCount,
+                                                             options_.sdmaProducerMask);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("configure orch failed, ret: " << ret << " entityId: " << id_ << " rankId: " << options_.rankId
+                                                    << " ownSeg: 0x" << std::hex << ownSeg);
+        return ret;
+    }
+    orchConfigured_ = true;
+    orchSlice_ = slice;
+    return BM_OK;
 }
 
 Result MemEntityDefault::RetainHostMemory(const void *address, uint64_t size) noexcept
@@ -418,6 +452,10 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
         BM_LOG_ERROR("FreeLocalMemory: cannot resolve slice id="
                      << slice << ", neither hbmSegment_ nor dramSegment_ owns it; VaManager entry may leak");
         return BM_OK;
+    }
+
+    if (orchAcquired_ && orchConfigured_ && orchSlice_ == slice) {
+        SdmaOrchestrator::GetInstance().StopEpoch();
     }
 
     if (transportManager_ != nullptr && memSlice->size_ > 0 && !(options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA)) {
@@ -1801,6 +1839,10 @@ void MemEntityDefault::SetHybmDeviceInfo(HybmDeviceMeta &info)
         info.qpInfoAddress = 0UL;
         info.sdmaWorkSpace = 0UL;
     }
+    info.physSize = options_.deviceVASpace;
+    if (orchAcquired_ && SdmaOrchestrator::GetInstance().Ready()) {
+        info.sdmaWorkSpace = SdmaOrchestrator::GetInstance().GetWorkspace();
+    }
 }
 
 static bool HasImportedTransportKey(ImportEntryKind kind, uint32_t dataOpType)
@@ -2091,6 +2133,19 @@ Result MemEntityDefault::InitTransManager()
         return BM_OK;
     }
     if (options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA) {
+        if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P && !SdmaOrchestrator::Disabled()) {
+            BM_LOG_INFO("310P sdma orchestrator: device-initiated SDMA instead of SdmaTransportManager, "
+                        "entityId: "
+                        << id_ << " devId: " << options_.devId);
+            auto ret = SdmaOrchestrator::GetInstance().Acquire(options_.devId);
+            if (ret != BM_OK) {
+                BM_LOG_ERROR("sdma orchestrator acquire failed, ret: " << ret << " devId: " << options_.devId
+                                                                       << " entityId: " << id_);
+                return ret;
+            }
+            orchAcquired_ = true;
+            return BM_OK;
+        }
         transportManager_ = transport::TransportManager::Create(transport::TT_SDMA, tagManager_);
     } else {
         transportManager_ = transport::TransportManager::Create(transport::TT_COMPOSE, tagManager_);
@@ -2281,6 +2336,10 @@ hybm_data_op_type MemEntityDefault::CanReachDataOperators(uint32_t remoteRank) c
     if ((options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) && SdmaReaches(remoteRank)) {
         supportDataOp |= (HYBM_DOP_TYPE_MTE | HYBM_DOP_TYPE_SDMA);
     }
+    if ((options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA) && remoteRank < options_.rankCount &&
+        SdmaReaches(remoteRank)) {
+        supportDataOp |= HYBM_DOP_TYPE_AIV_SDMA;
+    }
     return static_cast<hybm_data_op_type>(supportDataOp);
 }
 
@@ -2367,6 +2426,10 @@ void MemEntityDefault::ReleaseResources()
         }
     }
     dataOperator_.reset();
+    if (orchAcquired_) {
+        SdmaOrchestrator::GetInstance().Release();
+        orchAcquired_ = false;
+    }
     if (!proxyMode && transportManager_ != nullptr) {
         transportManager_->CloseDevice();
     }
