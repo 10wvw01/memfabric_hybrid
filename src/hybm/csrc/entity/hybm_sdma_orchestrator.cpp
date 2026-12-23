@@ -192,6 +192,15 @@ Result SdmaOrchestrator::AllocWorkspace()
         (void)DlAclApi::AclrtFree(ws);
         return ret;
     }
+    // 在创建 CP 流的 Context 中查询，避免使用临时部署 Context 或监督线程的地址。
+    void *overflow = nullptr;
+    ret = DlAclApi::AclrtCtxGetFloatOverflowAddr(&overflow);
+    if (ret != BM_OK || overflow == nullptr) {
+        BM_LOG_WARN("use workspace for SDMA overflow, aclrtCtxGetFloatOverflowAddr ret: " << ret
+                    << " devId: " << devId_);
+        overflow = static_cast<uint8_t *>(ws) + HYBM_SDMA_ORCH_WS_OVF_OFF;
+    }
+    overflowAddr_ = reinterpret_cast<uint64_t>(overflow);
     workspace_ = reinterpret_cast<uint64_t>(ws);
     return BM_OK;
 }
@@ -811,9 +820,9 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     epochParam_.epochBudgetS = budgetS;
     epochParam_.resBase = resBase; /* 本端保留区基址(v29: 三请求环/完成戳/暂存均由此定位) */
     const uint64_t wsBase = workspace_.load();
-    /* 停止标志/overflow/结果区放工作区而非段内: 销毁序安全(段先销毁也不影响停止语义) */
+    /* 停止标志和结果区放工作区而非段内: 销毁序安全(段先销毁也不影响停止语义) */
     epochParam_.stopAddr = wsBase + HYBM_SDMA_ORCH_WS_STOP_OFF;
-    epochParam_.overflowAddr = wsBase + HYBM_SDMA_ORCH_WS_OVF_OFF;
+    epochParam_.overflowAddr = overflowAddr_;
     epochParam_.resultAddr = wsBase + HYBM_SDMA_ORCH_WS_RESULT_OFF;
     epochParam_.symSize = symSize;
     epochParam_.physSize = physSize;
@@ -1078,6 +1087,7 @@ void SdmaOrchestrator::Cleanup()
     if (workspace_ != 0) {
         (void)DlAclApi::AclrtFree(reinterpret_cast<void *>(workspace_.load()));
         workspace_ = 0;
+        overflowAddr_ = 0;
     }
     /* binHandle_ 无对应卸载接口(DlAclApi 未封装), 随进程生命周期释放 */
     binHandle_ = nullptr;

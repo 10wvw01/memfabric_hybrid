@@ -148,6 +148,7 @@ private:
     aclrtFuncHandle funcHandle_{nullptr}; /* HybmSdmaOrchEpoch 函数句柄 */
     aclrtBinHandle custBinHandle_{nullptr}; /* CUST 迁移句柄(保活: 持至进程退出) */
     std::atomic<bool> ready_{false};       /* 就绪标志(原子: 无锁读与锁内写并发) */
+    uint64_t overflowAddr_{0}; // 借用 CP 流所属 Context 的溢出地址，旧版 Runtime 使用工作区
     std::atomic<uint64_t> workspace_{0};   /* 工作区设备地址(原子: 同上) */
     std::atomic<bool> stopFlag_{false};    /* 监督线程退出标志(StopEpoch 置位) */
     std::thread supervisor_;               /* 监督线程(分轮模式启动: 写报时计数/读结果区/换轮; 永不退出诊断模式不启动) */

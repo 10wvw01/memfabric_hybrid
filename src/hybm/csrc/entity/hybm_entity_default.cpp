@@ -516,6 +516,27 @@ int32_t MemEntityDefault::ExportSliceExchangeInfo(hybm_mem_slice_t slice, Exchan
     return BM_OK;
 }
 
+// 保留区在分配本端切片时清零，等所有对端切片导入后才能确定 TP4 的同卡 rank。
+Result MemEntityDefault::PublishSdmaPeer() const noexcept
+{
+    const auto peer = hbmSegment_->SameCardPeerRank();
+    if (peer >= options_.rankCount || peer == options_.rankId) {
+        BM_LOG_ERROR("missing TP4 same-card peer, rank:" << options_.rankId << " device:" << options_.devId);
+        return BM_NOT_SUPPORTED;
+    }
+    const uint64_t own = reinterpret_cast<uint64_t>(hbmGva_) + options_.maxHBMSize * options_.rankId;
+    const uint64_t res = own + options_.deviceVASpace - SMEM_SHM_SDMA_RESERVED;
+    const uint64_t encoded = peer + 1U;
+    auto ret = DlAclApi::AclrtMemcpy(reinterpret_cast<void *>(res + SMEM_SHM_SDMA_RS_SAME_CARD_PEER),
+                                    sizeof(encoded), &encoded, sizeof(encoded), ACL_MEMCPY_HOST_TO_DEVICE);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("write TP4 same-card peer failed, rank:" << options_.rankId << " peer:" << peer
+                                                              << " ret:" << ret);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
 int32_t MemEntityDefault::ImportForSegment(const ExchangeInfoReader desc[], uint32_t count, void *addresses[]) noexcept
 {
     if (desc[0].LeftBytes() == 0) {
@@ -569,6 +590,12 @@ int32_t MemEntityDefault::ImportForSegment(const ExchangeInfoReader desc[], uint
         if (ret != BM_OK) {
             BM_LOG_ERROR("hbm segment import infos failed: " << ret);
             return ret;
+        }
+        if (orchConfigured_ && options_.scene == HYBM_SCENE_SHM && options_.rankCount == 4) {
+            ret = PublishSdmaPeer();
+            if (ret != BM_OK) {
+                return ret;
+            }
         }
         if (addresses != nullptr) {
             for (uint32_t i = 0; i < hbmInfos.size(); i++) {

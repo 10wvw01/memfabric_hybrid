@@ -254,7 +254,7 @@ TEST_F(SdmaSqCapacityTest, WholeTransferReservesSpaceBeforeWritingDescriptors)
     context.sqTail = 6;
     nextHead = 6;
     ock::mf::HybmSdmaReqMail mail{0, 0, 4, 0};
-    EXPECT_EQ(issueMailSqes(&param, &context, 0, 0, mail, 0, 0, 0), 0);
+    EXPECT_EQ(issueMailSqes(&param, &context, 0, mail, 0, 0, 0), 0);
     EXPECT_EQ(configCount, 1U);
     EXPECT_EQ(publishedTail, 6U);
     EXPECT_EQ(queryCount, 1U);
@@ -265,12 +265,25 @@ TEST_F(SdmaSqCapacityTest, PendingTransfersSurviveQueueWrap)
 {
     replayHardware = true;
     context.sqTail = 6;
+    context.nextTaskId = 6;
     for (uint16_t task = 0; task < 6; ++task)
         std::memcpy(ring.data() + task * kSqeSize + 6, &task, 2);
     ock::mf::HybmSdmaReqMail mail{0, 0, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 10, mail, 0, 0, 0), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, mail, 0, 0, 0), 0);
     ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
-    EXPECT_EQ(executedTasks, (std::vector<uint16_t>{0, 1, 2, 3, 4, 5, 12, 10, 11}));
+    EXPECT_EQ(executedTasks, (std::vector<uint16_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+}
+
+TEST_F(SdmaSqCapacityTest, TaskIdsWrapAcrossSignalCompletionAndNextTransfer)
+{
+    context.sqTail = 0;
+    context.nextTaskId = UINT16_MAX - 1;
+    replayHardware = true;
+    ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, mail, 0x3000, 0x4000, 0, 0x5000), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, mail, 0x3000, 0x4000, 0), 0);
+    ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    EXPECT_EQ(executedTasks, (std::vector<uint16_t>{65534, 65535, 0, 1, 2}));
 }
 
 class SdmaDirectionTest : public SdmaSqCapacityTest {
@@ -280,6 +293,7 @@ protected:
     {
         SdmaSqCapacityTest::SetUp();
         param.rank = 0;
+        param.rankCount = 2;
         param.symSize = 64UL * 1024UL * 1024UL;
         param.physSize = param.symSize;
         param.poolBaseGva = 0x100000000ULL;
@@ -329,6 +343,19 @@ TEST_F(SdmaDirectionTest, GetUsesRemoteSourceAndLocalCompletion)
     EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 1U);
 }
 
+TEST_F(SdmaDirectionTest, SdmaV2UsesOverflowAddressAtByte48AndClearsTrailingBytes)
+{
+    param.overflowAddr = 0x123456789ac0ULL;
+    SetMail(false, (0x5244ULL << 48) | (0x02ULL << 40));
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    ASSERT_EQ(context.sqTail, 2U);
+    // 数据 ADD 和本地完成 COPY 共用 310P V2 的溢出地址字段。
+    for (uint32_t index = 0; index < context.sqTail; ++index) {
+        EXPECT_EQ(DescriptorAddress(index, 48), param.overflowAddr);
+        EXPECT_EQ(DescriptorAddress(index, 56), 0U);
+    }
+}
+
 TEST_F(SdmaDirectionTest, PutRetainsRemoteDestinationAndAddOpcode)
 {
     SetMail(false, (0x5244ULL << 48) | (0x02ULL << 40));
@@ -357,11 +384,93 @@ TEST_F(SdmaDirectionTest, PutSupportsOrdinaryLocalDeviceMemory)
     EXPECT_EQ(DescriptorAddress(0, 32), 0x200000000ULL);
 }
 
-TEST_F(SdmaDirectionTest, GetRejectsAddBeforeSubmittingDescriptors)
+TEST_F(SdmaDirectionTest, GetAddReducesRemoteSourceIntoLocalDestination)
 {
     SetMail(true, (0x5244ULL << 48) | (0x02ULL << 40));
-    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(DescriptorAddress(0, 32), param.poolBaseGva + param.symSize + 8192);
+    EXPECT_EQ(DescriptorAddress(0, 40), param.poolBaseGva + 4096);
+    EXPECT_EQ(ring[16], 0x02);
+    EXPECT_EQ(ring[kSqeSize + 16], 0);
+    EXPECT_EQ(DescriptorAddress(1, 40), param.resBase + SMEM_SHM_SDMA_RS_QUIET);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 1U);
+}
+
+TEST_F(SdmaDirectionTest, GetAddsFp16IntoOrdinaryDeviceMemory)
+{
+    SetMail(true, (0x5244ULL << 48) | (0x03ULL << 40));
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+    mail->dst = 0x200000000ULL;
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(DescriptorAddress(0, 32), mail->src);
+    EXPECT_EQ(DescriptorAddress(0, 40), mail->dst);
+    EXPECT_EQ(ring[16], 0x03);
+    EXPECT_EQ(DescriptorAddress(1, 40), param.resBase + SMEM_SHM_SDMA_RS_QUIET);
+}
+
+TEST_F(SdmaDirectionTest, GetAddRejectsRemoteDestination)
+{
+    for (const uint64_t opcode : {0x02ULL, 0x03ULL}) {
+        SetMail(true, (0x5244ULL << 48) | (opcode << 40));
+        auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+        mail->dst = mail->src + 4096;
+        EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+        EXPECT_EQ(context.sqTail, 0U);
+        EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+    }
+}
+
+TEST_F(SdmaDirectionTest, GetRejectsAnotherPeerDestinationInFourRankPool)
+{
+    param.rankCount = 4;
+    for (const uint64_t op : {0ULL, (0x5244ULL << 48) | (0x02ULL << 40),
+                              (0x5244ULL << 48) | (0x03ULL << 40)}) {
+        SetMail(true, op);
+        auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+        mail->dst = param.poolBaseGva + 2 * param.symSize + 4096;
+        EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+        EXPECT_EQ(context.sqTail, 0U);
+        EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+    }
+}
+
+TEST_F(SdmaDirectionTest, GetRejectsRangesOverlappingReservedOrOtherSegments)
+{
+    param.rankCount = 4;
+    param.physSize = param.symSize / 2;
+    const uint64_t end = param.poolBaseGva + param.physSize - SMEM_SHM_SDMA_RESERVED;
+    const uint64_t next = param.poolBaseGva + param.symSize;
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+    for (const uint64_t op : {0ULL, (0x5244ULL << 48) | (0x02ULL << 40),
+                              (0x5244ULL << 48) | (0x03ULL << 40)}) {
+        for (uint64_t dst : {end - 4, end, next - 4, param.poolBaseGva - 4, UINT64_MAX - 3}) {
+            SetMail(true, op);
+            mail->dst = dst;
+            EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+            EXPECT_EQ(context.sqTail, 0U);
+            EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+        }
+    }
+}
+
+TEST_F(SdmaDirectionTest, GetAcceptsRangeEndingExactlyAtReservedArea)
+{
+    SetMail(true);
+    auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING);
+    mail->dst = param.poolBaseGva + param.physSize - SMEM_SHM_SDMA_RESERVED - 80 * 1024;
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    EXPECT_EQ(DescriptorAddress(0, 40), mail->dst);
+    EXPECT_EQ(context.sqTail, 2U);
+}
+
+TEST_F(SdmaDirectionTest, GetRejectsUnsupportedReductionEncoding)
+{
+    SetMail(true, (0x5244ULL << 48) | (0x04ULL << 40));
+    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1333);
     EXPECT_EQ(context.sqTail, 0U);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
 }
 
 TEST_F(SdmaDirectionTest, RejectsRequestsWhoseEndpointsDoNotMatchTheQueue)
@@ -412,7 +521,7 @@ TEST_F(SdmaSqCapacityTest, TransferPairPadsZeroTailAndKeepsCompletionLast)
     context.sqTail = 6;
     context.sqHead = 5;
     ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, 0x3000, 0x4000, 0), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, mail, 0x3000, 0x4000, 0), 0);
     EXPECT_EQ(context.sqTail, 1U);
     uint64_t target = 0;
     std::memcpy(&target, ring.data() + 40, 8);
@@ -1010,10 +1119,14 @@ TEST_F(SdmaDirectionTest, RejectsUnalignedOrWrongPeerSignal)
 
 TEST_F(SdmaDirectionTest, GetSignalIsRejected)
 {
-    SetMail(true, SMEM_SHM_SDMA_SIGNAL_FLAG);
-    auto *signal = reinterpret_cast<uint64_t *>(param.resBase + SMEM_SHM_SDMA_RS_SIGNAL);
-    signal[0] = param.poolBaseGva + param.symSize + 64;
-    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+    for (const uint64_t op : {0ULL, (0x5244ULL << 48) | (0x02ULL << 40),
+                              (0x5244ULL << 48) | (0x03ULL << 40)}) {
+        SetMail(true, SMEM_SHM_SDMA_SIGNAL_FLAG | op);
+        auto *signal = reinterpret_cast<uint64_t *>(param.resBase + SMEM_SHM_SDMA_RS_SIGNAL);
+        signal[0] = param.poolBaseGva + param.symSize + 64;
+        EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 1330);
+        EXPECT_EQ(context.sqTail, 0U);
+    }
 }
 
 TEST_F(SdmaSqCapacityTest, SignalGroupPreservesNonzeroDoorbellOnWrap)
@@ -1021,7 +1134,7 @@ TEST_F(SdmaSqCapacityTest, SignalGroupPreservesNonzeroDoorbellOnWrap)
     context.sqTail = 5;
     context.sqHead = 4;
     ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, 0x3000, 0x4000, 0, 0x5000), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, mail, 0x3000, 0x4000, 0, 0x5000), 0);
     EXPECT_EQ(context.sqTail, 1U);
     ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
     EXPECT_EQ(publishedTail, 1U);

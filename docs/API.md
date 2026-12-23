@@ -820,14 +820,23 @@ void *smem_shm_sdma_get_workspace(smem_shm_t handle);
 | 接口 | 成功返回的含义 |
 |---|---|
 | smem_shm_sdma_put_nbi(gva, src, dst, bytes, op) | 本端 GM 到远端共享内存的请求已提交 |
-| smem_shm_sdma_get_nbi(gva, src, dst, bytes) | 远端共享内存到本端 GM 的请求已提交 |
+| smem_shm_sdma_get_nbi(gva, src, dst, bytes, op) | 远端共享内存到本端 GM 的请求已提交 |
 | smem_shm_sdma_quiet(gva) | 调用 block 此前提交的全部传输已完成 |
 | smem_shm_sdma_put(gva, src, dst, bytes, op) | put 与 quiet 均完成 |
-| smem_shm_sdma_get(gva, src, dst, bytes) | get 与 quiet 均完成 |
+| smem_shm_sdma_get(gva, src, dst, bytes, op) | get 与 quiet 均完成 |
 
 所有接口返回 bool。失败时调用方必须终止当前操作并向上层报告错误，避免发布成功依赖。
-op 默认 SMEM_SHM_SDMA_OP_COPY，put 还支持 SMEM_SHM_SDMA_OP_ADD_FP16 和
-SMEM_SHM_SDMA_OP_ADD_FP32，按浮点逐元素执行 dst += src。get 仅支持 COPY。
+put 和 get 的 op 默认为 `SMEM_SHM_SDMA_OP_COPY`。指定 `SMEM_SHM_SDMA_OP_ADD_FP16` 或
+`SMEM_SHM_SDMA_OP_ADD_FP32` 时，SDMA 按对应浮点类型逐元素执行 `dst += src`。
+put 累加到远端目标，get 读取远端源并累加到本端目标。两者由不同的设备发起。
+
+310P 的 TP2 建池要求两个 rank 位于同卡不同 die。TP4 建池时按物理设备号确定同卡对端，
+仅允许向该对端提交 FP16、FP32 put ADD。跨卡 put ADD 在入队前返回 false，
+包括同步、NBI 和带 Signal 的接口，失败时不会发布通知。跨卡累加请由目标端发起 get ADD。
+设备侧接口为内联实现，升级时需同步更新 host 库并重新编译调用方 kernel。
+使用 get ADD 前，先初始化本端目标并将初值写回 GM，确认对端源数据已就绪。
+对同一目标依次累加多个对端的贡献时，等待上一次操作完成后再提交下一次。
+调用 get NBI 后，使用 quiet 确认完成。
 
 使用约束：
 

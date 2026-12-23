@@ -91,6 +91,7 @@ private:
     int32_t UpdateHybmDeviceInfo(uint32_t extCtxSize) noexcept;
     void SetHybmDeviceInfo(HybmDeviceMeta &info);
     int32_t ImportForTransport() noexcept;
+    Result PublishSdmaPeer() const noexcept;
     int32_t ImportForSegment(const ExchangeInfoReader desc[], uint32_t count, void *addresses[]) noexcept;
     Result LocateAddrAndRank(void *&src, void *&dest, std::pair<uint32_t, uint32_t> &p2pInfo) noexcept;
 

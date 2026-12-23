@@ -147,6 +147,7 @@ using aclrtCreateNotifyFunc = int (*)(void **, uint64_t);
 using aclrtGetNotifyIdFunc = int (*)(void *, uint32_t *);
 using aclrtDestroyNotifyFunc = int (*)(void *);
 using aclrtWaitAndResetNotifyFunc = int (*)(void *, void *, uint32_t);
+using aclrtCtxGetFloatOverflowAddrFunc = int (*)(void **);
 using aclrtGetCurrentContextFunc = int (*)(void **);
 using aclrtCreateContextFunc = int (*)(void **, int32_t);
 using aclrtSetCurrentContextFunc = int (*)(void *);
@@ -384,6 +385,14 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtWaitAndResetNotify(notify, stream, timeout);
+    }
+
+    static inline Result AclrtCtxGetFloatOverflowAddr(void **addr)
+    {
+        if (pAclrtCtxGetFloatOverflowAddr == nullptr) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtCtxGetFloatOverflowAddr(addr);
     }
 
     static inline Result AclrtGetCurrentContext(void **context)
@@ -850,6 +859,7 @@ private:
     static aclrtGetNotifyIdFunc pAclrtGetNotifyId;
     static aclrtDestroyNotifyFunc pAclrtDestroyNotify;
     static aclrtWaitAndResetNotifyFunc pAclrtWaitAndResetNotify;
+    static aclrtCtxGetFloatOverflowAddrFunc pAclrtCtxGetFloatOverflowAddr;
     static aclrtGetCurrentContextFunc pAclrtGetCurrentContext;
     static aclrtCreateContextFunc pAclrtCreateContext;
     static aclrtSetCurrentContextFunc pAclrtSetCurrentContext;

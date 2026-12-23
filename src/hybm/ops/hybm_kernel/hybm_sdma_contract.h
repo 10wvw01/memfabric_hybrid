@@ -51,7 +51,7 @@ struct HybmSdmaOrchParam {
     uint32_t epochBudgetS;/* 每轮时长上限(秒); 0=默认 15s; 0xFFFFFFFF=永不退出(跑到停止/错误, 诊断用) */
     uint64_t resBase;     /* 本端保留区基址(= ownSeg + phys - RESERVED; 请求环/游标/完成戳/暂存定位原点) */
     uint64_t stopAddr;    /* 本端停止标志地址(epoch 退出) */
-    uint64_t overflowAddr;/* SQE overflow 目标(工作区) */
+    uint64_t overflowAddr;/* SQE overflow 目标 */
     uint64_t resultAddr;  /* 工作区结果区地址(诊断) */
     uint64_t symSize;     /* 对称段大小(对端段基址掩码算术用, 须 2 的幂) */
     uint64_t physSize;    /* 段物理大小(对端保留区定位用) */
@@ -112,6 +112,7 @@ constexpr uint64_t HYBM_SDMA_ORCH_WS_DBG_DBRET_OFF = 152;    /* u64: 低 32 位=
 constexpr uint64_t HYBM_SDMA_ORCH_WS_DBG_RING_CNT_OFF = 176; /* u64: 累计逐单日志条数(环形游标) */
 constexpr uint64_t HYBM_SDMA_ORCH_WS_DBG_RING_OFF = 184;     /* 60 × 64B 环形逐单日志 */
 constexpr uint32_t HYBM_SDMA_ORCH_DBG_RING_SLOTS = 60;       /* (4096-184-32)/64 */
+constexpr uint64_t HYBM_SDMA_ORCH_WS_NEXT_TASK_OFF = 4032; /* 同一硬件流跨轮保留下一条 SQE 的 Task ID */
 constexpr uint64_t HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF = 4088; /* 8B: 尾值防 0 占位 SQE 的暂存地址 */
 struct HybmSdmaOrchDbgMail {                                  /* 单条逐单日志(64B, 单缓存行) */
     uint64_t seq;         /* 消费的请求序号 */

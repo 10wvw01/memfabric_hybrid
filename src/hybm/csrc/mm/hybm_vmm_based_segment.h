@@ -73,6 +73,7 @@ public:
     MemSlicePtr GetMemSlice(hybm_mem_slice_t slice, bool quiet) const noexcept override;
     bool MemoryInRange(const void *begin, uint64_t size) const noexcept override;
     bool CheckSdmaReaches(uint32_t rankId) const noexcept override;
+    uint32_t SameCardPeerRank() const noexcept override;
 
     hybm_mem_type GetMemoryType() const noexcept override
     {
