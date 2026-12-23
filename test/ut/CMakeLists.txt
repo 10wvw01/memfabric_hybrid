@@ -5,7 +5,6 @@ file(GLOB_RECURSE UT_SOURCE_FILES *.cpp
 
 include_directories(
         ${PROJECT_HYBM_SRC_BASE}/include
-        ${PROJECT_HYBM_SRC_BASE}/../smem/include/device # 共享布局头 smem_shm_sdma_layout.h
         ${PROJECT_HYBM_SRC_BASE}/csrc/common
         ${PROJECT_HYBM_SRC_BASE}/csrc/data_operation
         ${PROJECT_HYBM_SRC_BASE}/csrc/data_operation/host
@@ -28,7 +27,6 @@ include_directories(
         ${PROJECT_HYBM_SRC_BASE}/csrc/transport/wrapper/ubs_comm
         ${PROJECT_HYBM_SRC_BASE}/csrc/ts_engine
         ${PROJECT_HYBM_SRC_BASE}/csrc/under_api
-        ${PROJECT_HYBM_SRC_BASE}/ops/hybm_kernel # 协同模式契约头(hybm_sdma_contract.h)搜索路径
 
         ${PROJECT_UTIL_SRC_BASE}/ptracer/include
         ${PROJECT_UTIL_SRC_BASE}/ptracer/tracers
@@ -77,7 +75,7 @@ FUNCTION(ADD_UNIT_TEST TEST_NAME)
         add_dependencies(${TEST_TARGET_NAME} googletest)
     endif ()
     install(TARGETS ${TEST_TARGET_NAME}
-            DESTINATION bin/ut/
+            DESTINATION ${PROJECT_OUTPUT_PATH}/bin/ut/
             PERMISSIONS ${CACHE_INSTALL_EXE_PERMISSIONS})
     IF (ADD_UNIT_TEST_INCLUDE_PATHS)
         target_include_directories(${TEST_TARGET_NAME} PUBLIC ${ADD_UNIT_TEST_INCLUDE_PATHS})

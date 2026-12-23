@@ -847,7 +847,3 @@ Result HybmConnBasedSegment::GetExportSliceSize(size_t &size) noexcept
     size = sizeof(HostExportInfo);
     return BM_OK;
 }
-bool HybmConnBasedSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
-{
-    return true;
-}

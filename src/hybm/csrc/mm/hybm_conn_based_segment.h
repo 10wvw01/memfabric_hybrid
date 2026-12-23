@@ -89,7 +89,6 @@ public:
     {
         return HYBM_MEM_TYPE_HOST;
     }
-    bool CheckSdmaReaches(uint32_t rankId) const noexcept override;
 
 private:
     void FreeMemory() noexcept;
