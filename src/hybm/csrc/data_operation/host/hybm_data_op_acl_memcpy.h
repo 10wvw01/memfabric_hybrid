@@ -22,7 +22,6 @@
 #define MF_HYBM_DATA_OP_ACL_MEMCPY_H
 
 #include "hybm_data_operator.h"
-#include "dl_acl_api.h"
 
 namespace ock {
 namespace mf {

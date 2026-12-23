@@ -16,7 +16,7 @@
 #include "hybm_logger.h"
 #include "hybm_data_op.h"
 #include "hybm_va_manager.h"
-#include "hybm_stream_manager.h"
+#include "vendor/vendor_api.h"
 #include <cstring>
 
 namespace ock {
@@ -61,7 +61,7 @@ Result HostDataOpAclMemcpy::Initialize() noexcept
     if (inited_) {
         return BM_OK;
     }
-    auto ret = DlAclApi::AclrtCreateStream(&stream_);
+    auto ret = VendorApi::Api()->CreateStream(&stream_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AclrtCreateStream failed, ret:" << ret << " rankId:" << rankId_);
         return ret;
@@ -73,7 +73,7 @@ Result HostDataOpAclMemcpy::Initialize() noexcept
 void HostDataOpAclMemcpy::UnInitialize() noexcept
 {
     if (stream_ != nullptr) {
-        auto ret = DlAclApi::AclrtDestroyStream(stream_);
+        auto ret = VendorApi::Api()->DestroyStream(stream_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtDestroyStream failed, ret:" << ret << " rankId:" << rankId_);
         }
@@ -123,11 +123,11 @@ bool HostDataOpAclMemcpy::IsD2HDirection(hybm_data_copy_direction direction) noe
 
 Result HostDataOpAclMemcpy::SubmitD2D(void *dest, const void *src, uint64_t length) noexcept
 {
-    auto ret = DlAclApi::AclrtMemcpyAsync(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE, stream_);
+    auto ret = VendorApi::Api()->MemcpyAsync(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE, stream_);
     if (ret != BM_OK) {
         BM_LOG_WARN("AclrtMemcpyAsync(D2D) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                          << " dst:" << dest << " size:" << length << ", retry sync");
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(D2D fallback) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                                   << " dst:" << dest << " size:" << length);
@@ -138,16 +138,16 @@ Result HostDataOpAclMemcpy::SubmitD2D(void *dest, const void *src, uint64_t leng
 
 Result HostDataOpAclMemcpy::SyncStream() noexcept
 {
-    auto ret = DlAclApi::AclrtSynchronizeStream(stream_);
+    auto ret = VendorApi::Api()->SynchronizeStream(stream_);
     if (ret == BM_OK) {
         return BM_OK;
     }
     BM_LOG_ERROR("AclrtSynchronizeStream failed, ret:" << ret << " rankId:" << rankId_);
     // 同步失败意味着提交或执行出错, stream 可能进入持久错误态:
     // 重建 stream 恢复算子可用性, 否则后续所有 D2D 都返回历史错误
-    (void)DlAclApi::AclrtDestroyStream(stream_);
+    (void)VendorApi::Api()->DestroyStream(stream_);
     stream_ = nullptr;
-    auto createRet = DlAclApi::AclrtCreateStream(&stream_);
+    auto createRet = VendorApi::Api()->CreateStream(&stream_);
     if (createRet != BM_OK) {
         BM_LOG_ERROR("AclrtCreateStream(recover) failed, ret:" << createRet << " rankId:" << rankId_);
         inited_ = false;
@@ -164,7 +164,7 @@ Result HostDataOpAclMemcpy::CopyD2D(void *dest, const void *src, uint64_t length
     ret = SyncStream();
     if (ret != BM_OK) {
         BM_LOG_WARN("D2D async+sync failed, retry sync AclrtMemcpy, rankId:" << rankId_);
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_DEVICE);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(D2D fallback) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                                   << " dst:" << dest << " size:" << length);
@@ -175,13 +175,13 @@ Result HostDataOpAclMemcpy::CopyD2D(void *dest, const void *src, uint64_t length
 
 bool HostDataOpAclMemcpy::NeedsHostStaging(const void *host, const void *device) const noexcept
 {
-    if (DlAclApi::GetAscendSocType() != ASCEND_310P) {
+    if (VendorApi::Api()->GetSocName() != ASCEND_310P) {
         return false;
     }
     auto &manager = HybmVaManager::GetInstance();
     auto deviceInfo = manager.QueryAddr(reinterpret_cast<uint64_t>(device));
     auto hostVa = reinterpret_cast<uint64_t>(host);
-    return deviceInfo.memType == HYBM_MEM_TYPE_DEVICE && deviceInfo.importedRankId != INVALID_RANK_ID &&
+    return deviceInfo.memType == HYBM_MEM_TYPE_DEVICE && deviceInfo.imported &&
            deviceInfo.crossCard && hostVa >= HYBM_HBM_START_ADDR && hostVa < HYBM_HBM_END_ADDR;
 }
 
@@ -201,9 +201,9 @@ Result HostDataOpAclMemcpy::CopyWithHostStaging(void *dest, const void *src, uin
         deviceDest = hostStaging_.data();
     }
     auto copyStream = stream == nullptr ? stream_ : stream;
-    auto ret = DlAclApi::AclrtMemcpyAsync(deviceDest, length, deviceSrc, length, kind, copyStream);
+    auto ret = VendorApi::Api()->MemcpyAsync(deviceDest, length, deviceSrc, length, kind, copyStream);
     if (ret == BM_OK) {
-        ret = stream == nullptr ? SyncStream() : DlAclApi::AclrtSynchronizeStream(stream);
+        ret = stream == nullptr ? SyncStream() : VendorApi::Api()->SynchronizeStream(stream);
     }
     if (ret != BM_OK) {
         BM_LOG_ERROR("Host中转拷贝失败 rank:" << rankId_ << " size:" << length << " kind:" << kind << " ret:" << ret);
@@ -220,11 +220,11 @@ Result HostDataOpAclMemcpy::CopyH2D(void *dest, const void *src, uint64_t length
     if (NeedsHostStaging(src, dest)) {
         return CopyWithHostStaging(dest, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
     }
-    auto ret = DlAclApi::AclrtMemcpyAsync(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE, stream_);
+    auto ret = VendorApi::Api()->MemcpyAsync(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE, stream_);
     if (ret != BM_OK) {
         BM_LOG_WARN("AclrtMemcpyAsync(H2D) failed, ret:" << ret << " rankId:" << rankId_ << " dst:" << dest
                                                          << " size:" << length << ", retry sync");
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(H2D fallback) failed, ret:" << ret << " rankId:" << rankId_ << " dst:" << dest
                                                                   << " size:" << length);
@@ -234,7 +234,7 @@ Result HostDataOpAclMemcpy::CopyH2D(void *dest, const void *src, uint64_t length
     ret = SyncStream();
     if (ret != BM_OK) {
         BM_LOG_WARN("H2D async+sync failed, retry sync AclrtMemcpy, rankId:" << rankId_);
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_HOST_TO_DEVICE);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(H2D fallback) failed, ret:" << ret << " rankId:" << rankId_ << " dst:" << dest
                                                                   << " size:" << length);
@@ -249,13 +249,13 @@ Result HostDataOpAclMemcpy::CopyD2H(void *dest, const void *src, uint64_t length
         return CopyWithHostStaging(dest, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
     }
     int32_t curDevice = -1;
-    DlAclApi::AclrtGetDevice(&curDevice);
-    auto ret = DlAclApi::AclrtMemcpyAsync(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST, stream_);
+    VendorApi::Api()->GetDevice(&curDevice);
+    auto ret = VendorApi::Api()->MemcpyAsync(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST, stream_);
     if (ret != BM_OK) {
         BM_LOG_WARN("AclrtMemcpyAsync(D2H) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                          << " size:" << length << " curDevice:" << curDevice
                                                          << " stream:" << stream_ << ", retry sync");
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(D2H fallback) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                                   << " size:" << length << " curDevice:" << curDevice);
@@ -265,7 +265,7 @@ Result HostDataOpAclMemcpy::CopyD2H(void *dest, const void *src, uint64_t length
     ret = SyncStream();
     if (ret != BM_OK) {
         BM_LOG_WARN("D2H async+sync failed, retry sync AclrtMemcpy, rankId:" << rankId_);
-        ret = DlAclApi::AclrtMemcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
+        ret = VendorApi::Api()->Memcpy(dest, length, src, length, ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != BM_OK) {
             BM_LOG_ERROR("AclrtMemcpy(D2H fallback) failed, ret:" << ret << " rankId:" << rankId_ << " src:" << src
                                                                   << " size:" << length);
@@ -319,8 +319,8 @@ Result HostDataOpAclMemcpy::BatchCopyD2D(hybm_batch_copy_params &params) noexcep
     if (ret != BM_OK) {
         BM_LOG_WARN("batch D2D async+sync failed, retry sync per-item, rankId:" << rankId_);
         for (uint32_t i = 0; i < params.batchSize; ++i) {
-            ret = DlAclApi::AclrtMemcpy(params.destinations[i], params.dataSizes[i], params.sources[i],
-                                        params.dataSizes[i], ACL_MEMCPY_DEVICE_TO_DEVICE);
+            ret = VendorApi::Api()->Memcpy(params.destinations[i], params.dataSizes[i], params.sources[i],
+                                           params.dataSizes[i], ACL_MEMCPY_DEVICE_TO_DEVICE);
             if (ret != BM_OK) {
                 BM_LOG_ERROR("batch D2D sync fallback failed, ret:" << ret << " index:" << i << " rankId:" << rankId_
                                                                     << " size:" << params.dataSizes[i]);
@@ -358,8 +358,8 @@ Result HostDataOpAclMemcpy::BatchCopyNonD2D(hybm_batch_copy_params &params, int3
     /* same pattern as BatchCopyD2D: batch submit then single SyncStream,
      * with per-item sync fallback on stream sync failure */
     for (uint32_t i = 0; i < params.batchSize; ++i) {
-        auto ret = DlAclApi::AclrtMemcpyAsync(params.destinations[i], params.dataSizes[i], params.sources[i],
-                                              params.dataSizes[i], kind, stream_);
+        auto ret = VendorApi::Api()->MemcpyAsync(params.destinations[i], params.dataSizes[i], params.sources[i],
+                                                 params.dataSizes[i], kind, stream_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("batch submit failed, ret:" << ret << " index:" << i << " rankId:" << rankId_
                                                      << " size:" << params.dataSizes[i]);
@@ -371,8 +371,8 @@ Result HostDataOpAclMemcpy::BatchCopyNonD2D(hybm_batch_copy_params &params, int3
     if (ret != BM_OK) {
         BM_LOG_WARN("batch copy async+sync failed, retry sync per-item, rankId:" << rankId_);
         for (uint32_t i = 0; i < params.batchSize; ++i) {
-            ret = DlAclApi::AclrtMemcpy(params.destinations[i], params.dataSizes[i], params.sources[i],
-                                        params.dataSizes[i], kind);
+            ret = VendorApi::Api()->Memcpy(params.destinations[i], params.dataSizes[i], params.sources[i],
+                                           params.dataSizes[i], kind);
             if (ret != BM_OK) {
                 BM_LOG_ERROR("batch copy sync fallback failed, ret:" << ret << " index:" << i << " rankId:" << rankId_
                                                                      << " size:" << params.dataSizes[i]);
@@ -416,16 +416,16 @@ Result HostDataOpAclMemcpy::DataCopyAsync(hybm_copy_params &params, hybm_data_co
     }
     if (options.stream != nullptr) {
         if (IsD2DDirection(direction)) {
-            return DlAclApi::AclrtMemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
-                                              ACL_MEMCPY_DEVICE_TO_DEVICE, options.stream);
+            return VendorApi::Api()->MemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
+                                                 ACL_MEMCPY_DEVICE_TO_DEVICE, options.stream);
         }
         if (IsH2DDirection(direction)) {
-            return DlAclApi::AclrtMemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
-                                              ACL_MEMCPY_HOST_TO_DEVICE, options.stream);
+            return VendorApi::Api()->MemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
+                                                 ACL_MEMCPY_HOST_TO_DEVICE, options.stream);
         }
         if (IsD2HDirection(direction)) {
-            return DlAclApi::AclrtMemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
-                                              ACL_MEMCPY_DEVICE_TO_HOST, options.stream);
+            return VendorApi::Api()->MemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize,
+                                                 ACL_MEMCPY_DEVICE_TO_HOST, options.stream);
         }
         BM_LOG_ERROR("DataCopyAsync unsupported direction with user stream, direction:" << direction
                                                                                          << " rankId:" << rankId_);
@@ -444,7 +444,7 @@ Result HostDataOpAclMemcpy::DataCopyAsync(hybm_copy_params &params, hybm_data_co
         BM_LOG_ERROR("DataCopyAsync unsupported direction:" << direction << " rankId:" << rankId_);
         return BM_INVALID_PARAM;
     }
-    auto ret = DlAclApi::AclrtMemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize, kind, stream_);
+    auto ret = VendorApi::Api()->MemcpyAsync(params.dest, params.dataSize, params.src, params.dataSize, kind, stream_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("DataCopyAsync submit failed, ret:" << ret << " rankId:" << rankId_);
         return ret;
@@ -458,7 +458,7 @@ Result HostDataOpAclMemcpy::Wait(int32_t waitId) noexcept
     if (stream_ == nullptr) {
         return BM_OK;
     }
-    auto ret = DlAclApi::AclrtSynchronizeStream(stream_);
+    auto ret = VendorApi::Api()->SynchronizeStream(stream_);
     if (ret != BM_OK) {
         BM_LOG_WARN("Wait sync stream failed, ret:" << ret << " rankId:" << rankId_);
         (void)SyncStream();
@@ -480,11 +480,11 @@ void HostDataOpAclMemcpy::TransformVa(void *&src, void *&dst, hybm_data_copy_dir
 
     if (src != nullptr) {
         auto out = HybmVaManager::GetInstance().TransformVa(reinterpret_cast<uint64_t>(src), HVM_GVA, srcType);
-        src = (out != 0) ? reinterpret_cast<void *>(out) : src;
+        src = (out != 0 && out != HVM_INVALID_VA) ? reinterpret_cast<void *>(out) : src;
     }
     if (dst != nullptr) {
         auto out = HybmVaManager::GetInstance().TransformVa(reinterpret_cast<uint64_t>(dst), HVM_GVA, dstType);
-        dst = (out != 0) ? reinterpret_cast<void *>(out) : dst;
+        dst = (out != 0 && out != HVM_INVALID_VA) ? reinterpret_cast<void *>(out) : dst;
     }
 }
 
@@ -499,7 +499,7 @@ Result HostDataOpAclMemcpy::InnerWait(const ExtOptions &options, int32_t waitId)
         return BM_OK;
     }
     if (options.stream != nullptr) {
-        auto ret = DlAclApi::AclrtSynchronizeStream(options.stream);
+        auto ret = VendorApi::Api()->SynchronizeStream(options.stream);
         if (ret != BM_OK) {
             BM_LOG_ERROR("InnerWait sync stream failed, ret:" << ret << " rankId:" << rankId_);
         }

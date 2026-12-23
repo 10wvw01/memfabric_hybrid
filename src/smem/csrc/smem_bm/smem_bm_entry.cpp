@@ -360,6 +360,7 @@ Result SmemBmEntry::Leave(uint32_t flags)
     if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P && (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U &&
         coreOptions_.maxHBMSize > 0) {
         SM_LOG_ERROR("leave not supported for 310P3 HBM pool, poolId:" << options_.id << " rank:" << options_.rank);
+        TP_TRACE_END(TP_SMEM_GROUP_LEAVE_RANK, 1);
         return SM_INVALID_PARAM;
     }
 
@@ -377,23 +378,6 @@ Result SmemBmEntry::Leave(uint32_t flags)
         TP_TRACE_END(TP_SMEM_GROUP_LEAVE_RANK, 1);
         return SM_ERROR;
     }
-Result SmemBmEntry::TopologyPreflight()
-{
-    if (hybm_get_soc_type() != HYBM_SOC_TYPE_310P) {
-        return SM_OK;
-    }
-    if ((coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0U) {
-        return SM_OK;
-    }
-    if (coreOptions_.maxHBMSize == 0) {
-        return SM_OK;
-    }
-
-    const int64_t timeoutMs = static_cast<int64_t>(options_.controlOperationTimeout) * 1000;
-    return CheckTopologyP2PSlots(_configStore, options_.rank, coreOptions_.devId, options_.rankSize, timeoutMs, "BM");
-}
-
-
     if (tcpStore->GetConnectStatus()) {
         if (auto leaveRet = groupMgr->Leave(); leaveRet != SM_OK) {
             SM_LOG_ERROR("rankId:" << groupMgr->GetLocalRankId() << " SmemBmEntry::Leave failed, result: " << leaveRet);
@@ -420,6 +404,17 @@ Result SmemBmEntry::TopologyPreflight()
     }
 
     return SM_OK;
+}
+
+Result SmemBmEntry::TopologyPreflight()
+{
+    if (hybm_get_soc_type() != HYBM_SOC_TYPE_310P ||
+        (coreOptions_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0U || coreOptions_.maxHBMSize == 0) {
+        return SM_OK;
+    }
+
+    const int64_t timeoutMs = static_cast<int64_t>(options_.controlOperationTimeout) * 1000;
+    return CheckTopologyP2PSlots(_configStore, options_.rank, coreOptions_.devId, options_.rankSize, timeoutMs, "BM");
 }
 
 Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)
