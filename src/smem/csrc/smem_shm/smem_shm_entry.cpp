@@ -90,6 +90,7 @@ Result SmemShmEntry::Initialize(hybm_options &options)
     SM_LOG_ERROR_RETURN_IT_IF_NOT_OK(CreateGlobalTeam(options.rankCount, options.rankId), "create global team failed");
 
     options_ = options;
+    options_.sdmaProducerMask = extraConfig_.sdmaProducerMask;
     for (auto it = initSteps_.begin(); it != initSteps_.end(); ++it) {
         SM_LOG_DEBUG("process init step : " << it->name);
         auto stepRet = it->processor();
@@ -367,6 +368,18 @@ Result SmemShmEntry::GetReachInfo(uint32_t remoteRank, uint32_t &reachInfo) cons
     }
 
     return SM_OK;
+}
+
+/* ---- 310P 协同模式转发(实现细节见 hybm_sdma_capi.cpp) ----
+ * host 数据面(submit/wait/get_result)已废止——搬运由 AICore kernel 内
+ * smem_shm_sdma_put/get/quiet 设备侧自驱; 仅保留工作区查询(就绪判定)。 */
+void *SmemShmEntry::SdmaGetWorkspace() const // 工作区查询
+{
+    hybm_sdma_info_t info = {}; // 就绪信息快照(零初始化)
+    if (hybm_sdma_get_info(&info) != 0) { // 未就绪(开关关/初始化失败)
+        return nullptr; /* 未就绪(开关关/初始化失败), 上层以 nullptr 判定 */
+    }
+    return reinterpret_cast<void *>(info.workspace); // 返回工作区设备地址
 }
 
 } // namespace smem

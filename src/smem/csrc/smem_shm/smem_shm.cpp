@@ -296,6 +296,7 @@ SMEM_API int32_t smem_shm_config_init(smem_shm_config_t *config)
     config->controlOperationTimeout = SMEM_DEFAUT_WAIT_TIME;
     config->startConfigStoreServer = true;
     config->flags = 0;
+    config->sdmaProducerMask = 0x00FF;
     return SM_OK;
 }
 
@@ -310,6 +311,8 @@ static int32_t SmemShmConfigCheck(const smem_shm_config_t *config)
     SM_VALIDATE_RETURN(config->controlOperationTimeout != 0, "controlOperationTimeout is zero", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(config->controlOperationTimeout <= SMEM_SHM_TIMEOUT_MAX, "controlOperationTimeout is too large",
                        SM_INVALID_PARAM);
+    SM_VALIDATE_RETURN(config->sdmaProducerMask != 0 && (config->sdmaProducerMask & ~0x7FFFU) == 0,
+                       "invalid sdmaProducerMask: " << config->sdmaProducerMask, SM_INVALID_PARAM);
     return 0;
 }
 
@@ -363,7 +366,7 @@ SMEM_API void smem_shm_uninit(uint32_t flags)
 
 SMEM_API uint32_t smem_shm_query_support_data_operation(void)
 {
-    return SMEMS_DATA_OP_MTE;
+    return SMEMS_DATA_OP_MTE | SMEMS_DATA_OP_SDMA;
 }
 
 SMEM_API int32_t smem_shm_register_exit(smem_shm_t handle, void (*exit)(int))
@@ -404,4 +407,15 @@ SMEM_API void smem_shm_global_exit(smem_shm_t handle, int status)
         return;
     }
     entry->GetGroup()->GroupBroadcastExit(status);
+}
+
+SMEM_API void *smem_shm_sdma_get_workspace(smem_shm_t handle)
+{
+    SmemShmEntryPtr entry = nullptr;
+    auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
+    if (ret != SM_OK || entry == nullptr) {
+        SM_LOG_AND_SET_LAST_ERROR("input handle is invalid, handle: " << handle << ", result: " << ret);
+        return nullptr;
+    }
+    return entry->SdmaGetWorkspace();
 }
