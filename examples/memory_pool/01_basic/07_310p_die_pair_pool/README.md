@@ -5,9 +5,10 @@
 Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM 内存池：
 - **HBM 池**：每 rank 贡献 32MB LPDDR 设备内存，走 310P **HAL VMM** 链路
   （HAL物理内存分配、64位共享句柄导入和映射，数据搬运使用 `aclrtMemcpyAsync` D2D）
-- **DRAM 池**：每 rank 贡献 32MB host 内存，走 **HOST_SHM**（同节点共享内存，纯 POSIX 链路）
+- **DRAM 池**：每 rank 贡献 32MB host 内存，由 `HybmConnBasedSegment` 映射同节点的 POSIX 共享内存。
 
-双池为两个独立 entity（HOST_SHM 要求纯 DRAM 池且禁与其他 opType 混用）。
+每个 rank 用一次 `create2` 同时指定 HBM 和 DRAM 容量，选择 `SDMA`，只执行一次 `join`。
+通过同一个句柄分别查询 `DEVICE` 和 `HOST` 地址，最后统一销毁。这样可避免在 1.5 中重复加入同一组。
 
 ## 目标
 
@@ -15,7 +16,7 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM �
 - 验证对称 GVA：两进程通过 `halMemAddressReserve` 预留相同的窗口基址，
   `peer_rank_ptr` 纯算术寻址
 - 验证跨 die 数据路径：H2G（host→对端 HBM）、G2H（对端→host）、G2G（D2D async 跨 die）
-- 验证 DRAM 池 HOST_SHM 复用：H2GH/GH2H 跨 rank 校验
+- 验证 DRAM 池：H2GH/GH2H 跨 rank 校验
 
 ## 使用能力
 
@@ -36,8 +37,8 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM �
 
 ## 验收标准
 
-1. 双 rank 双池 join 成功，GVA 对称（own/peer 地址两进程视角互补一致）
-2. HBM 池三阶段 8MB 逐字校验 mismatch=0：
+1. 每个 rank 只 join 一次，两个内存段均可访问，GVA 对称（own/peer 地址两进程视角互补一致）
+2. C++ 三阶段 8MB 逐字校验（Python 验证 Phase A 和 C） mismatch=0：
    - PhaseA：r0 H2G 写对端 → r1 G2H 读回
    - PhaseB：G2G 跨 die（peer 前段 → own 后段）
    - PhaseC（DRAM 池）：H2GH/GH2H
@@ -77,15 +78,8 @@ export LD_LIBRARY_PATH=$CANN/aarch64-linux/lib64:/usr/local/Ascend/driver/lib64/
 
 ## Q&A
 
-- **Q：为何 HBM 池 data_op_type 仍传 SDMA？**
-  A：SDMA 位是"设备侧拷贝"的语义槽位。310P 上工厂按 SOC 分派为 `HostDataOpAclMemcpy`
-  （aclrtMemcpyAsync D2D），不创建 910B 的 STARS SQE 路径（该路径依赖的
-  `HalHostRegister` 在 310P 上不可用）。
+- **Q：为何双池使用 SDMA？**
+  `HOST_SHM` 只支持纯 DRAM 池。使用 `SDMA` 可以在同一个实体内创建 HBM 和 DRAM 段。
 - **Q：join 后为什么还要同步一次才开始拷贝？**
   A：join 为动态成员语义——先 join 的 rank 在组内只有一个成员时立即返回，
   peer 的内存在其 join 完成后才完成 import/映射（对称池地址按算术即时可见，但映射就绪需对端 join）。
-- **Q：上次异常退出后重跑失败怎么办？**
-  A：异常退出（如 kill/段错误）会在 `/dev/shm` 残留 HOST_SHM 段文件（`memfabric_hybrid_*`），
-  该目录默认仅 64MB，残留占满会导致 DRAM 池创建失败并连锁引发 HBM 窗口基址漂移
-  （两进程 `ReserveMemAddress` 基址不再一致，方向校验失败）。清理后重跑：
-  `rm -f /dev/shm/memfabric_hybrid_*`。

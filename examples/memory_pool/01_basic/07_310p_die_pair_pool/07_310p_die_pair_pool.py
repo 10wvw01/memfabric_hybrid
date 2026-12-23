@@ -7,7 +7,7 @@
 - 仅适用于 Atlas 300I Duo(Ascend310P3), HBM 池走 310P 专用 HAL VMM 链路
   (HAL物理内存与64位共享句柄、本端导入和映射，aclrtMemcpyAsync D2D搬运)
 - world_size=2 固定映射 dev0/dev1(同一张卡的两个 die)
-- 双池: HBM 池(SDMA op 位) + DRAM 池(HOST_SHM), 两个独立 entity
+- 双池: 同一个 SDMA 实体管理 HBM 和 DRAM，每个 rank 只入组一次
 """
 
 import os
@@ -38,40 +38,28 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     cfg.start_store = rank == 0
     bm.initialize(STORE_URL, WORLD_SIZE, dev, cfg)
 
-    # HBM 池: SDMA op 位 -> 310P 上自动路由到 HAL VMM 段 + aclrtMemcpy 算子
-    hbm = bm.create2(
+    pool = bm.create2(
         id=0,
-        local_dram_size=0,
-        max_dram_size=0,
+        local_dram_size=DRAM_POOL_SIZE,
+        max_dram_size=DRAM_POOL_SIZE,
         local_hbm_size=HBM_POOL_SIZE,
         max_hbm_size=HBM_POOL_SIZE,
         data_op_type=bm.BmDataOpType.SDMA,
     )
-    assert hbm.join() == 0, "HBM join failed"
-    own_hbm = hbm.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
-    peer_hbm = hbm.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
-
-    # DRAM 池: HOST_SHM(同节点共享内存, 纯 POSIX 链路)
-    dram = bm.create2(
-        id=1,
-        local_dram_size=DRAM_POOL_SIZE,
-        max_dram_size=DRAM_POOL_SIZE,
-        local_hbm_size=0,
-        max_hbm_size=0,
-        data_op_type=bm.BmDataOpType.HOST_SHM,
-    )
-    assert dram.join() == 0, "DRAM join failed"
-    own_dram = dram.peer_rank_ptr(rank, bm.BmMemType.HOST)
-    peer_dram = dram.peer_rank_ptr(1 - rank, bm.BmMemType.HOST)
+    if pool.join() != 0:
+        raise RuntimeError("HBM + DRAM join failed")
+    own_hbm = pool.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
+    peer_hbm = pool.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
+    own_dram = pool.peer_rank_ptr(rank, bm.BmMemType.HOST)
+    peer_dram = pool.peer_rank_ptr(1 - rank, bm.BmMemType.HOST)
 
     # join 为动态成员语义: 先 join 者需等后 join 者完成 join 且增量导入生效后,
     # 对端池地址才在本端 allocatedMap_ 中(否则 copy_data 方向校验失败)
     joined.wait(timeout=JOIN_TIMEOUT)
-    _phase_check(hbm, own_hbm, peer_hbm, TAG_HBM, rank, written, "HBM")
-    _phase_check(dram, own_dram, peer_dram, TAG_DRAM, rank, written, "DRAM")
+    _phase_check(pool, own_hbm, peer_hbm, TAG_HBM, rank, written, "HBM")
+    _phase_check(pool, own_dram, peer_dram, TAG_DRAM, rank, written, "DRAM")
 
-    dram.destroy()
-    hbm.destroy()
+    pool.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
     print(f"[rank{rank}] 07_310p_die_pair_pool phases ok")
