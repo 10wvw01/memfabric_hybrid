@@ -10,20 +10,47 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#include "host_data_op_hal_memcpy.h"
+#include "hybm_sdma_310p.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <new>
+#include <thread>
+#include "dl_acl_api.h"
 #include "dl_hal_api.h"
 #include "dl_rt_api.h"
 #include "hybm_data_op.h"
+#include "hybm_gva.h"
 #include "hybm_va_manager.h"
 
 namespace ock {
 namespace mf {
 namespace {
 constexpr size_t STAGING_LIMIT = 4UL * 1024UL * 1024UL;
+
+constexpr size_t MARKER_STRIDE = 64;
+
+// 310P DC Runtime 的 HWTS memcpy 命令，字段位置由设备 ABI 定义。
+struct HwtsMemcpy {
+    uint16_t stream;
+    uint16_t task;
+    uint16_t nextTask = UINT16_MAX;
+    uint16_t type = 5; // TS_TASK_TYPE_MEMCPY
+    uint16_t nextStream = UINT16_MAX;
+    uint16_t state = 0;
+    uint8_t profile = 0;
+    uint8_t noReport = 1; // 完成由同队列的第二条命令标记，避免向 Runtime 的 CQ 注入报告。
+    uint8_t reserved[2]{};
+    uint64_t src;
+    uint64_t dst;
+    uint64_t length;
+    uint16_t copyType = 0;
+    uint8_t direction = 2; // RT_MEMCPY_DIR_D2D_SDMA
+    uint8_t convert = 0;
+    uint8_t tail[20]{};
+};
+static_assert(sizeof(HwtsMemcpy) == 64 && offsetof(HwtsMemcpy, src) == 16 && offsetof(HwtsMemcpy, direction) == 42);
 
 struct AddressTypes {
     uint32_t src;
@@ -47,7 +74,7 @@ uint64_t AddressOf(T *ptr) noexcept
     return addr;
 }
 
-void *ResolveAddress(uint64_t addr, uint32_t type, size_t size) noexcept
+void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, bool *sameCard = nullptr) noexcept
 {
     const auto [info, found] = HybmVaManager::GetInstance().FindAllocByVa(addr);
     if (found) {
@@ -55,6 +82,9 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size) noexcept
         const auto offset = addr - info.base.va[HVM_GVA];
         if (info.base.va[type] == 0 || size > info.base.size - offset) {
             return nullptr;
+        }
+        if (sameCard != nullptr) {
+            *sameCard = !info.crossCard && info.base.memType == HYBM_MEM_TYPE_DEVICE;
         }
         addr = info.base.va[type] + offset;
     }
@@ -65,7 +95,7 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size) noexcept
 
 } // namespace
 
-bool HostDataOpHalMemcpy::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
+bool Sdma310P::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
 {
     if (host < HYBM_HBM_START_ADDR || host >= HYBM_HBM_END_ADDR) {
         return false;
@@ -74,14 +104,13 @@ bool HostDataOpHalMemcpy::NeedsHostStaging(uint64_t host, uint64_t deviceGva) no
     return info.memType == HYBM_MEM_TYPE_DEVICE && info.importedRankId != INVALID_RANK_ID && info.crossCard;
 }
 
-HostDataOpHalMemcpy::~HostDataOpHalMemcpy()
-{
-    UnInitialize();
-}
-
-Result HostDataOpHalMemcpy::Initialize() noexcept
+Result Sdma310P::Initialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
+    if (failed_) {
+        BM_LOG_ERROR("HWTS queue not released, rankId:" << rankId_ << " sqId:" << sqId_);
+        return BM_ERROR;
+    }
     if (!DlHalApi::HasAsyncMemcpy()) {
         BM_LOG_ERROR("310P 缺少 halMemCpyAsync 或 halMemCpyAsyncWaitFinish，rankId:" << rankId_);
         return BM_UNDER_API_UNLOAD;
@@ -90,16 +119,38 @@ Result HostDataOpHalMemcpy::Initialize() noexcept
     return BM_OK;
 }
 
-void HostDataOpHalMemcpy::UnInitialize() noexcept
+void Sdma310P::UnInitialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
     (void)FinishPending();
+    failed_ = CloseQueue() != BM_OK;
     staging_.reset();
     stagingSize_ = 0;
     inited_ = false;
 }
 
-Result HostDataOpHalMemcpy::FinishPending() noexcept
+Result Sdma310P::CloseQueue() noexcept
+{
+    if (stream_ != nullptr) {
+        auto ret = DlAclApi::AclrtDestroyStream(stream_);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Destroy HWTS stream failed, deviceId:" << deviceId_ << " sqId:" << sqId_ << " ret:" << ret);
+            return BM_ERROR;
+        }
+        stream_ = nullptr;
+    }
+    if (markers_ != nullptr) {
+        auto ret = DlAclApi::AclrtFree(markers_);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("Free markers failed, deviceId:" << deviceId_ << " ret:" << ret);
+            return BM_ERROR;
+        }
+        markers_ = nullptr;
+    }
+    return BM_OK;
+}
+
+Result Sdma310P::FinishPending() noexcept
 {
     if (!pending_) {
         return BM_OK;
@@ -113,18 +164,13 @@ Result HostDataOpHalMemcpy::FinishPending() noexcept
     return ret;
 }
 
-Result HostDataOpHalMemcpy::Wait(int32_t) noexcept
+Result Sdma310P::Wait() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
     return FinishPending();
 }
 
-void HostDataOpHalMemcpy::CleanUp() noexcept
-{
-    (void)Wait(0);
-}
-
-void HostDataOpHalMemcpy::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
+void Sdma310P::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
 {
     if (static_cast<uint32_t>(direction) >= HYBM_DATA_COPY_DIRECTION_AUTO) {
         BM_LOG_ERROR("Invalid copy direction:" << direction << " rankId:" << rankId_);
@@ -134,7 +180,101 @@ void HostDataOpHalMemcpy::TransformVa(void *&src, void *&dst, hybm_data_copy_dir
     dst = ResolveAddress(AddressOf(dst), ADDRESS_TYPES[direction].dst, 1);
 }
 
-Result HostDataOpHalMemcpy::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
+Result Sdma310P::OpenQueue() noexcept
+{
+    deviceId_ = HybmGetInitedLogicDeviceId();
+    auto ret = DlAclApi::AclrtCreateStream(&stream_);
+    if (ret == BM_OK) {
+        ret = DlAclApi::AclrtStreamGetId(stream_, &streamId_);
+    }
+    if (ret == BM_OK) {
+        // RtStreamSynchronize 首次调用时加载 Runtime，随后才能查询 SQ。
+        ret = DlRtApi::RtStreamSynchronize(static_cast<RtStreamHandle *>(stream_));
+    }
+    if (ret == BM_OK) {
+        ret = DlRtApi::RtStreamGetSqid(stream_, &sqId_);
+    }
+    if (ret != BM_OK || stream_ == nullptr || streamId_ < 0 || streamId_ >= UINT16_MAX) {
+        BM_LOG_ERROR("Create HWTS queue failed, deviceId:" << deviceId_ << " streamId:" << streamId_ << " ret:" << ret);
+        return BM_ERROR;
+    }
+    // 两个固定源值和一个完成标记分别占一个缓存行，交替写入 1 和 0。
+    uint64_t initial[3 * MARKER_STRIDE / sizeof(uint64_t)]{};
+    initial[MARKER_STRIDE / sizeof(uint64_t)] = 1;
+    ret = DlAclApi::AclrtMalloc(&markers_, sizeof(initial), ACL_MEM_MALLOC_NORMAL_ONLY);
+    if (ret != BM_OK || markers_ == nullptr) {
+        BM_LOG_ERROR("Allocate HWTS markers failed, deviceId:" << deviceId_ << " ret:" << ret);
+        return BM_MALLOC_FAILED;
+    }
+    expected_ = 0;
+    taskId_ = 0;
+    return CopyDevice(AddressOf(markers_), AddressOf(initial), sizeof(initial), false);
+}
+
+Result Sdma310P::WaitMarker(uint64_t expected) noexcept
+{
+    uint64_t value = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        auto ret = CopyDevice(AddressOf(&value), AddressOf(markers_) + 2 * MARKER_STRIDE, sizeof(value), false);
+        if (ret != BM_OK) {
+            return ret;
+        }
+        if (value == expected) {
+            return BM_OK;
+        }
+        std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < deadline);
+    BM_LOG_ERROR("HWTS timeout, deviceId:" << deviceId_ << " sqId:" << sqId_ << " expected:" << expected);
+    return BM_TIMEOUT;
+}
+
+Result Sdma310P::CopyHwts(uint64_t dst, uint64_t src, size_t size) noexcept
+{
+    // 提交或等待失败时，不能重放拷贝，也不能复用可能尚在执行的标记。
+    failed_ = true;
+    auto ret = SubmitCopy(dst, src, size);
+    if (ret == DlHalApi::HWTS_NO_SLOTS) {
+        // 上一组已完成，队尾只剩一个槽位时换流，避免把数据和完成标记拆成两次提交。
+        BM_LOG_DEBUG("HWTS queue full, deviceId:" << deviceId_ << " sqId:" << sqId_);
+        if (CloseQueue() != BM_OK) {
+            return BM_ERROR;
+        }
+        ret = SubmitCopy(dst, src, size);
+        if (ret == DlHalApi::HWTS_NO_SLOTS) {
+            BM_LOG_ERROR("No HWTS slots on new queue, deviceId:" << deviceId_ << " sqId:" << sqId_);
+            return BM_ERROR;
+        }
+    }
+    if (ret == BM_OK) {
+        ret = WaitMarker(expected_);
+    }
+    failed_ = ret != BM_OK;
+    BM_LOG_DEBUG("310P HWTS deviceId:" << deviceId_ << " sqId:" << sqId_ << " size:" << size << " ret:" << ret);
+    return ret;
+}
+
+Result Sdma310P::SubmitCopy(uint64_t dst, uint64_t src, size_t size) noexcept
+{
+    if (stream_ == nullptr && OpenQueue() != BM_OK) {
+        return BM_ERROR;
+    }
+    expected_ ^= 1;
+    HwtsMemcpy commands[2]{};
+    for (auto &cmd : commands) {
+        cmd.stream = static_cast<uint16_t>(streamId_);
+        cmd.task = taskId_++;
+    }
+    commands[0].src = src;
+    commands[0].dst = dst;
+    commands[0].length = size;
+    commands[1].src = AddressOf(markers_) + expected_ * MARKER_STRIDE;
+    commands[1].dst = AddressOf(markers_) + 2 * MARKER_STRIDE;
+    commands[1].length = sizeof(expected_);
+    return DlHalApi::SubmitHwts(deviceId_, sqId_, commands, sizeof(commands));
+}
+
+Result Sdma310P::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
 {
     // 310P 的 halMemcpy 无法覆盖 H2D 和 D2H，统一使用 HAL 异步提交，同步调用在返回前等待完成。
     const auto ret = DlHalApi::HalMemCpyAsync(dst, src, size, copyFd_);
@@ -147,8 +287,8 @@ Result HostDataOpHalMemcpy::CopyDevice(uint64_t dst, uint64_t src, size_t size, 
     return async ? BM_OK : FinishPending();
 }
 
-Result HostDataOpHalMemcpy::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice,
-                                       bool async) noexcept
+Result Sdma310P::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice,
+                              bool async) noexcept
 {
     const size_t capacity = std::min<size_t>(params.dataSize, STAGING_LIMIT);
     if (stagingSize_ < capacity) {
@@ -188,16 +328,23 @@ Result HostDataOpHalMemcpy::CopyStaged(const hybm_copy_params &params, bool srcD
     return BM_OK;
 }
 
-Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async) noexcept
+Result Sdma310P::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
+                           bool allowHwts) noexcept
 {
     auto ret = FinishPending();
     if (ret != BM_OK) {
         return ret;
     }
+    if (failed_) {
+        BM_LOG_ERROR("HWTS queue failed, deviceId:" << deviceId_ << " sqId:" << sqId_);
+        return BM_ERROR;
+    }
+    bool srcSameCard = false;
+    bool dstSameCard = false;
     const auto srcGva = AddressOf(params.src);
     const auto dstGva = AddressOf(params.dest);
-    params.src = ResolveAddress(srcGva, ADDRESS_TYPES[direction].src, params.dataSize);
-    params.dest = ResolveAddress(dstGva, ADDRESS_TYPES[direction].dst, params.dataSize);
+    params.src = ResolveAddress(srcGva, ADDRESS_TYPES[direction].src, params.dataSize, &srcSameCard);
+    params.dest = ResolveAddress(dstGva, ADDRESS_TYPES[direction].dst, params.dataSize, &dstSameCard);
     if (params.src == nullptr || params.dest == nullptr || params.dataSize == 0) {
         BM_LOG_ERROR("Invalid HAL copy, rankId:" << rankId_ << " src:" << srcGva << " dst:" << dstGva
                                                  << " size:" << params.dataSize << " direction:" << direction);
@@ -209,9 +356,12 @@ Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_dire
         std::memmove(params.dest, params.src, params.dataSize);
         return BM_OK;
     }
-    // 共享设备地址之间的拷贝拆为 D2H 和 H2D，避免直接提交共享地址的 D2D。
     const auto src = AddressOf(params.src);
     const auto dst = AddressOf(params.dest);
+    if (direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE && srcSameCard && dstSameCard && allowHwts &&
+        params.dataSize <= UINT32_MAX && DlHalApi::HasHwtsQueue()) {
+        return CopyHwts(dst, src, params.dataSize);
+    }
     if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(dst, srcGva)) ||
         (dstDevice && NeedsHostStaging(src, dstGva))) {
         return CopyStaged(params, srcDevice, dstDevice, async);
@@ -219,7 +369,7 @@ Result HostDataOpHalMemcpy::CopyOne(hybm_copy_params params, hybm_data_copy_dire
     return CopyDevice(dst, src, params.dataSize, async);
 }
 
-Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept
+Result Sdma310P::PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept
 {
     if (static_cast<uint32_t>(direction) >= HYBM_DATA_COPY_DIRECTION_AUTO) {
         BM_LOG_ERROR("Invalid HAL copy direction:" << direction << " rankId:" << rankId_);
@@ -237,8 +387,8 @@ Result HostDataOpHalMemcpy::PrepareCopy(hybm_data_copy_direction direction, cons
     return ret;
 }
 
-Result HostDataOpHalMemcpy::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
-                                     const ExtOptions &options) noexcept
+Result Sdma310P::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
+                          const ExtOptions &options) noexcept
 {
     auto ret = PrepareCopy(direction, options);
     if (ret != BM_OK) {
@@ -246,19 +396,12 @@ Result HostDataOpHalMemcpy::DataCopy(hybm_copy_params &params, hybm_data_copy_di
     }
     std::lock_guard<std::mutex> guard(mutex_);
     BM_ASSERT_LOG_AND_RETURN(inited_, "HAL copy not initialized, rankId:" << rankId_, BM_NOT_INITIALIZED);
-    return CopyOne(params, direction, options.stream == nullptr && (options.flags & ASYNC_COPY_FLAG) != 0);
+    return CopyOne(params, direction, options.stream == nullptr && (options.flags & ASYNC_COPY_FLAG) != 0,
+                   options.stream == nullptr && options.flags == 0);
 }
 
-Result HostDataOpHalMemcpy::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
-                                          const ExtOptions &options) noexcept
-{
-    // DataCopyAsync 的正返回值保留给等待 ID，驱动的原始错误码已在调用处记录。
-    const auto ret = DataCopy(params, direction, options);
-    return ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
-}
-
-Result HostDataOpHalMemcpy::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                                          const ExtOptions &options) noexcept
+Result Sdma310P::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                               const ExtOptions &options) noexcept
 {
     if (params.sources == nullptr || params.destinations == nullptr || params.dataSizes == nullptr ||
         params.batchSize == 0) {
@@ -274,7 +417,7 @@ Result HostDataOpHalMemcpy::BatchDataCopy(hybm_batch_copy_params &params, hybm_d
     const bool async = options.stream == nullptr && (options.flags & ASYNC_COPY_FLAG) != 0;
     for (uint32_t i = 0; i < params.batchSize; ++i) {
         hybm_copy_params copy{params.sources[i], params.destinations[i], params.dataSizes[i]};
-        ret = CopyOne(copy, direction, async);
+        ret = CopyOne(copy, direction, async, false);
         if (ret != BM_OK) {
             BM_LOG_ERROR("HAL batch copy failed, rankId:" << rankId_ << " index:" << i << " ret:" << ret);
             return ret;

@@ -32,7 +32,12 @@ constexpr uint64_t HYBM_PARAM_META_IDX_BASE = 8; // 8 * 8B = 64B, aicore cacheli
 constexpr uint32_t HYBM_EXTEND_CONCURRENT = 32;
 constexpr uint32_t HYBM_QUANT_COPY_PARAM_SIZE = 40; // 5 param: src, dest, len, scale, offset
 
-HostDataOpSDMA::HostDataOpSDMA() noexcept {};
+HostDataOpSDMA::HostDataOpSDMA(uint32_t rankId) noexcept
+{
+    if (DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P) {
+        sdma310p_.emplace(rankId);
+    }
+}
 
 HostDataOpSDMA::~HostDataOpSDMA()
 {
@@ -41,6 +46,9 @@ HostDataOpSDMA::~HostDataOpSDMA()
 
 Result HostDataOpSDMA::Initialize() noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->Initialize();
+    }
     if (inited_) {
         return BM_OK;
     }
@@ -77,6 +85,9 @@ Result HostDataOpSDMA::Initialize() noexcept
 
 void HostDataOpSDMA::UnInitialize() noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->UnInitialize();
+    }
     if (!inited_) {
         return;
     }
@@ -92,6 +103,9 @@ void HostDataOpSDMA::UnInitialize() noexcept
 Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                 const ExtOptions &options) noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->DataCopy(params, direction, options);
+    }
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
 
     if (options.flags & ASYNC_COPY_FLAG || options.stream != nullptr) {
@@ -237,6 +251,11 @@ Result HostDataOpSDMA::CopyGD2LH(void *hostAddr, const void *gvaAddr, size_t cou
 Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    if (sdma310p_) {
+        // 正数保留给等待 ID，HAL 原始错误码已在调用处记录。
+        const auto ret = sdma310p_->DataCopy(params, direction, options);
+        return ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
+    }
     Result ret;
     TransformVa(params.src, params.dest, direction);
     switch (direction) {
@@ -325,6 +344,9 @@ Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_di
 
 void HostDataOpSDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->TransformVa(src, dst, direction);
+    }
     uint64_t out;
     if (src != nullptr) {
         out = HybmVaManager::GetInstance().TransformVa(reinterpret_cast<uint64_t>(src), HVM_GVA, HVM_DVA);
@@ -339,6 +361,9 @@ void HostDataOpSDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_directio
 
 Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->Wait();
+    }
     auto hStream = HybmStreamManager::GetThreadHybmStream(HybmGetInitedLogicDeviceId());
     BM_ASSERT_LOG_AND_RETURN(hStream != nullptr, "hStream is nullptr", BM_ERROR);
     return hStream->Synchronize();
@@ -346,6 +371,10 @@ Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 
 void HostDataOpSDMA::CleanUp() noexcept
 {
+    if (sdma310p_) {
+        (void)sdma310p_->Wait();
+        return;
+    }
     HybmStreamManager::DestroyAllThreadHybmStream();
 }
 
@@ -654,6 +683,10 @@ Result HostDataOpSDMA::BatchCopyExtend(hybm_batch_copy_params &params, void *str
 
 Result HostDataOpSDMA::QuantCopy(hybm_quant_copy_params &params) noexcept
 {
+    if (sdma310p_) {
+        BM_LOG_ERROR("310P does not support quant copy");
+        return BM_NOT_SUPPORTED;
+    }
     BM_VALIDATE_RETURN(paramSpace_ != nullptr, "not support quant copy.", BM_ERROR);
     void *st = (params.stream != nullptr) ? params.stream : HybmStreamManager::GetThreadAclStream();
     uint32_t singleBatchMax = HYBM_SINGLE_PARAM_SIZE / HYBM_QUANT_COPY_PARAM_SIZE;
@@ -748,6 +781,9 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
 Result HostDataOpSDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->BatchDataCopy(params, direction, options);
+    }
     auto ret = 0;
     for (uint32_t i = 0; i < params.batchSize; i++) {
         TransformVa(params.sources[i], params.destinations[i], direction);

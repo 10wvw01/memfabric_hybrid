@@ -46,6 +46,8 @@ using halGetIdleVaNodeInRangeFunc = void *(*)(uint64_t va, void *rbtree_queue);
 using halInsertAllocedTreeFunc = int32_t (*)(void *RbtreeNode, void *rbtree_queue);
 using halFreeRbtreeNodeFunc = void (*)(void *RbNode, void *rbtree_queue);
 
+using HalSqMemGetFunc = int (*)(uint32_t, halSqMemGetInput *, halSqMemGetOutput *);
+using HalSqMsgSendFunc = int (*)(uint32_t, halSqMsgInfo *);
 using halSqTaskSendFunc = int (*)(uint32_t, halTaskSendInfo *);
 using halCqReportRecvFunc = int (*)(uint32_t, halReportRecvInfo *);
 using halSqCqAllocateFunc = int (*)(uint32_t, halSqCqInputInfo *, halSqCqOutputInfo *);
@@ -279,6 +281,14 @@ public:
         }
         return pFreeRbtreeNode(RbtreeNode, rbtree_queue);
     }
+
+    static bool HasHwtsQueue() noexcept
+    {
+        return pHalSqMemGet != nullptr && pHalSqMsgSend != nullptr;
+    }
+    // 只有尚未提交且连续槽位不足时才返回此值，调用者可更换空闲流。
+    static constexpr int HWTS_NO_SLOTS = 15; // DRV_ERROR_OUT_OF_CMD_SLOT
+    static Result SubmitHwts(uint32_t deviceId, uint32_t sqId, const void *commands, size_t bytes) noexcept;
 
     static inline int HalSqTaskSend(uint32_t devId, struct halTaskSendInfo *info)
     {
@@ -560,6 +570,8 @@ private:
     static halInsertAllocedTreeFunc pInsertAllocedTree;
     static halFreeRbtreeNodeFunc pFreeRbtreeNode;
 
+    static HalSqMemGetFunc pHalSqMemGet;
+    static HalSqMsgSendFunc pHalSqMsgSend;
     static halSqTaskSendFunc pHalSqTaskSend;
     static halCqReportRecvFunc pHalCqReportRecv;
     static halSqCqAllocateFunc pHalSqCqAllocate;

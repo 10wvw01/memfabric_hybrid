@@ -14,19 +14,13 @@
 #include "hybm_data_op_device_urma.h"
 #include "hybm_data_op_host_shm.h"
 #include "hybm_data_op_host_rdma.h"
-#include "host_data_op_hal_memcpy.h"
 #include "hybm_data_op_factory.h"
-#include "dl_acl_api.h"
 
 namespace ock {
 namespace mf {
 DataOperatorPtr DataOperatorFactory::CreateSdmaDataOperator(uint32_t rankId)
 {
-    auto socType = DlAclApi::GetAscendSocType();
-    if (socType == AscendSocType::ASCEND_310P) {
-        return std::make_shared<HostDataOpHalMemcpy>(rankId);
-    }
-    return std::make_shared<HostDataOpSDMA>();
+    return std::make_shared<HostDataOpSDMA>(rankId);
 }
 
 DataOperatorPtr DataOperatorFactory::CreateDevRdmaDataOperator(uint32_t rankId, const transport::TransManagerPtr &tm)

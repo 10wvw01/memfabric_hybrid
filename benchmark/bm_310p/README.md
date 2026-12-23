@@ -80,9 +80,10 @@ R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对�
 1→2 与 3→0 为跨卡传输。
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
 TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 HAL。
-TP4 跨卡的 pinned Host 拷贝和共享设备地址之间的 D2D 拷贝会使用普通 Host 内存中转。
+TP4 跨卡的 pinned Host 拷贝和批量 D2D 拷贝会使用普通 Host 内存中转。
+同卡设备池之间的单次同步 G2G 在无外部流、无附加标志、长度不超过 UINT32_MAX 且驱动提供队列接口时走 HWTS。
 中转耗时计入测量，带宽仍按业务数据量计算。实现见
-[`HostDataOpHalMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_hal_memcpy.cpp)。
+[`HostDataOpSDMA 的 310P 实现`](../../src/hybm/csrc/data_operation/host/hybm_sdma_310p.cpp)。
 
 ## 计时与重复采集
 

@@ -11,10 +11,10 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM �
 
 ## 目标
 
-- 验证 310P 识别（`ASCEND_310P`）→ `HybmVmmBasedSegment`（HBM 段）→ `HostDataOpHalMemcpy`（拷贝算子）
+- 验证 310P 识别（`ASCEND_310P`）→ `HybmVmmBasedSegment`（HBM 段）→ `HostDataOpSDMA`（拷贝算子）
 - 验证对称 GVA：两进程通过 `halMemAddressReserve` 预留相同的窗口基址，
   `peer_rank_ptr` 纯算术寻址
-- 验证跨 die 的 H2G（host→对端 HBM）、G2H（对端→host）、G2G（对端 HBM→主机中转→本端 HBM）
+- 验证跨 die 的 H2G（host→对端 HBM）、G2H（对端→host）、G2G（对端 HBM→本端 HBM）
 - 验证 DRAM 池 HOST_SHM 复用：H2GH/GH2H 跨 rank 校验
 
 ## 使用能力
@@ -78,8 +78,9 @@ export LD_LIBRARY_PATH=$CANN/aarch64-linux/lib64:/usr/local/Ascend/driver/lib64/
 ## Q&A
 
 - **Q：为何 HBM 池 data_op_type 仍传 SDMA？**
-  310P 上选择 SDMA 后，工厂创建 `HostDataOpHalMemcpy`。共享设备地址的直接 D2D 受驱动限制，
-  因此 G2G 通过 HAL 分块执行 D2H 和 H2D，每个算子最多使用 4 MiB 主机中转内存。
+  310P 和其他 NPU 共用 `HostDataOpSDMA`。本例中同卡双 die 的同步 G2G 由 Host 通过
+  `halSqMemGet` 和 `halSqMsgSend` 提交 HWTS 数据搬运和完成标记。缺少队列接口时沿用 HAL 分块中转。
+  H2G、G2H 继续使用 HAL 拷贝接口。
 - **Q：join 后为什么还要同步一次才开始拷贝？**
   A：join 为动态成员语义——先 join 的 rank 在组内只有一个成员时立即返回，
   peer 的内存在其 join 完成后才完成 import/映射（对称池地址按算术即时可见，但映射就绪需对端 join）。
