@@ -24,7 +24,9 @@ uint32_t queryCount, configCount, sleepCount, nextHead, publishedTail;
 uint64_t clockNowNs, clockStepNs;
 uint32_t clockCalls;
 bool clockFailure;
-int configResult;
+int configResult, queryResult;
+uint64_t stopOnRefresh;
+uint32_t headQueries;
 bool replayHardware;
 SqContext *hardwareContext;
 uint32_t hardwareHead;
@@ -38,8 +40,21 @@ extern "C" int SdmaCapacitySleep(useconds_t)
 extern "C" int32_t SdmaCapacityQuery(uint32_t, void *info)
 {
     ++queryCount;
-    static_cast<HalQueryInfo *>(info)->value[0] = nextHead;
-    return 0;
+    auto *query = static_cast<HalQueryInfo *>(info);
+    query->value[0] = nextHead;
+    if (stopOnRefresh != 0) {
+        if (query->prop == DRV_SQCQ_PROP_SQ_BASE) {
+            query->value[0] = static_cast<uint32_t>(hardwareContext->sqBase);
+            query->value[1] = hardwareContext->sqBase >> 32;
+        } else if (query->prop == DRV_SQCQ_PROP_SQ_DEPTH) {
+            query->value[0] = hardwareContext->sqDepth;
+        } else if (query->prop == DRV_SQCQ_PROP_SQ_TAIL) {
+            query->value[0] = hardwareContext->sqTail;
+        } else if (query->prop == DRV_SQCQ_PROP_SQ_HEAD && ++headQueries == 2) {
+            storeCell(stopOnRefresh, 1);
+        }
+    }
+    return queryResult;
 }
 extern "C" int32_t SdmaCapacityConfig(uint32_t, void *info)
 {
@@ -88,7 +103,9 @@ protected:
         clockCalls = 0;
         clockFailure = false;
         nextHead = 2;
-        configResult = 0;
+        configResult = queryResult = 0;
+        stopOnRefresh = 0;
+        headQueries = 0;
         replayHardware = false;
         hardwareContext = &context;
         hardwareHead = 0;
@@ -179,22 +196,12 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
 TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 {
     nextHead = 0;
-    clockStepNs = 500000000ULL;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), 1363);
+    EXPECT_EQ(submitSqe(&param, &context, sqe), SQ_BUSY);
     EXPECT_EQ(context.sqTail, 7U);
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
-    EXPECT_EQ(queryCount, 129U);
-    EXPECT_EQ(clockCalls, 3U);
-    EXPECT_EQ(sleepCount, 0U);
-}
-
-TEST_F(SdmaSqCapacityTest, ClockFailureStopsFullQueuePolling)
-{
-    nextHead = 0;
-    clockFailure = true;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), 1363);
     EXPECT_EQ(queryCount, 1U);
-    EXPECT_EQ(context.sqTail, 7U);
+    EXPECT_EQ(clockCalls, 0U);
+    EXPECT_EQ(sleepCount, 0U);
 }
 
 TEST_F(SdmaSqCapacityTest, DoorbellFailureDoesNotWriteAnotherDescriptor)
@@ -436,10 +443,9 @@ TEST_F(SdmaDirectionTest, UnfinishedPreviousTransferPreventsStageOverwrite)
     *mail = {param.poolBaseGva + 4096, param.poolBaseGva + param.symSize + 8192, (1ULL << 63) | 4, 0};
     const uint64_t stage = param.resBase + SMEM_SHM_SDMA_RS_STAGE;
     ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
-    clockStepNs = 1000000000ULL;
     storeCell(stage, 99);
-    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), 1366);
-    EXPECT_EQ(clockCalls, 2U);
+    EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), STAGE_BUSY);
+    EXPECT_EQ(clockCalls, 0U);
     EXPECT_EQ(sleepCount, 0U);
     EXPECT_EQ(loadCell(stage), 99U);
     EXPECT_EQ(configCount, 1U);
@@ -477,6 +483,15 @@ protected:
         storeCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_TAIL + queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE, count);
     }
 
+    void PublishWrapped(uint32_t queue, uint32_t count)
+    {
+        Publish(queue, count);
+        scan.heads[queue] = SMEM_SHM_SDMA_RS_STAGE_SLOTS;
+        const uint64_t offset = queue * SMEM_SHM_SDMA_RS_CURSOR_STRIDE;
+        storeCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD + offset, scan.heads[queue]);
+        storeCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_TAIL + offset, scan.heads[queue] + count);
+    }
+
     void PublishNotify(uint32_t queue)
     {
         Publish(queue, 1);
@@ -503,6 +518,138 @@ protected:
         });
     }
 };
+
+TEST_F(SdmaBatchTest, BusyStagePreservesFifoAndLetsOtherQueuesSubmit)
+{
+    const uint64_t seq = SMEM_SHM_SDMA_RS_STAGE_SLOTS;
+    PublishWrapped(0, 2);
+    storeCell(param.resBase + SMEM_SHM_SDMA_RS_QUIET + 8, 2);
+    PublishNotify(1);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 1U);
+    EXPECT_EQ(publishedTail, 2U);
+    EXPECT_EQ(scan.heads[1], 1U);
+    EXPECT_EQ(scan.heads[0], seq);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), seq);
+    EXPECT_EQ(context.result->consumed, 1U);
+
+    storeCell(param.resBase + SMEM_SHM_SDMA_RS_QUIET, 1);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 2U);
+    EXPECT_EQ(scan.heads[0], seq + 2);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), seq + 2);
+    EXPECT_EQ(context.result->consumed, 3U);
+    EXPECT_EQ(scan.stageSlotWait[0].polls, 0U);
+    EXPECT_EQ(scan.stageSlotWait[0].startNs, 0U);
+}
+
+TEST_F(SdmaBatchTest, BlockedQueuesResumeIndependentlyWithoutSpinning)
+{
+    PublishWrapped(0, 1);
+    PublishWrapped(1, 1);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 0U);
+    EXPECT_EQ(reads, scan.count);
+    EXPECT_EQ(queryCount, 0U);
+    EXPECT_EQ(configCount, 0U);
+    EXPECT_EQ(clockCalls, 2U);
+    storeCell(param.resBase + SMEM_SHM_SDMA_RS_QUIET + SMEM_SHM_SDMA_RS_QUIET_STRIDE, 1);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 1U);
+    EXPECT_EQ(scan.heads[0], SMEM_SHM_SDMA_RS_STAGE_SLOTS);
+    EXPECT_EQ(scan.heads[1], SMEM_SHM_SDMA_RS_STAGE_SLOTS + 1);
+    EXPECT_EQ(scan.stageSlotWait[0].polls, 2U);
+    EXPECT_EQ(scan.stageSlotWait[1].polls, 0U);
+}
+
+TEST_F(SdmaBatchTest, StageTimeoutSurvivesProgressOnAnotherQueue)
+{
+    PublishWrapped(0, 1);
+    clockStepNs = 1000000000ULL;
+    for (uint32_t i = 0; i < 64; ++i) {
+        Publish(1, i + 1);
+        nextHead = context.sqTail;
+        ASSERT_EQ(Run(), 0);
+        ASSERT_EQ(batch, 1U);
+        ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
+    }
+    EXPECT_EQ(Run(), 1366);
+    EXPECT_EQ(scan.heads[0], SMEM_SHM_SDMA_RS_STAGE_SLOTS);
+    EXPECT_EQ(context.result->consumed, 64U);
+    EXPECT_EQ(clockCalls, 2U);
+}
+
+TEST_F(SdmaBatchTest, FullSqYieldsAndResumesAtBlockedQueue)
+{
+    Publish(0, 1);
+    Publish(1, 1);
+    Publish(2, 1);
+    context.sqTail = 125;
+    nextHead = 0;
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 1U);
+    EXPECT_EQ(publishedTail, 127U);
+    EXPECT_EQ(scan.next, 1U);
+    EXPECT_EQ(scan.heads[1], 0U);
+    EXPECT_EQ(queryCount, 1U);
+    nextHead = 127;
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 2U);
+    EXPECT_EQ(scan.heads[1], 1U);
+    EXPECT_EQ(scan.heads[2], 1U);
+    EXPECT_EQ(context.result->consumed, 3U);
+    EXPECT_EQ(scan.sqSpaceWait.polls, 0U);
+    EXPECT_EQ(scan.sqSpaceWait.startNs, 0U);
+}
+
+TEST_F(SdmaBatchTest, SharedSqTimeoutSurvivesSchedulerPasses)
+{
+    Publish(0, 1);
+    context.sqTail = 127;
+    nextHead = 0;
+    clockStepNs = 500000000ULL;
+    for (uint32_t i = 0; i < 128; ++i) {
+        ASSERT_EQ(Run(), 0);
+        ASSERT_EQ(batch, 0U);
+    }
+    EXPECT_EQ(Run(), 1360);
+    EXPECT_EQ(queryCount, 129U);
+    EXPECT_EQ(clockCalls, 3U);
+    EXPECT_EQ(context.sqTail, 127U);
+    EXPECT_EQ(scan.heads[0], 0U);
+}
+
+TEST_F(SdmaBatchTest, QueryAndClockFailuresDoNotRetry)
+{
+    Publish(0, 1);
+    context.sqTail = 127;
+    nextHead = 0;
+    queryResult = 1;
+    EXPECT_EQ(Run(), 1360);
+    EXPECT_EQ(clockCalls, 0U);
+    queryResult = 0;
+    clockFailure = true;
+    EXPECT_EQ(Run(), 1360);
+    EXPECT_EQ(clockCalls, 1U);
+    EXPECT_EQ(scan.heads[0], 0U);
+}
+
+TEST_F(SdmaBatchTest, FullSqReturnsToEpochStopCheck)
+{
+    alignas(64) uint64_t stop = 0;
+    param.stopAddr = reinterpret_cast<uint64_t>(&stop);
+    stopOnRefresh = param.stopAddr;
+    param.producerMask = 1;
+    param.epochBudgetS = ock::mf::HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT;
+    context.sqTail = 127;
+    nextHead = 0;
+    clockStepNs = 1000000000ULL;
+    Publish(0, 1);
+    EXPECT_EQ(HybmSdmaOrchEpoch(&param), 0U);
+    EXPECT_EQ(context.result->exitReason, ock::mf::HYBM_SDMA_ORCH_EXIT_STOP);
+    EXPECT_EQ(context.result->consumed, 0U);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+}
 
 TEST_F(SdmaBatchTest, EmptyPassDoesNotSubmitRequests)
 {
