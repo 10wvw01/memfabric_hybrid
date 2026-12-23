@@ -377,6 +377,11 @@ step_vllm_test() {
     # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
     _patch_vllm_ascend_310p_connector
 
+    # 修复 vllm_ascend 的 _configure_memcache_prefix_matching 守卫未覆盖
+    # MooncakeStoreConnector 的问题（导致 find_longest_cache_hit_per_group
+    # 返回裸 int，scheduler.py:701 max(per_group_hits) 抛 TypeError）
+    _patch_vllm_ascend_mooncake_per_group_hits
+
     # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
     _patch_vllm_mooncake_skip_linear_attn
 
@@ -449,6 +454,7 @@ step_ttft_test() {
     _patch_vllm_hybrid_kv
     _patch_vllm_hybrid_attn_backend
     _patch_vllm_ascend_310p_connector
+    _patch_vllm_ascend_mooncake_per_group_hits
     _patch_vllm_mooncake_skip_linear_attn
     _fix_mooncake_store
     _patch_vllm_store_worker
@@ -575,6 +581,24 @@ _patch_vllm_ascend_310p_connector() {
         return 0
     fi
     log "应用 vllm_ascend 310P connector 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_ascend_mooncake_per_group_hits() {
+    # 修复 vllm_ascend 的 _configure_memcache_prefix_matching 守卫未覆盖
+    # MooncakeStoreConnector 的问题
+    # AscendHybridKVCacheCoordinator.find_longest_cache_hit_per_group 返回
+    # (blocks_tuple, hit_length_int) 裸 int，违反上游契约
+    # (blocks_tuple, hits_tuple)。_configure_memcache_prefix_matching 会绑定
+    # 正确的 _find_memcache_prefix_hit_per_group（返回 int 元组），但守卫
+    # kv_connector != "AscendStoreConnector" 排除了 MooncakeStoreConnector，
+    # 导致 scheduler.py:701 max(per_group_hits) 收到裸 int 抛 TypeError。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_ascend_mooncake_per_group_hits.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vllm_ascend mooncake per_group_hits 守卫修复: $patch_script"
     python3 "$patch_script"
 }
 
