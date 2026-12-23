@@ -84,6 +84,20 @@ constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_HEAD = 0x5000;   /* 队列内: 到达�
 constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_SLOTS = 512;     /* 每队列到达深度(戳与邮件同深) */
 constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_STRIDE = 0x5040; /* 队列间距(戳 0x1000+邮件 0x4000+游标行 0x40) */
 
+/* GET 可写普通本地显存或本 rank 的数据区。按剩余长度判断，避免地址加长度回绕。 */
+SMEM_SHM_SDMA_LAYOUT_FN bool SmemShmSdmaGetDstValid(uint64_t dst, uint64_t len, uint64_t poolBase,
+                                                   uint64_t poolEnd, uint64_t ownSeg, uint64_t usable)
+{
+    if (dst < poolBase) {
+        return len <= poolBase - dst;
+    }
+    if (dst >= poolEnd) {
+        return len <= UINT64_MAX - dst;
+    }
+    const uint64_t offset = dst - ownSeg;
+    return dst >= ownSeg && offset < usable && len <= usable - offset;
+}
+
 /* 对端 rank → 本端对端环下标(收发双方共用; peerRank 须 != ownRank 且 < rankSize)。
  * 去自身压缩: 小于本端的对端原样, 大于等于本端的对端前移一位, 恒 < MAX_PEERS。 */
 SMEM_SHM_SDMA_LAYOUT_FN uint32_t SmemShmSdmaPeerRingIdx(uint32_t ownRank, uint32_t peerRank)
