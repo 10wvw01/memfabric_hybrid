@@ -17,6 +17,7 @@
 
 #include "hybm_define.h"
 #include "hybm_logger.h"
+#include "vendor/vendor_api.h"
 #include "dl_hal_api.h"
 
 namespace ock {
@@ -54,6 +55,8 @@ halMemReleaseFunc DlHalApi::pHalMemRelease = nullptr;
 halMemMapFunc DlHalApi::pHalMemMap = nullptr;
 halMemUnmapFunc DlHalApi::pHalMemUnmap = nullptr;
 halMemSetAccessFunc DlHalApi::pHalMemSetAccess = nullptr;
+halMemExportToShareableHandleFunc DlHalApi::pHalMemExportToShareableHandle = nullptr;
+halMemImportFromShareableHandleFunc DlHalApi::pHalMemImportFromShareableHandle = nullptr;
 halMemExportFunc DlHalApi::pHalMemExport = nullptr;
 halMemImportFunc DlHalApi::pHalMemImport = nullptr;
 halMemShareHandleSetAttributeFunc DlHalApi::pHalMemShareHandleSetAttribute = nullptr;
@@ -137,7 +140,8 @@ int DlHalApi::HalMemHostGetDevPointer(void *srcPtr, uint32_t devid, void **dstPt
 
 Result DlHalApi::LoadHybmVmmLibrary(uint32_t gvaVersion)
 {
-    if (gvaVersion != HYBM_GVA_V4) {
+    const bool is310P = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P;
+    if (gvaVersion != HYBM_GVA_V4 && !is310P) {
         BM_LOG_ERROR("driver version is too old, not support vmm, gvaVersion: " << gvaVersion);
         return BM_ERROR;
     }
@@ -149,6 +153,12 @@ Result DlHalApi::LoadHybmVmmLibrary(uint32_t gvaVersion)
     DL_LOAD_SYM(pHalMemMap, halMemMapFunc, halHandle, "halMemMap");
     DL_LOAD_SYM(pHalMemUnmap, halMemUnmapFunc, halHandle, "halMemUnmap");
     DL_LOAD_SYM(pHalMemSetAccess, halMemSetAccessFunc, halHandle, "halMemSetAccess");
+    if (is310P) {
+        DL_LOAD_SYM(pHalMemExportToShareableHandle, halMemExportToShareableHandleFunc, halHandle,
+                    "halMemExportToShareableHandle");
+        DL_LOAD_SYM(pHalMemImportFromShareableHandle, halMemImportFromShareableHandleFunc, halHandle,
+                    "halMemImportFromShareableHandle");
+    }
     DL_LOAD_SYM(pHalMemExport, halMemExportFunc, halHandle, "halMemExportToShareableHandleV2");
     DL_LOAD_SYM(pHalMemImport, halMemImportFunc, halHandle, "halMemImportFromShareableHandleV2");
     DL_LOAD_SYM_OPTIONAL(pHalMemShareHandleSetAttribute, halMemShareHandleSetAttributeFunc, halHandle,
@@ -236,6 +246,8 @@ void DlHalApi::CleanupHalApi()
     pHalMemMap = nullptr;
     pHalMemUnmap = nullptr;
     pHalMemSetAccess = nullptr;
+    pHalMemExportToShareableHandle = nullptr;
+    pHalMemImportFromShareableHandle = nullptr;
     pHalMemExport = nullptr;
     pHalMemImport = nullptr;
     pHalMemGetAllocationGranularity = nullptr;

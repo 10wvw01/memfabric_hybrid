@@ -11,7 +11,6 @@
 */
 
 #include "hybm_common_include.h"
-#include "dl_api.h"
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "hybm_gva.h"
@@ -23,7 +22,7 @@ namespace mf {
 Result GetHalDeviceId(uint32_t userDeviceId, uint32_t &driverDeviceId)
 {
     int32_t logical = -1;
-    auto ret = DlAclApi::RtGetLogicDevIdByUserDevId(static_cast<int32_t>(userDeviceId), &logical);
+    auto ret = VendorApi::Api()->GetLogicDevIdByUserDevId(static_cast<int32_t>(userDeviceId), &logical);
     if (ret != BM_OK || logical < 0) {
         BM_LOG_ERROR("HAL设备编号转换失败 user:" << userDeviceId << " driver:" << logical << " ret:" << ret);
         return BM_DL_FUNCTION_FAILED;
@@ -38,7 +37,7 @@ Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **
     if (usedDdrFallback != nullptr) {
         *usedDdrFallback = false;
     }
-    const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
+    const bool is310P = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P;
     drv_mem_prop prop{MEM_DEV_SIDE, driverDeviceId, 0, MEM_HUGE_PAGE_TYPE, is310P ? MEM_P2P_DDR_TYPE : MEM_HBM_TYPE, 0};
     auto ret = DlHalApi::HalMemCreate(handle, size, &prop, 0);
     // P2P_DDR不足时，普通设备DDR仍可能满足分配，同卡共享可用它继续构建设备池。
@@ -162,7 +161,7 @@ int32_t HybmGetInitedLogicDeviceId()
 
 int32_t HybmModernInitMetaGva(uint32_t driverDeviceId, void **globalMemoryBase, size_t allocSize, void **allocHandle)
 {
-    const bool is310P = DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P;
+    const bool is310P = VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P;
     const uint64_t reserveBase = is310P ? HYBM_DEVICE_META_ADDR : SVM_END_ADDR - GB;
     const size_t reserveSize = is310P ? allocSize : GB;
     void *address = nullptr;
@@ -248,13 +247,8 @@ int32_t hybm_init_hbm_gva(uint16_t deviceId, uint64_t flags, uint64_t &baseAddre
     }
 
     void *globalMemoryBase = nullptr;
-    size_t allocSize = HYBM_DEVICE_INFO_SIZE; // 申请meta空间
-    if (socType == AscendSocType::ASCEND_310P || socType == AscendSocType::ASCEND_950 ||
-        HybmGetGvaVersion() == HYBM_GVA_V4) {
-        ret = HybmModernInitMetaGva(initedLogicDeviceId, &globalMemoryBase, allocSize, allocHandle);
-    } else {
-        ret = HybmLegacyInitMetaGva(&globalMemoryBase, allocSize, flags);
-    }
+    size_t allocSize = HYBM_DEVICE_INFO_SIZE;
+    ret = HybmModernInitMetaGva(initedLogicDeviceId, &globalMemoryBase, allocSize, allocHandle);
     if (ret != BM_OK) {
         BM_LOG_ERROR("hybm init meta gva failed: " << ret);
         return BM_ERROR;

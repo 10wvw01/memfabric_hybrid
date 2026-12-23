@@ -88,6 +88,7 @@ constexpr uint64_t HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE01UL;
 constexpr uint64_t DRAM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE02UL;
 constexpr uint64_t VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE03UL;
 constexpr uint64_t VMM_BASE_DRAM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE04UL;
+// trans 用户注册 slice（HBM/DRAM 共用），介质类型由块内 segmentType 字段区分
 constexpr uint64_t USER_MEM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE05UL;
 constexpr uint64_t ACL_VMM_HBM_SLICE_EXPORT_INFO_MAGIC = 0xAABB1234FFFFEE06UL;
 constexpr uint64_t EXPORT_INFO_VERSION = 0x1UL;
@@ -98,8 +99,7 @@ constexpr uint16_t SEGMENT_TYPE_USER_DEV = 0x2U;
 constexpr uint16_t SEGMENT_TYPE_USER_DRAM = 0x3U;
 constexpr uint16_t SEGMENT_TYPE_DEFAULT = 0x10U;
 constexpr uint16_t SEGMENT_TYPE_OFFSET = 8U;
-constexpr uint16_t UNIFIED_EXCHANGE_SEG_INFO_SIZE =
-    200U; /* all exchange info padding to same size, 192+8 for physicalChipId and deviceUserId */
+constexpr uint16_t UNIFIED_EXCHANGE_SEG_INFO_SIZE = 192U; /* all exchange info padding to same size */
 
 inline bool IsHbmAddr(uint64_t va)
 {
@@ -136,12 +136,7 @@ enum AscendSocType {
     ASCEND_310P,
 };
 
-/* Integer constants for C API consumers that cannot include this enum */
-constexpr int32_t SOC_TYPE_310P = 4;
-
-/* 310P3 Duo: two dies per physical card. deviceId/2 identifies the physical card.
- * dev0/dev1 → card0, dev2/dev3 → card1, etc.
- * Encapsulate the /2 division to avoid magic numbers scattered across the codebase. */
+// 310P3 Duo 的 deviceId/2 是物理卡编号，INFO_TYPE_PHY_CHIP_ID 不能用于区分双 die 所在的卡。
 static inline uint32_t PhysicalCardId(uint32_t deviceId) noexcept
 {
     return deviceId / 2U;
@@ -179,11 +174,7 @@ struct HybmDeviceMeta {
     uint64_t symmetricSize;
     uint64_t qpInfoAddress;
     uint64_t sdmaWorkSpace;
-    /* 310P 协同模式复用本槽: sdmaWorkSpace 承载协同工作区(result/overflow)
-     * ——与 A3 血统的"设备发起 SDMA 工作区"为同一概念, 两机制平台互斥不同时写;
-     * 设备侧统一经 smem_shm_get_sdma_workspace_address() 读取(见 smem_shm_aicore_base_meta.h) */
-    uint64_t physSize;          /* 段物理大小(=建池 localSize; 设备侧邮箱保留区定位) */
-    uint64_t reserved[10];      // 对齐保留槽, 总尺寸 128B 不变
+    uint64_t reserved[11]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
 };
 
 typedef struct {

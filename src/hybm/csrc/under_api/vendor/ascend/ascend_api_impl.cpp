@@ -78,6 +78,19 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pAclrtFree_, aclrtFreeFunc, rtHandle_, "aclrtFree");
     DL_LOAD_SYM(pAclrtMallocHost_, aclrtMallocHostFunc, rtHandle_, "aclrtMallocHost");
     DL_LOAD_SYM(pAclrtFreeHost_, aclrtFreeHostFunc, rtHandle_, "aclrtFreeHost");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMallocPhysical_, aclrtMallocPhysicalFunc, rtHandle_, "aclrtMallocPhysical");
+    DL_LOAD_SYM_OPTIONAL(pAclrtFreePhysical_, aclrtFreePhysicalFunc, rtHandle_, "aclrtFreePhysical");
+    DL_LOAD_SYM_OPTIONAL(pAclrtReserveMemAddress_, aclrtReserveMemAddressFunc, rtHandle_, "aclrtReserveMemAddress");
+    DL_LOAD_SYM_OPTIONAL(pAclrtReleaseMemAddress_, aclrtReleaseMemAddressFunc, rtHandle_, "aclrtReleaseMemAddress");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMapMem_, aclrtMapMemFunc, rtHandle_, "aclrtMapMem");
+    DL_LOAD_SYM_OPTIONAL(pAclrtUnmapMem_, aclrtUnmapMemFunc, rtHandle_, "aclrtUnmapMem");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemSetAccess_, aclrtMemSetAccessFunc, rtHandle_, "aclrtMemSetAccess");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemGetAllocationGranularity_, aclrtMemGetAllocationGranularityFunc, rtHandle_,
+                         "aclrtMemGetAllocationGranularity");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemExportToShareableHandle_, aclrtMemExportToShareableHandleFunc, rtHandle_,
+                         "aclrtMemExportToShareableHandle");
+    DL_LOAD_SYM_OPTIONAL(pAclrtMemImportFromShareableHandle_, aclrtMemImportFromShareableHandleFunc, rtHandle_,
+                         "aclrtMemImportFromShareableHandle");
     DL_LOAD_SYM(pAclrtMemcpy_, aclrtMemcpyFunc, rtHandle_, "aclrtMemcpy");
     DL_LOAD_SYM(pAclrtMemcpyAsync_, aclrtMemcpyAsyncFunc, rtHandle_, "aclrtMemcpyAsync");
     DL_LOAD_SYM(pAclrtMemset_, aclrtMemsetFunc, rtHandle_, "aclrtMemset");
@@ -89,6 +102,10 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pAclrtGetSocName_, aclrtGetSocNameFunc, rtHandle_, "aclrtGetSocName");
     DL_LOAD_SYM(pRtEnableP2P_, rtEnableP2PFunc, rtHandle_, "rtEnableP2P");
     DL_LOAD_SYM(pRtDisableP2P_, rtDisableP2PFunc, rtHandle_, "rtDisableP2P");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDeviceEnablePeerAccess_, aclrtDeviceEnablePeerAccessFunc, rtHandle_,
+                         "aclrtDeviceEnablePeerAccess");
+    DL_LOAD_SYM_OPTIONAL(pAclrtDeviceDisablePeerAccess_, aclrtDeviceDisablePeerAccessFunc, rtHandle_,
+                         "aclrtDeviceDisablePeerAccess");
     DL_LOAD_SYM(pRtMemcpyAsync_, rtMemcpyAsyncFunc, rtHandle_, "rtMemcpyAsyncWithoutCheckKind");
 
     DL_LOAD_SYM_OPTIONAL(pAclrtBinaryLoadFromFile_, aclrtBinaryLoadFromFileFunc, rtHandle_, "aclrtBinaryLoadFromFile");
@@ -103,6 +120,8 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM_OPTIONAL(pAclsysGetVersionStr_, aclsysGetVersionStrFunc, rtHandle_, "aclsysGetVersionStr");
     DL_LOAD_SYM_OPTIONAL(pAclrtGetPhyDevIdByLogicDevId_, aclrtGetPhyDevIdByLogicDevIdFunc, rtHandle_,
                          "aclrtGetPhyDevIdByLogicDevId");
+    DL_LOAD_SYM_OPTIONAL(pAclrtGetLogicDevIdByPhyDevId_, aclrtGetLogicDevIdByPhyDevIdFunc, rtHandle_,
+                         "aclrtGetLogicDevIdByPhyDevId");
     DL_LOAD_SYM(pRtGetLogicDevIdByUserDevId_, rtGetLogicDevIdByUserDevIdFunc, rtHandle_, "rtGetLogicDevIdByUserDevId");
     DL_LOAD_SYM_OPTIONAL(pRtGetP2PStatus_, rtGetP2PStatusFunc, rtHandle_, "rtGetP2PStatus");
     DL_LOAD_SYM_OPTIONAL(pRtGetDevResAddress_, rtGetDevResAddressFunc, rtHandle_, "rtGetDevResAddress");
@@ -158,6 +177,16 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtFree_ = nullptr;
     pAclrtMallocHost_ = nullptr;
     pAclrtFreeHost_ = nullptr;
+    pAclrtMallocPhysical_ = nullptr;
+    pAclrtFreePhysical_ = nullptr;
+    pAclrtReserveMemAddress_ = nullptr;
+    pAclrtReleaseMemAddress_ = nullptr;
+    pAclrtMapMem_ = nullptr;
+    pAclrtUnmapMem_ = nullptr;
+    pAclrtMemSetAccess_ = nullptr;
+    pAclrtMemGetAllocationGranularity_ = nullptr;
+    pAclrtMemExportToShareableHandle_ = nullptr;
+    pAclrtMemImportFromShareableHandle_ = nullptr;
     pAclrtMemcpy_ = nullptr;
     pAclrtMemcpyAsync_ = nullptr;
     pRtMemcpyAsync_ = nullptr;
@@ -170,6 +199,8 @@ void AscendApiImpl::CleanupLibrary()
     pRtSetIpcMemorySuperPodPid_ = nullptr;
     pRtEnableP2P_ = nullptr;
     pRtDisableP2P_ = nullptr;
+    pAclrtDeviceEnablePeerAccess_ = nullptr;
+    pAclrtDeviceDisablePeerAccess_ = nullptr;
     pRtGetP2PStatus_ = nullptr;
     pRtGetDevResAddress_ = nullptr;
     pRtOpenNetService_ = nullptr;
@@ -179,6 +210,7 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtGetVersion_ = nullptr;
     pAclsysGetVersionStr_ = nullptr;
     pAclrtGetPhyDevIdByLogicDevId_ = nullptr;
+    pAclrtGetLogicDevIdByPhyDevId_ = nullptr;
     pRtGetLogicDevIdByUserDevId_ = nullptr;
 
     if (runtimeHandle_ != nullptr) {
@@ -553,6 +585,99 @@ Result AscendApiImpl::FreeHost(void *ptr)
     return pAclrtFreeHost_(ptr);
 }
 
+Result AscendApiImpl::MallocPhysical(void **handle, size_t size, const void *prop, uint64_t flags)
+{
+    if (pAclrtMallocPhysical_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMallocPhysical_(static_cast<aclrtDrvMemHandle *>(handle), size,
+                                 static_cast<const aclrtPhysicalMemProp *>(prop), flags);
+}
+
+Result AscendApiImpl::FreePhysical(void *handle)
+{
+    if (pAclrtFreePhysical_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtFreePhysical_(static_cast<aclrtDrvMemHandle>(handle));
+}
+
+Result AscendApiImpl::ReserveMemAddress(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags)
+{
+    if (pAclrtReserveMemAddress_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtReserveMemAddress_(virPtr, size, alignment, expectPtr, flags);
+}
+
+Result AscendApiImpl::ReleaseMemAddress(void *virPtr)
+{
+    if (pAclrtReleaseMemAddress_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtReleaseMemAddress_(virPtr);
+}
+
+Result AscendApiImpl::MapMem(void *virPtr, size_t size, size_t offset, void *handle, uint64_t flags)
+{
+    if (pAclrtMapMem_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMapMem_(virPtr, size, offset, static_cast<aclrtDrvMemHandle>(handle), flags);
+}
+
+Result AscendApiImpl::UnmapMem(void *virPtr)
+{
+    if (pAclrtUnmapMem_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtUnmapMem_(virPtr);
+}
+
+Result AscendApiImpl::MemSetAccess(void *virPtr, size_t size, void *desc, size_t count)
+{
+    if (pAclrtMemSetAccess_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMemSetAccess_(virPtr, size, static_cast<aclrtMemAccessDesc *>(desc), count);
+}
+
+Result AscendApiImpl::MemGetAllocationGranularity(const void *prop, uint32_t option, size_t *granularity)
+{
+    if (pAclrtMemGetAllocationGranularity_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMemGetAllocationGranularity_(static_cast<const aclrtPhysicalMemProp *>(prop), option, granularity);
+}
+
+Result AscendApiImpl::MemExportToShareableHandle(void *handle, uint32_t handleType, uint64_t flags,
+                                                 uint64_t *shareableHandle)
+{
+    if (pAclrtMemExportToShareableHandle_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMemExportToShareableHandle_(static_cast<aclrtDrvMemHandle>(handle),
+                                             static_cast<aclrtMemHandleType>(handleType), flags, shareableHandle);
+}
+
+Result AscendApiImpl::MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle)
+{
+    if (pAclrtMemImportFromShareableHandle_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtMemImportFromShareableHandle_(shareableHandle, deviceId, static_cast<aclrtDrvMemHandle *>(handle));
+}
+
 Result AscendApiImpl::Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind)
 {
     if (pAclrtMemcpy_ == nullptr) {
@@ -652,6 +777,24 @@ Result AscendApiImpl::DisableP2P(uint32_t devIdDes, uint32_t phyIdSrc)
     return pRtDisableP2P_(devIdDes, phyIdSrc);
 }
 
+Result AscendApiImpl::DeviceEnablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+{
+    if (pAclrtDeviceEnablePeerAccess_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtDeviceEnablePeerAccess_(peerDeviceId, flags);
+}
+
+Result AscendApiImpl::DeviceDisablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+{
+    if (pAclrtDeviceDisablePeerAccess_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtDeviceDisablePeerAccess_(peerDeviceId, flags);
+}
+
 Result AscendApiImpl::GetP2PStatus(uint32_t devId, uint32_t peerDevId, uint32_t &status)
 {
     if (pRtGetP2PStatus_ == nullptr) {
@@ -679,6 +822,10 @@ AscendSocType AscendApiImpl::GetSocName()
     if (name.find("Ascend910_95") != std::string::npos || name.find("Ascend950") != std::string::npos) {
         return ASCEND_950;
     }
+    if (name.find("Ascend310P") != std::string::npos || name.find("Ascend_310P") != std::string::npos)
+    {
+        return ASCEND_310P;
+    }
     return ASCEND_UNKNOWN;
 }
 
@@ -704,6 +851,15 @@ Result AscendApiImpl::GetPhyDevIdByLogicDevId(int32_t logicDevId, int32_t *phyDe
         return BM_UNDER_API_UNLOAD;
     }
     return pAclrtGetPhyDevIdByLogicDevId_(logicDevId, phyDevId);
+}
+
+Result AscendApiImpl::GetLogicDevIdByPhyDevId(int32_t phyDevId, int32_t *logicDevId)
+{
+    if (pAclrtGetLogicDevIdByPhyDevId_ == nullptr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pAclrtGetLogicDevIdByPhyDevId_(phyDevId, logicDevId);
 }
 
 Result AscendApiImpl::GetLogicDevIdByUserDevId(int32_t userDevId, int32_t *logicDevId)

@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include "vendor/vendor_api.h"
+#include "vendor/ascend/acl_rt_def.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "device_urma_transport_manager.h"
 #include "device_rdma_transport_manager.h"
@@ -22,6 +23,7 @@
 #include "hybm.h"
 #include "hybm_ptracer.h"
 #include "hybm_common_include.h"
+#include "mf_env_define.h"
 #include "hybm_vmm_handle_registry.h"
 #include "hybm_gva.h"
 #include "hybm_mem_segment.h"
@@ -30,10 +32,6 @@
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
 #include "dl_api.h"
-#include "vendor/vendor_api.h"
-#include "vendor/ascend/dl_hal_api.h"
-#include "device_urma_transport_manager.h"
-#include "device_rdma_transport_manager.h"
 
 using namespace ock::mf;
 
@@ -45,7 +43,6 @@ int32_t initedDeviceId = -1;
 void *g_allocHandle = nullptr;
 HalVmmBuffer g_metaHalBuffer;
 bool g_metaCleanupPending = false;
-bool g_sdmaInitHeld = false;
 
 std::mutex initMutex;
 } // namespace
@@ -73,36 +70,6 @@ static inline Result hybm_load_library()
     return BM_OK;
 }
 
-// 保持初始化引用，避免实体销毁后再次部署，并在库卸载前释放设备文件和流。
-static void hybm_release_init_sdma()
-{
-    if (g_sdmaInitHeld) {
-        SdmaOrchestrator::GetInstance().Release();
-        g_sdmaInitHeld = false;
-    }
-}
-
-static Result hybm_prepare_init_sdma(uint16_t deviceId, uint64_t flags)
-{
-#if defined(ASCEND_NPU)
-    if (g_sdmaInitHeld || (flags & HYBM_FLAG_INIT_SHMEM_META) == 0 ||
-        VendorApi::Api()->GetSocName() != AscendSocType::ASCEND_310P || SdmaOrchestrator::Disabled()) {
-        return BM_OK;
-    }
-    auto ret = VendorApi::Api()->SetDevice(deviceId);
-    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "set SDMA init device failed, deviceId: " << deviceId);
-    ret = DlRtApi::LoadLibrary();
-    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "load SDMA runtime failed, deviceId: " << deviceId);
-    ret = SdmaOrchestrator::GetInstance().Acquire(deviceId);
-    BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "prepare SDMA during init failed, deviceId: " << deviceId);
-    g_sdmaInitHeld = true;
-#else
-    (void)deviceId;
-    (void)flags;
-#endif
-    return BM_OK;
-}
-
 HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
 {
     std::unique_lock<std::mutex> lockGuard{initMutex};
@@ -117,8 +84,6 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
             return BM_ERROR;
         }
         BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_load_library(), "load library failed");
-        const bool hadSdmaInit = g_sdmaInitHeld;
-        BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_prepare_init_sdma(deviceId, flags), "prepare SHMEM SDMA failed");
         if (g_baseAddr == 0) {
             auto ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
             BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "init shm meta failed");
@@ -165,7 +130,6 @@ HYBM_API void hybm_uninit()
         return;
     }
 
-    hybm_release_init_sdma();
     if (!g_metaCleanupPending) {
         ptracer_uninit();
     }
@@ -301,15 +265,12 @@ HYBM_API int32_t hybm_enable_peer_access(uint32_t localDeviceId, uint32_t peerDe
     if (localDeviceId == peerDeviceId) {
         return 0;
     }
-    /* 310P3 Duo: deviceId/2 identifies the physical card.
-     * dev0/dev1 → card0, dev2/dev3 → card1, etc.
-     * Same card = no P2P needed. */
     if (IsSamePhysicalCard(localDeviceId, peerDeviceId)) {
         BM_LOG_INFO("hybm_enable_peer_access: same card by deviceId/2, local:" << localDeviceId
                                                                                << " peer:" << peerDeviceId);
         return 0;
     }
-    auto ret = DlAclApi::AclrtDeviceEnablePeerAccess(static_cast<int32_t>(peerDeviceId), 0);
+    auto ret = VendorApi::Api()->DeviceEnablePeerAccess(static_cast<int32_t>(peerDeviceId), 0);
     if (ret != 0) {
         BM_LOG_ERROR("hybm_enable_peer_access failed:" << ret << " local:" << localDeviceId
                                                        << " peer:" << peerDeviceId);
@@ -381,7 +342,7 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
     prop.reserve = 0ULL;
 
     size_t granularity = 0;
-    auto ret = DlAclApi::AclrtMemGetAllocationGranularity(&prop, 1U, &granularity);
+    auto ret = VendorApi::Api()->MemGetAllocationGranularity(&prop, 1U, &granularity);
     if (ret != 0 || granularity == 0) {
         BM_LOG_ERROR("AclrtMemGetAllocationGranularity failed, ret:" << ret << " deviceId:" << deviceId);
         return nullptr;
@@ -389,38 +350,38 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
     size_t alignedSize = (size + granularity - 1) & ~(granularity - 1);
 
     aclrtDrvMemHandle handle = nullptr;
-    ret = DlAclApi::AclrtMallocPhysical(&handle, alignedSize, &prop, 0);
+    ret = VendorApi::Api()->MallocPhysical(&handle, alignedSize, &prop, 0);
     if (ret != 0 || handle == nullptr) {
         BM_LOG_ERROR("AclrtMallocPhysical failed, ret:" << ret << " deviceId:" << deviceId << " size:" << alignedSize);
         return nullptr;
     }
 
     void *va = nullptr;
-    ret = DlAclApi::AclrtReserveMemAddress(&va, alignedSize, 0, nullptr, 0);
+    ret = VendorApi::Api()->ReserveMemAddress(&va, alignedSize, 0, nullptr, 0);
     if (ret != 0 || va == nullptr) {
         BM_LOG_ERROR("AclrtReserveMemAddress failed, ret:" << ret << " deviceId:" << deviceId
                                                            << " size:" << alignedSize);
-        DlAclApi::AclrtFreePhysical(handle);
+        VendorApi::Api()->FreePhysical(handle);
         return nullptr;
     }
 
-    ret = DlAclApi::AclrtMapMem(va, alignedSize, 0, handle, 0);
+    ret = VendorApi::Api()->MapMem(va, alignedSize, 0, handle, 0);
     if (ret != 0) {
         BM_LOG_ERROR("AclrtMapMem failed, ret:" << ret << " deviceId:" << deviceId << " va:" << va);
-        DlAclApi::AclrtReleaseMemAddress(va);
-        DlAclApi::AclrtFreePhysical(handle);
+        VendorApi::Api()->ReleaseMemAddress(va);
+        VendorApi::Api()->FreePhysical(handle);
         return nullptr;
     }
 
     aclrtMemAccessDesc localDesc{
         ACL_RT_MEM_ACCESS_FLAGS_READWRITE, {deviceId, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE}, {}};
-    auto localAccessRet = DlAclApi::AclrtMemSetAccess(va, alignedSize, &localDesc, 1);
+    auto localAccessRet = VendorApi::Api()->MemSetAccess(va, alignedSize, &localDesc, 1);
     if (localAccessRet != 0) {
         BM_LOG_ERROR("AclrtMemSetAccess(local) failed, ret:" << localAccessRet << " deviceId:" << deviceId
                                                               << " va:" << va << " size:" << alignedSize);
-        DlAclApi::AclrtUnmapMem(va);
-        DlAclApi::AclrtReleaseMemAddress(va);
-        DlAclApi::AclrtFreePhysical(handle);
+        VendorApi::Api()->UnmapMem(va);
+        VendorApi::Api()->ReleaseMemAddress(va);
+        VendorApi::Api()->FreePhysical(handle);
         return nullptr;
     }
 
@@ -433,7 +394,7 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
         }
         aclrtMemAccessDesc desc{
             ACL_RT_MEM_ACCESS_FLAGS_READWRITE, {d, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE}, {}};
-        auto r = DlAclApi::AclrtMemSetAccess(va, alignedSize, &desc, 1);
+        auto r = VendorApi::Api()->MemSetAccess(va, alignedSize, &desc, 1);
         if (r != 0) {
             BM_LOG_WARN("AclrtMemSetAccess for dev:" << d << " failed:" << r << " (non-fatal, may be set later)");
         }

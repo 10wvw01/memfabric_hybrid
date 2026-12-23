@@ -155,6 +155,57 @@ typedef enum aclrtMemMallocPolicy {
     ACL_MEM_ACCESS_USER_SPACE_READONLY = 0x100000U,
 } aclrtMemMallocPolicy;
 
+using aclrtDrvMemHandle = void *;
+
+enum class aclrtMemAttr : uint32_t
+{
+    ACL_DDR_MEM,
+    ACL_HBM_MEM,
+    ACL_DDR_MEM_HUGE,
+    ACL_DDR_MEM_NORMAL,
+    ACL_HBM_MEM_HUGE,
+    ACL_HBM_MEM_NORMAL,
+    ACL_DDR_MEM_P2P_HUGE,
+    ACL_DDR_MEM_P2P_NORMAL,
+    ACL_HBM_MEM_P2P_HUGE,
+    ACL_HBM_MEM_P2P_NORMAL,
+    ACL_HBM_MEM_HUGE1G,
+    ACL_HBM_MEM_P2P_HUGE1G,
+    ACL_MEM_NORMAL,
+    ACL_MEM_HUGE,
+    ACL_MEM_HUGE1G,
+    ACL_MEM_P2P_NORMAL,
+    ACL_MEM_P2P_HUGE,
+    ACL_MEM_P2P_HUGE1G,
+};
+
+enum class aclrtMemHandleType : uint32_t
+{
+    ACL_MEM_HANDLE_TYPE_NONE = 0,
+    ACL_MEM_HANDLE_TYPE_POSIX = 2,
+};
+
+constexpr uint64_t ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION = 1ULL;
+constexpr uint32_t ACL_RT_MEM_ACCESS_FLAGS_READWRITE = 0x3U;
+constexpr uint32_t ACL_MEM_ALLOCATION_TYPE_PINNED = 0U;
+constexpr int32_t ACL_ERROR_RT_DRV_INTERNAL_ERROR = 507899;
+
+struct aclrtPhysicalMemProp
+{
+    aclrtMemHandleType handleType;
+    uint32_t allocationType;
+    uint32_t memAttr;
+    aclrtMemLocation location;
+    uint64_t reserve;
+};
+
+struct aclrtMemAccessDesc
+{
+    uint32_t flags;
+    aclrtMemLocation location;
+    uint8_t rsv[12];
+};
+
 constexpr uint64_t ACL_NOTIFY_FLAG_DEVICE_ONLY = 0x00000001U;
 
 } // namespace mf

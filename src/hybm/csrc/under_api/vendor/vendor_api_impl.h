@@ -190,6 +190,48 @@ public:
         return BM_UNDER_API_UNLOAD;
     }
 
+    virtual Result MallocPhysical(void **handle, size_t size, const void *prop, uint64_t flags)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result FreePhysical(void *handle)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result ReserveMemAddress(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result ReleaseMemAddress(void *virPtr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result MapMem(void *virPtr, size_t size, size_t offset, void *handle, uint64_t flags)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result UnmapMem(void *virPtr)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result MemSetAccess(void *virPtr, size_t size, void *desc, size_t count)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result MemGetAllocationGranularity(const void *prop, uint32_t option, size_t *granularity)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result MemExportToShareableHandle(void *handle, uint32_t handleType, uint64_t flags,
+                                              uint64_t *shareableHandle)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+
     virtual Result Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind)
     {
         if (kind != ACL_MEMCPY_HOST_TO_HOST || count > destMax) {
@@ -246,6 +288,14 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
+    virtual Result DeviceEnablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result DeviceDisablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
     virtual Result GetP2PStatus(uint32_t devId, uint32_t peerDevId, uint32_t &status)
     {
         return BM_UNDER_API_UNLOAD;
@@ -264,6 +314,10 @@ public:
         return BM_UNDER_API_UNLOAD;
     }
     virtual Result GetPhyDevIdByLogicDevId(int32_t logicDevId, int32_t *phyDevId)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result GetLogicDevIdByPhyDevId(int32_t phyDevId, int32_t *logicDevId)
     {
         return BM_UNDER_API_UNLOAD;
     }

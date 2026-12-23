@@ -82,6 +82,8 @@ typedef struct {
 using aclrtSetDeviceFunc = int32_t (*)(int32_t);
 using aclrtResetDeviceFunc = int32_t (*)(int32_t);
 using aclrtGetDeviceFunc = int32_t (*)(int32_t *);
+using aclrtDeviceEnablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
+using aclrtDeviceDisablePeerAccessFunc = int32_t (*)(int32_t, uint32_t);
 using aclrtGetDeviceCountFunc = int32_t (*)(uint32_t *);
 using rtDeviceGetBareTgidFunc = int32_t (*)(uint32_t *);
 using rtGetDeviceInfoFunc = int32_t (*)(uint32_t, int32_t, int32_t, int64_t *val);
@@ -111,6 +113,16 @@ using aclrtMallocFunc = int32_t (*)(void **, size_t, uint32_t);
 using aclrtFreeFunc = int (*)(void *);
 using aclrtMallocHostFunc = int32_t (*)(void **, size_t);
 using aclrtFreeHostFunc = int (*)(void *);
+using aclrtMallocPhysicalFunc = int32_t (*)(aclrtDrvMemHandle *, size_t, const aclrtPhysicalMemProp *, uint64_t);
+using aclrtFreePhysicalFunc = int32_t (*)(aclrtDrvMemHandle);
+using aclrtReserveMemAddressFunc = int32_t (*)(void **, size_t, size_t, void *, uint64_t);
+using aclrtReleaseMemAddressFunc = int32_t (*)(void *);
+using aclrtMapMemFunc = int32_t (*)(void *, size_t, size_t, aclrtDrvMemHandle, uint64_t);
+using aclrtUnmapMemFunc = int32_t (*)(void *);
+using aclrtMemSetAccessFunc = int32_t (*)(void *, size_t, aclrtMemAccessDesc *, size_t);
+using aclrtMemGetAllocationGranularityFunc = int32_t (*)(const aclrtPhysicalMemProp *, uint32_t, size_t *);
+using aclrtMemExportToShareableHandleFunc = int32_t (*)(aclrtDrvMemHandle, aclrtMemHandleType, uint64_t, uint64_t *);
+using aclrtMemImportFromShareableHandleFunc = int32_t (*)(uint64_t, int32_t, aclrtDrvMemHandle *);
 using aclrtMemcpyFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t);
 using aclrtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
 using rtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
@@ -133,6 +145,7 @@ using aclrtGetSocNameFunc = const char *(*)();
 using aclrtGetVersionFunc = int32_t (*)(int32_t *, int32_t *, int32_t *);
 using aclsysGetVersionStrFunc = int32_t (*)(char *, char *);
 using aclrtGetPhyDevIdByLogicDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
+using aclrtGetLogicDevIdByPhyDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
 using rtGetLogicDevIdByUserDevIdFunc = int32_t (*)(const int32_t, int32_t *const);
 
 class AscendApiImpl : public VendorApiImpl {
@@ -185,6 +198,17 @@ public:
     Result Free(void *ptr) override;
     Result MallocHost(void **ptr, size_t size) override;
     Result FreeHost(void *ptr) override;
+    Result MallocPhysical(void **handle, size_t size, const void *prop, uint64_t flags) override;
+    Result FreePhysical(void *handle) override;
+    Result ReserveMemAddress(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags) override;
+    Result ReleaseMemAddress(void *virPtr) override;
+    Result MapMem(void *virPtr, size_t size, size_t offset, void *handle, uint64_t flags) override;
+    Result UnmapMem(void *virPtr) override;
+    Result MemSetAccess(void *virPtr, size_t size, void *desc, size_t count) override;
+    Result MemGetAllocationGranularity(const void *prop, uint32_t option, size_t *granularity) override;
+    Result MemExportToShareableHandle(void *handle, uint32_t handleType, uint64_t flags,
+                                      uint64_t *shareableHandle) override;
+    Result MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle) override;
     Result Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind) override;
     Result MemcpyAsync(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind, void *stream) override;
     Result MemcpyAsyncWithoutCheckKind(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind,
@@ -201,12 +225,15 @@ public:
 
     Result EnableP2P(uint32_t devIdDes, uint32_t phyIdSrc, uint32_t flag) override;
     Result DisableP2P(uint32_t devIdDes, uint32_t phyIdSrc) override;
+    Result DeviceEnablePeerAccess(int32_t peerDeviceId, uint32_t flags) override;
+    Result DeviceDisablePeerAccess(int32_t peerDeviceId, uint32_t flags) override;
     Result GetP2PStatus(uint32_t devId, uint32_t peerDevId, uint32_t &status) override;
 
     AscendSocType GetSocName() override;
     Result GetVersion(int32_t *major, int32_t *minor, int32_t *patch) override;
     Result GetSysVersionStr(char *pkgName, char *versionStr) override;
     Result GetPhyDevIdByLogicDevId(int32_t logicDevId, int32_t *phyDevId) override;
+    Result GetLogicDevIdByPhyDevId(int32_t phyDevId, int32_t *logicDevId) override;
     Result GetLogicDevIdByUserDevId(int32_t userDevId, int32_t *logicDevId) override;
 
 private:
@@ -250,6 +277,16 @@ private:
     aclrtFreeFunc pAclrtFree_ = nullptr;
     aclrtMallocHostFunc pAclrtMallocHost_ = nullptr;
     aclrtFreeHostFunc pAclrtFreeHost_ = nullptr;
+    aclrtMallocPhysicalFunc pAclrtMallocPhysical_ = nullptr;
+    aclrtFreePhysicalFunc pAclrtFreePhysical_ = nullptr;
+    aclrtReserveMemAddressFunc pAclrtReserveMemAddress_ = nullptr;
+    aclrtReleaseMemAddressFunc pAclrtReleaseMemAddress_ = nullptr;
+    aclrtMapMemFunc pAclrtMapMem_ = nullptr;
+    aclrtUnmapMemFunc pAclrtUnmapMem_ = nullptr;
+    aclrtMemSetAccessFunc pAclrtMemSetAccess_ = nullptr;
+    aclrtMemGetAllocationGranularityFunc pAclrtMemGetAllocationGranularity_ = nullptr;
+    aclrtMemExportToShareableHandleFunc pAclrtMemExportToShareableHandle_ = nullptr;
+    aclrtMemImportFromShareableHandleFunc pAclrtMemImportFromShareableHandle_ = nullptr;
     aclrtMemcpyFunc pAclrtMemcpy_ = nullptr;
     aclrtMemcpyAsyncFunc pAclrtMemcpyAsync_ = nullptr;
     rtMemcpyAsyncFunc pRtMemcpyAsync_ = nullptr;
@@ -262,6 +299,8 @@ private:
     rtSetIpcMemorySuperPodPidFunc pRtSetIpcMemorySuperPodPid_ = nullptr;
     rtEnableP2PFunc pRtEnableP2P_ = nullptr;
     rtDisableP2PFunc pRtDisableP2P_ = nullptr;
+    aclrtDeviceEnablePeerAccessFunc pAclrtDeviceEnablePeerAccess_ = nullptr;
+    aclrtDeviceDisablePeerAccessFunc pAclrtDeviceDisablePeerAccess_ = nullptr;
     rtGetP2PStatusFunc pRtGetP2PStatus_ = nullptr;
     rtGetDevResAddressFunc pRtGetDevResAddress_ = nullptr;
     rtOpenNetServiceFunc pRtOpenNetService_ = nullptr;
@@ -271,6 +310,7 @@ private:
     aclrtGetVersionFunc pAclrtGetVersion_ = nullptr;
     aclsysGetVersionStrFunc pAclsysGetVersionStr_ = nullptr;
     aclrtGetPhyDevIdByLogicDevIdFunc pAclrtGetPhyDevIdByLogicDevId_ = nullptr;
+    aclrtGetLogicDevIdByPhyDevIdFunc pAclrtGetLogicDevIdByPhyDevId_ = nullptr;
     rtGetLogicDevIdByUserDevIdFunc pRtGetLogicDevIdByUserDevId_ = nullptr;
 };
 
