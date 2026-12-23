@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # Copyright: (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""310P Duo 单卡双 die 2-rank HBM+DRAM 双池示例(Python 版, 需 memfabric_hybrid wheel)
+"""310P Duo 单卡双 die 2-rank HBM/DRAM 分池验证(Python 版, 需 memfabric_hybrid wheel)
 
 与 06/03 号示例不同点:
 - 仅适用于 Atlas 300I Duo(Ascend310P3), HBM 池走 310P 专用 HAL VMM 链路
   (HAL物理内存与64位共享句柄、本端导入和映射，aclrtMemcpyAsync D2D搬运)
 - world_size=2 固定映射 dev0/dev1(同一张卡的两个 die)
-- 双池: HBM 池(SDMA op 位) + DRAM 池(HOST_SHM), 两个独立 entity
+- 分别运行 hbm 和 dram 两个独立进程组，每个进程只创建并 Join 一个池
 """
 
 import os
+import sys
 import multiprocessing as mp
 
 import torch
@@ -22,14 +23,14 @@ STORE_URL = "tcp://127.0.0.1:8576"
 WORLD_SIZE = 2
 RANK_DEV = {0: 0, 1: 1}  # rank0=dev0, rank1=dev1(同卡 die 对)
 HBM_POOL_SIZE = 32 * 1024 * 1024
-DRAM_POOL_SIZE = 32 * 1024 * 1024
+DRAM_POOL_SIZE = 16 * 1024 * 1024
 TEST_LEN = 8 * 1024 * 1024
 JOIN_TIMEOUT = 120  # 秒, 对齐 BmConfig 默认 init_timeout
 TAG_HBM = 0x5A5AA5A500000000
 TAG_DRAM = 0xA55A5AA500000000
 
 
-def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
+def _rank_main(rank: int, pool_type: str, joined: mp.Barrier, written: mp.Barrier):
     dev = RANK_DEV[rank]
     mf.initialize()
     cfg = bm.BmConfig()
@@ -38,43 +39,42 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     cfg.start_store = rank == 0
     bm.initialize(STORE_URL, WORLD_SIZE, dev, cfg)
 
-    # HBM 池: SDMA op 位 -> 310P 上自动路由到 HAL VMM 段 + aclrtMemcpy 算子
-    hbm = bm.create2(
-        id=0,
-        local_dram_size=0,
-        max_dram_size=0,
-        local_hbm_size=HBM_POOL_SIZE,
-        max_hbm_size=HBM_POOL_SIZE,
-        data_op_type=bm.BmDataOpType.SDMA,
-    )
-    assert hbm.join() == 0, "HBM join failed"
-    own_hbm = hbm.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
-    peer_hbm = hbm.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
+    if pool_type == "hbm":
+        pool = bm.create2(
+            id=0,
+            local_dram_size=0,
+            max_dram_size=0,
+            local_hbm_size=HBM_POOL_SIZE,
+            max_hbm_size=HBM_POOL_SIZE,
+            data_op_type=bm.BmDataOpType.SDMA,
+        )
+        mem_type = bm.BmMemType.DEVICE
+        tag = TAG_HBM
+    else:
+        pool = bm.create2(
+            id=1,
+            local_dram_size=DRAM_POOL_SIZE,
+            max_dram_size=DRAM_POOL_SIZE,
+            local_hbm_size=0,
+            max_hbm_size=0,
+            data_op_type=bm.BmDataOpType.HOST_SHM,
+        )
+        mem_type = bm.BmMemType.HOST
+        tag = TAG_DRAM
 
-    # DRAM 池: HOST_SHM(同节点共享内存, 纯 POSIX 链路)
-    dram = bm.create2(
-        id=1,
-        local_dram_size=DRAM_POOL_SIZE,
-        max_dram_size=DRAM_POOL_SIZE,
-        local_hbm_size=0,
-        max_hbm_size=0,
-        data_op_type=bm.BmDataOpType.HOST_SHM,
-    )
-    assert dram.join() == 0, "DRAM join failed"
-    own_dram = dram.peer_rank_ptr(rank, bm.BmMemType.HOST)
-    peer_dram = dram.peer_rank_ptr(1 - rank, bm.BmMemType.HOST)
+    assert pool.join() == 0, f"{pool_type} join failed"
+    own = pool.peer_rank_ptr(rank, mem_type)
+    peer = pool.peer_rank_ptr(1 - rank, mem_type)
 
     # join 为动态成员语义: 先 join 者需等后 join 者完成 join 且增量导入生效后,
     # 对端池地址才在本端 allocatedMap_ 中(否则 copy_data 方向校验失败)
     joined.wait(timeout=JOIN_TIMEOUT)
-    _phase_check(hbm, own_hbm, peer_hbm, TAG_HBM, rank, written, "HBM")
-    _phase_check(dram, own_dram, peer_dram, TAG_DRAM, rank, written, "DRAM")
+    _phase_check(pool, own, peer, tag, rank, written, pool_type)
 
-    dram.destroy()
-    hbm.destroy()
+    pool.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
-    print(f"[rank{rank}] 07_310p_die_pair_pool phases ok")
+    print(f"[rank{rank}] 07_310p_die_pair_pool {pool_type} phases ok")
 
 
 def _phase_check(handle, own_gva, peer_gva, tag, rank, written, label):
@@ -100,17 +100,20 @@ def _phase_check(handle, own_gva, peer_gva, tag, rank, written, label):
 
 
 def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ("hbm", "dram"):
+        raise SystemExit(f"usage: {sys.argv[0]} <hbm|dram>")
+    pool_type = sys.argv[1]
     ctx = mp.get_context("spawn")
     # Barrier 须由父进程创建并经 Process args 传递, 在子进程内各自创建不是共享对象
     joined = ctx.Barrier(WORLD_SIZE)
     written = ctx.Barrier(WORLD_SIZE)
-    procs = [ctx.Process(target=_rank_main, args=(r, joined, written)) for r in range(WORLD_SIZE)]
+    procs = [ctx.Process(target=_rank_main, args=(r, pool_type, joined, written)) for r in range(WORLD_SIZE)]
     for p in procs:
         p.start()
     for p in procs:
         p.join()
     assert all(p.exitcode == 0 for p in procs), "rank process failed"
-    print("07_310p_die_pair_pool ok")
+    print(f"07_310p_die_pair_pool {pool_type} ok")
 
 
 if __name__ == "__main__":
