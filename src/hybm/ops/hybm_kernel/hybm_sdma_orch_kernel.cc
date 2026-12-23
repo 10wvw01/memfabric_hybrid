@@ -260,12 +260,9 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
     return available() >= count ? 0 : SQ_BUSY;
 }
 
-int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8_t sqe[kSqeSize])
+// 只有当前 AICPU 写 SQ，整组预留到写完期间不会有其他生产者占用槽位。
+void WriteReservedSqe(SqContext *c, const uint8_t sqe[kSqeSize])
 {
-    const int32_t ret = reserveSqeSpace(p, c, 1);
-    if (ret != 0) {
-        return ret;
-    }
     volatile uint8_t *slot = reinterpret_cast<volatile uint8_t *>(c->sqBase) +
                              static_cast<uint64_t>(c->sqTail) * kSqeSize;
     const volatile uint64_t *src = reinterpret_cast<const volatile uint64_t *>(sqe);
@@ -281,7 +278,6 @@ int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8
     // 每条 SQE 先发出缓存写回，敲铃前由 flushBatchDoorbell 统一等待写回完成。
     c->sqTail = (c->sqTail + 1) % c->sqDepth;
     c->pendingDoorbell = true;
-    return 0;
 }
 
 // HAL 单属性查询(弱符号缺失返回 9xx 段错误码; v0/v1 可空出参)
@@ -397,49 +393,47 @@ void dbgLogMail(const ock::mf::HybmSdmaOrchParam *p, uint64_t seq, const ock::mf
 #endif
 
 // 数据传输与本端完成按 SQ FIFO 顺序执行。
-int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid, uint16_t taskId,
+int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid, uint64_t seq,
                       const ock::mf::HybmSdmaReqMail &mail, uint64_t stageSlot, uint64_t quietStampSlot,
-                      uint8_t sqeOpcode, uint64_t signalDst = 0)
+                      uint8_t sqeOpcode, uint64_t signalDst = 0, uint64_t signalValue = 0)
 {
     const uint16_t streamId = static_cast<uint16_t>(ctx->streamId);
     uint8_t sqe[kSqeSize];
     // 整组预留，包含尾值回绕为零时的占位描述符。
     const uint32_t descriptors = (mail.len ? 1U : 0U) + (signalDst ? 1U : 0U) + 1U;
-    const uint32_t count = ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) ? descriptors + 1 : descriptors;
-    if (reserveSqeSpace(p, ctx, count) != 0) {
-        return K_SDMA_SQ_SPACE_ERROR;
+    const bool needsPad = (ctx->sqTail + descriptors) % ctx->sqDepth == 0;
+    const int32_t spaceRet = reserveSqeSpace(p, ctx, descriptors + (needsPad ? 1U : 0U));
+    if (spaceRet != 0) {
+        return spaceRet == SQ_BUSY ? SQ_BUSY : K_SDMA_SQ_SPACE_ERROR;
     }
-    // 固件将 doorbell 尾值 0 当作空环；插入自拷贝占位使提交尾值非零。
-    if ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) {
+    // 空间不足时保留原槽内容。完成戳使用完整序号，只有硬件任务 ID 截断到 16 位。
+    auto *st = reinterpret_cast<uint64_t *>(stageSlot);
+    if (signalDst) {
+        st[1] = signalValue;
+    }
+    st[0] = seq + 1;
+    cacheFlushLine(stageSlot & ~static_cast<uintptr_t>(63));
+    const uint16_t taskId = static_cast<uint16_t>(seq);
+    if (needsPad) {
         const uint64_t scratch = p->resultAddr + ock::mf::HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF;
         buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + descriptors),
                           scratch, scratch, 8,
                           p->devId, p->overflowAddr, ssid);
-        int32_t padRet = submitSqe(p, ctx, sqe);
-        if (padRet != 0) {
-            return 1365; // 错误码: 占位 SQE 入环失败
-        }
+        WriteReservedSqe(ctx, sqe);
     }
     if (mail.len) {
         buildStarsSdmaSqe(sqe, streamId, taskId, mail.src, mail.dst, static_cast<uint32_t>(mail.len), p->devId,
                           p->overflowAddr, ssid, sqeOpcode);
-        int32_t r = submitSqe(p, ctx, sqe);
-        if (r != 0) {
-            return K_SDMA_SQ_SPACE_ERROR; // 错误码: SQ 持续满/查询失败
-        }
+        WriteReservedSqe(ctx, sqe);
     }
     if (signalDst) {
         buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + (mail.len ? 1 : 0)),
                           stageSlot + 8, signalDst, 8, p->devId, p->overflowAddr, ssid);
-        if (submitSqe(p, ctx, sqe) != 0) {
-            return 1362;
-        }
+        WriteReservedSqe(ctx, sqe);
     }
     buildStarsSdmaSqe(sqe, streamId, static_cast<uint16_t>(taskId + descriptors - 1), stageSlot, quietStampSlot, 8,
                       p->devId, p->overflowAddr, ssid); // ③ 完成戳(源=同一暂存槽首, FIFO 序即全部到)
-    if (submitSqe(p, ctx, sqe) != 0) {
-        return 1362; // 错误码: 完成戳失败
-    }
+    WriteReservedSqe(ctx, sqe);
     return 0;
 }
 
@@ -553,23 +547,13 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     if (stageRet != 0) {
         return stageRet;
     }
-    const uint32_t descriptors = (mail.len ? 1U : 0U) + (hasSignal ? 1U : 0U) + 1U;
-    const uint32_t count = (ctx->sqTail + descriptors) % ctx->sqDepth == 0 ? descriptors + 1 : descriptors;
-    const int32_t spaceRet = reserveSqeSpace(p, ctx, count);
-    if (spaceRet != 0) {
-        return spaceRet == SQ_BUSY ? SQ_BUSY : K_SDMA_SQ_SPACE_ERROR;
-    }
-    uint64_t *st = reinterpret_cast<uint64_t *>(stageSlot);
-    if (hasSignal) { st[1] = signalValue; }
-    st[0] = seq + 1; // 戳值(1 基; 0 保留为"空", 区分序号 0 与未写入槽位)，供完成描述符读取
-    cacheFlushLine(stageSlot & ~static_cast<uintptr_t>(63)); // 32B 对齐单行, 刷出(SQE 可读)
     const uint64_t quietStamp = p->resBase + SMEM_SHM_SDMA_RS_QUIET + queueIdx * SMEM_SHM_SDMA_RS_QUIET_STRIDE +
                                 (seq % SMEM_SHM_SDMA_RS_QUIET_SLOTS) * 8; // 本端完成戳槽(队列内)
 #ifdef MF_SDMA_DBG_MAIL
     const uint64_t tailBefore = ctx->sqTail;
 #endif
-    auto ret =
-        issueMailSqes(p, ctx, ssid, static_cast<uint16_t>(seq), mail, stageSlot, quietStamp, sqeOpcode, signalDst);
+    const int32_t ret =
+        issueMailSqes(p, ctx, ssid, seq, mail, stageSlot, quietStamp, sqeOpcode, signalDst, signalValue);
     if (ret != 0) {
         return ret;
     }

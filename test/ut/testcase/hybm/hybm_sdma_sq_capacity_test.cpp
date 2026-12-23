@@ -95,6 +95,8 @@ protected:
     ock::mf::HybmSdmaOrchParam param{};
     SqContext context{};
     alignas(8) uint8_t sqe[kSqeSize]{};
+    alignas(64) uint64_t stageWords[2]{};
+    const uint64_t stageAddr = reinterpret_cast<uint64_t>(stageWords);
     void SetUp() override
     {
         queryCount = configCount = sleepCount = 0;
@@ -172,7 +174,8 @@ TEST_F(SdmaSqCapacityTest, ResidentPollingDoesNotRequireClockOrHeartbeat)
 
 TEST_F(SdmaSqCapacityTest, FullQueuePublishesPendingTasksAndRefreshesHead)
 {
-    EXPECT_EQ(submitSqe(&param, &context, sqe), 0);
+    ASSERT_EQ(reserveSqeSpace(&param, &context, 1), 0);
+    WriteReservedSqe(&context, sqe);
     EXPECT_EQ(configCount, 1U);
     EXPECT_EQ(queryCount, 1U);
     EXPECT_EQ(clockCalls, 0U);
@@ -187,7 +190,8 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
     context.sqTail = 1;
     context.sqHead = 2;
     nextHead = 4;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), 0);
+    ASSERT_EQ(reserveSqeSpace(&param, &context, 1), 0);
+    WriteReservedSqe(&context, sqe);
     EXPECT_EQ(configCount, 1U);
     EXPECT_EQ(queryCount, 1U);
     EXPECT_EQ(context.sqHead, 4U);
@@ -196,7 +200,7 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
 TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 {
     nextHead = 0;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), SQ_BUSY);
+    EXPECT_EQ(reserveSqeSpace(&param, &context, 1), SQ_BUSY);
     EXPECT_EQ(context.sqTail, 7U);
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
     EXPECT_EQ(queryCount, 1U);
@@ -207,7 +211,7 @@ TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 TEST_F(SdmaSqCapacityTest, DoorbellFailureDoesNotWriteAnotherDescriptor)
 {
     configResult = 1;
-    EXPECT_NE(submitSqe(&param, &context, sqe), 0);
+    EXPECT_NE(reserveSqeSpace(&param, &context, 1), 0);
     EXPECT_EQ(context.sqTail, 7U);
     EXPECT_EQ(ring[7 * kSqeSize], 0xA5);
 }
@@ -243,7 +247,8 @@ TEST_F(SdmaSqCapacityTest, FailedFlushKeepsDescriptorsPendingForRetry)
 TEST_F(SdmaSqCapacityTest, QueueWithSpaceDoesNotPublishEarly)
 {
     context.sqTail = 6;
-    EXPECT_EQ(submitSqe(&param, &context, sqe), 0);
+    ASSERT_EQ(reserveSqeSpace(&param, &context, 1), 0);
+    WriteReservedSqe(&context, sqe);
     EXPECT_EQ(configCount, 0U);
     EXPECT_EQ(queryCount, 0U);
     EXPECT_EQ(context.sqTail, 7U);
@@ -254,7 +259,7 @@ TEST_F(SdmaSqCapacityTest, WholeTransferReservesSpaceBeforeWritingDescriptors)
     context.sqTail = 6;
     nextHead = 6;
     ock::mf::HybmSdmaReqMail mail{0, 0, 4, 0};
-    EXPECT_EQ(issueMailSqes(&param, &context, 0, 0, mail, 0, 0, 0), 0);
+    EXPECT_EQ(issueMailSqes(&param, &context, 0, 0, mail, stageAddr, 0, 0), 0);
     EXPECT_EQ(configCount, 1U);
     EXPECT_EQ(publishedTail, 6U);
     EXPECT_EQ(queryCount, 1U);
@@ -268,7 +273,7 @@ TEST_F(SdmaSqCapacityTest, PendingTransfersSurviveQueueWrap)
     for (uint16_t task = 0; task < 6; ++task)
         std::memcpy(ring.data() + task * kSqeSize + 6, &task, 2);
     ock::mf::HybmSdmaReqMail mail{0, 0, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 10, mail, 0, 0, 0), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, 10, mail, stageAddr, 0, 0), 0);
     ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
     EXPECT_EQ(executedTasks, (std::vector<uint16_t>{0, 1, 2, 3, 4, 5, 12, 10, 11}));
 }
@@ -412,7 +417,7 @@ TEST_F(SdmaSqCapacityTest, TransferPairPadsZeroTailAndKeepsCompletionLast)
     context.sqTail = 6;
     context.sqHead = 5;
     ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, 0x3000, 0x4000, 0), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, stageAddr, 0x4000, 0), 0);
     EXPECT_EQ(context.sqTail, 1U);
     uint64_t target = 0;
     std::memcpy(&target, ring.data() + 40, 8);
@@ -425,7 +430,7 @@ TEST_F(SdmaDirectionTest, CompletedTransferAllowsImmediateStageReuse)
     auto *mail = reinterpret_cast<ock::mf::HybmSdmaReqMail *>(param.resBase + SMEM_SHM_SDMA_RS_REQ_RING +
         (seq % SMEM_SHM_SDMA_RS_REQ_SLOTS) * sizeof(ock::mf::HybmSdmaReqMail));
     *mail = {param.poolBaseGva + 4096, param.poolBaseGva + param.symSize + 8192, (1ULL << 63) | 4, 0};
-    ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
+    WriteReservedSqe(&context, sqe);
     storeCell(param.resBase + SMEM_SHM_SDMA_RS_QUIET, 1);
     ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, seq), 0);
     EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_STAGE), seq + 1);
@@ -442,7 +447,7 @@ TEST_F(SdmaDirectionTest, UnfinishedPreviousTransferPreventsStageOverwrite)
         (seq % SMEM_SHM_SDMA_RS_REQ_SLOTS) * sizeof(ock::mf::HybmSdmaReqMail));
     *mail = {param.poolBaseGva + 4096, param.poolBaseGva + param.symSize + 8192, (1ULL << 63) | 4, 0};
     const uint64_t stage = param.resBase + SMEM_SHM_SDMA_RS_STAGE;
-    ASSERT_EQ(submitSqe(&param, &context, sqe), 0);
+    WriteReservedSqe(&context, sqe);
     storeCell(stage, 99);
     EXPECT_EQ(consumeOneMail(&param, &context, 0, 0, seq), STAGE_BUSY);
     EXPECT_EQ(clockCalls, 0U);
@@ -964,6 +969,45 @@ TEST_F(SdmaDeployVerifyTest, CleanupRequiresTargetToBeAbsent)
     EXPECT_EQ(result.nonce, param.nonce);
 }
 
+TEST_F(SdmaDirectionTest, PaddedSignalGroupRetriesWithoutPartialWrites)
+{
+    SetMail(false, SMEM_SHM_SDMA_SIGNAL_FLAG);
+    auto *signal = reinterpret_cast<uint64_t *>(param.resBase + SMEM_SHM_SDMA_RS_SIGNAL);
+    signal[0] = param.poolBaseGva + param.symSize + 16384;
+    signal[1] = 42;
+    context.sqTail = 5;
+    context.sqHead = nextHead = 1; // 剩三个槽，数据、通知、完成戳之外还需要一个占位。
+    const auto original = ring;
+    const auto stage = param.resBase + SMEM_SHM_SDMA_RS_STAGE;
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), SQ_BUSY);
+    EXPECT_EQ(queryCount, 1U);
+    EXPECT_EQ(ring, original);
+    EXPECT_EQ(context.sqTail, 5U);
+    EXPECT_FALSE(context.pendingDoorbell);
+    EXPECT_EQ(loadCell(stage), 0U);
+    EXPECT_EQ(loadCell(stage + 8), 0U);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+
+    nextHead = 2; // 恰好四个槽。
+    ASSERT_EQ(consumeOneMail(&param, &context, 0, 0, 0), 0);
+    EXPECT_EQ(queryCount, 2U);
+    EXPECT_EQ(context.sqTail, 1U);
+    EXPECT_EQ(DescriptorAddress(6, 40), param.poolBaseGva + param.symSize + 8192);
+    EXPECT_EQ(DescriptorAddress(7, 40), signal[0]);
+    EXPECT_EQ(DescriptorAddress(0, 40), param.resBase + SMEM_SHM_SDMA_RS_QUIET);
+    EXPECT_EQ(loadCell(stage + 8), signal[1]);
+    EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 1U);
+}
+
+TEST_F(SdmaSqCapacityTest, CompletionStampRetainsFullSequence)
+{
+    constexpr uint64_t SEQ = (1ULL << 32) + 7;
+    context.sqTail = 0;
+    ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, SEQ, mail, stageAddr, 0x4000, 0), 0);
+    EXPECT_EQ(stageWords[0], SEQ + 1);
+}
+
 TEST_F(SdmaDirectionTest, PutSignalOrdersDataNotificationAndCompletion)
 {
     SetMail(false, SMEM_SHM_SDMA_SIGNAL_FLAG);
@@ -1021,7 +1065,7 @@ TEST_F(SdmaSqCapacityTest, SignalGroupPreservesNonzeroDoorbellOnWrap)
     context.sqTail = 5;
     context.sqHead = 4;
     ock::mf::HybmSdmaReqMail mail{0x1000, 0x2000, 4, 0};
-    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, 0x3000, 0x4000, 0, 0x5000), 0);
+    ASSERT_EQ(issueMailSqes(&param, &context, 0, 7, mail, stageAddr, 0x4000, 0, 0x5000), 0);
     EXPECT_EQ(context.sqTail, 1U);
     ASSERT_EQ(flushBatchDoorbell(&param, &context), 0);
     EXPECT_EQ(publishedTail, 1U);
