@@ -15,6 +15,7 @@
 #include <sstream>
 
 #include "vendor/vendor_api.h"
+#include "vendor/ascend/acl_rt_def.h"
 #include "hybm_asymmetric_mem_segment.h"
 #include "hybm_common_include.h"
 #include "hybm_conn_based_segment.h"
@@ -112,7 +113,6 @@ bool MemSegment::deviceInfoReady_{false};
 int MemSegment::deviceId_{-1};
 int MemSegment::logicDeviceId_{-1};
 int MemSegment::devicePhyId_{-1};
-uint32_t MemSegment::physicalChipId_{0};
 uint32_t MemSegment::pid_{0};
 uint32_t MemSegment::sdid_{0};
 uint32_t MemSegment::serverId_{0};
@@ -128,7 +128,6 @@ void MemSegment::ResetDeviceInfoInChild() noexcept
     MemSegment::deviceId_ = -1;
     MemSegment::logicDeviceId_ = -1;
     MemSegment::devicePhyId_ = -1;
-    MemSegment::physicalChipId_ = 0;
     MemSegment::pid_ = 0;
     MemSegment::sdid_ = 0;
     MemSegment::serverId_ = 0;
@@ -439,18 +438,16 @@ Result MemSegment::InitDeviceInfo(int devId)
     int64_t value = 0;
     ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_SDID, &value);
     if (ret != BM_OK) {
-        BM_LOG_WARN("get sdid failed: " << ret << " deviceId: " << deviceId_
-                                        << " — using 0, may affect cross-server logic");
+        BM_LOG_WARN("get sdid failed: " << ret << " deviceId: " << deviceId_ << ", using 0");
         sdid_ = 0;
     } else {
         sdid_ = static_cast<uint32_t>(value);
     }
 
-    sdid_ = static_cast<uint32_t>(value);
     ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_SERVER_ID, &value);
     if (ret != BM_OK) {
-        BM_LOG_WARN("get server id failed: " << ret << " deviceId: " << deviceId_ << " — using boot id fallback");
-        serverId_ = 0;
+        BM_LOG_WARN("get server id failed: " << ret << " deviceId: " << deviceId_ << ", using fallback");
+        serverId_ = invalidServerId;
     } else {
         serverId_ = static_cast<uint32_t>(value);
     }
@@ -477,14 +474,6 @@ Result MemSegment::InitDeviceInfo(int devId)
     }
 
     socType_ = VendorApi::Api()->GetSocName();
-
-    ret = VendorApi::Api()->GetDeviceInfo(deviceId_, 0, INFO_TYPE_PHY_CHIP_ID, &value);
-    if (ret == BM_OK) {
-        physicalChipId_ = static_cast<uint32_t>(value);
-    } else {
-        BM_LOG_WARN("get phy chip id failed: " << ret << ", deviceId: " << deviceId_);
-        physicalChipId_ = 0;
-    }
     BM_LOG_DEBUG("local sdid=0x" << std::hex << sdid_ << ", local server=0x" << std::hex << serverId_
                                  << ", spid=" << superPodId_);
     deviceInfoReady_ = true;
@@ -554,13 +543,13 @@ Result MemSegment::EnableRemotePeerAccess(int32_t remotePhyId) noexcept
      * 无重映射时恰好相等——早期实测据此误传物理号, 重映射下报 100000/107001/误指同卡 507899)。 */
     if (socType_ == AscendSocType::ASCEND_310P) {
         int32_t remoteLogicId = -1;
-        auto convRet = DlAclApi::AclrtGetLogicDevIdByPhyDevId(remotePhyId, &remoteLogicId);
+        auto convRet = VendorApi::Api()->GetLogicDevIdByPhyDevId(remotePhyId, &remoteLogicId);
         if (convRet != BM_OK || remoteLogicId < 0) {
             BM_LOG_ERROR("phy to logic dev id convert failed, ret:" << convRet << " remote_phy:" << remotePhyId
                                                                     << " local_user:" << deviceId_);
             return BM_DL_FUNCTION_FAILED;
         }
-        Result ret = DlAclApi::AclrtDeviceEnablePeerAccess(remoteLogicId, 0);
+        Result ret = VendorApi::Api()->DeviceEnablePeerAccess(remoteLogicId, 0);
         bool sameCard = IsSamePhysicalCard(static_cast<uint32_t>(devicePhyId_), remotePhyId);
         if (ret != 0) {
             if (ret == ACL_ERROR_RT_DRV_INTERNAL_ERROR && sameCard) {
@@ -594,25 +583,8 @@ Result MemSegment::EnableRemotePeerAccess(int32_t remotePhyId) noexcept
 
 bool MemSegment::IsSameCard(uint32_t peerId) noexcept
 {
-    /* Determine whether the peer device is on the same physical card as the local device.
-     * The semantics of peerId differ by SoC:
-     *   - 310P3: peerId is the peer's physical device id (info.devicePhyId).
-     *            Uses deviceId/2 as card index (dev0/dev1→card0, dev2/dev3→card1).
-     *            INFO_TYPE_PHY_CHIP_ID returns per-die values and cannot be used here.
-     *   - Other SoCs: peerId is the peer's physicalChipId (info.physicalChipId).
-     *            Direct comparison with local physicalChipId_.
-     * Callers MUST pass the correct field based on the target API device-id namespace. */
-    if (socType_ == AscendSocType::ASCEND_310P) {
-        auto peerDevId = static_cast<int32_t>(peerId);
-        bool sameCard = IsSamePhysicalCard(static_cast<uint32_t>(devicePhyId_), peerDevId);
-        BM_LOG_DEBUG("310P3 IsSameCard: devicePhyId_=" << devicePhyId_ << " peerDevId=" << peerDevId
-                                                    << " sameCard=" << sameCard);
-        return sameCard;
-    }
-    if (physicalChipId_ == 0 || peerId == 0) {
-        return false;
-    }
-    return physicalChipId_ == peerId;
+    return socType_ == AscendSocType::ASCEND_310P &&
+           IsSamePhysicalCard(static_cast<uint32_t>(devicePhyId_), peerId);
 }
 } // namespace mf
 } // namespace ock

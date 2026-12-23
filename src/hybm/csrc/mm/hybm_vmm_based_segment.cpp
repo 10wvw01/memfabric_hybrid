@@ -242,7 +242,6 @@ Result HybmVmmBasedSegment::MallocEmptySlice(MemSlicePtr &slice) noexcept
     HostSdmaExportInfo info;
     std::string exInfo;
     info.devicePhyId = devicePhyId_;
-    info.deviceUserId = static_cast<uint32_t>(deviceId_);
     info.magic = (options_.segType == HYBM_MST_DRAM) ? VMM_BASE_DRAM_SLICE_EXPORT_INFO_MAGIC
                                                      : VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
     info.version = EXPORT_INFO_VERSION;
@@ -254,7 +253,6 @@ Result HybmVmmBasedSegment::MallocEmptySlice(MemSlicePtr &slice) noexcept
     info.sdid = sdid_;
     info.serverId = serverId_;
     info.superPodId = superPodId_;
-    info.physicalChipId = physicalChipId_;
     auto ret = LiteralExInfoTranslater<HostSdmaExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
         BM_LOG_ERROR("export info failed: " << ret);
@@ -351,7 +349,7 @@ Result HybmVmmBasedSegment::MapMemByImport(const MemSlicePtr &slice, uint64_t al
     if (ret != BM_OK) {
         BM_LOG_ERROR("MapMem failed, ret: " << ret << " addr: 0x" << std::hex << allocAddr << " size: " << size
                                             << " segType: " << options_.segType);
-        ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(mapHandle));
+        ReleaseHandle(dHandle);
         slices_.erase(slice->index_);
         return BM_DL_FUNCTION_FAILED;
     }
@@ -480,6 +478,13 @@ Result HybmVmmBasedSegment::ExportInner(const MemSlicePtr &slice, MemShareHandle
         Share310PInfo shared{shareable, Share310PInfo{}.magic, pos->second.sameCardOnly ? 1U : 0U};
         memcpy(info.shareHandle.share_info, &shared, sizeof(shared));
     } else {
+        ret = DlHalApi::HalMemExport(reinterpret_cast<drv_mem_handle_t *>(pos->second.handle), MEM_HANDLE_TYPE_FABRIC,
+                                     0, &info.shareHandle);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("HalMemExport failed, ret: " << ret << " sliceIdx: " << slice->index_ << " va: 0x"
+                                                       << std::hex << slice->vAddress_ << " size: " << slice->size_);
+            return BM_DL_FUNCTION_FAILED;
+        }
         HybmVaManager::GetInstance().AddHandle((void *)(slice->vAddress_), ToShareInfo(info.shareHandle));
 
         uint64_t shareable = 0U;
@@ -492,7 +497,6 @@ Result HybmVmmBasedSegment::ExportInner(const MemSlicePtr &slice, MemShareHandle
     }
 
     info.devicePhyId = devicePhyId_;
-    info.deviceUserId = static_cast<uint32_t>(deviceId_);
     info.magic = (options_.segType == HYBM_MST_DRAM) ? VMM_BASE_DRAM_SLICE_EXPORT_INFO_MAGIC
                                                      : VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
     info.version = EXPORT_INFO_VERSION;
@@ -504,7 +508,6 @@ Result HybmVmmBasedSegment::ExportInner(const MemSlicePtr &slice, MemShareHandle
     info.sdid = sdid_;
     info.serverId = serverId_;
     info.superPodId = superPodId_;
-    info.physicalChipId = physicalChipId_;
     ret = LiteralExInfoTranslater<HostSdmaExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
         BM_LOG_ERROR("export info failed: " << ret);
@@ -680,31 +683,23 @@ Result HybmVmmBasedSegment::Import(const std::vector<std::string> &allExInfo, vo
             devicePhyId_ != static_cast<int>(info.devicePhyId) &&
             CanLocalHostReaches(info.superPodId, info.serverId, info.devicePhyId)) {
             if (Is310PPath()) {
-                // HAL同卡导入保持本地上下文；跨卡设备访问另行启用P2P。
                 if (IsSameCard(info.devicePhyId)) {
                     BM_LOG_INFO("310P HAL同卡导入 local_phy:" << devicePhyId_ << " peer_phy:" << info.devicePhyId);
                 } else if (p2pLeases_.find(static_cast<int32_t>(info.devicePhyId)) == p2pLeases_.end()) {
-                    auto epRet = EnableRemotePeerAccess(info.devicePhyId);
-                    if (epRet != BM_OK) {
-                        BM_LOG_ERROR("310P3 cross-card enable peer access failed, ret:"
-                                     << epRet << " local_user:" << deviceId_ << " remote_phy:" << info.devicePhyId
-                                     << " remoteRank:" << info.rankId); // Root cause: ret/local device/peer rank
-                        return epRet;
+                    auto ret = EnableRemotePeerAccess(info.devicePhyId);
+                    if (ret != BM_OK) {
+                        BM_LOG_ERROR("310P cross-card enable peer access failed, ret:" << ret << " local_user:"
+                                                                                      << deviceId_ << " remote_phy:"
+                                                                                      << info.devicePhyId << " rank:"
+                                                                                      << info.rankId);
+                        return ret;
                     }
                     p2pLeases_.insert(static_cast<int32_t>(info.devicePhyId));
                 }
             } else {
-                if (IsSameCard(info.physicalChipId)) {
-                    BM_LOG_DEBUG("Same card (same physicalChipId:" << info.physicalChipId
-                                                                   << "), skip P2P for rank:" << info.rankId);
-                } else {
-                    if (p2pLeases_.find(static_cast<int32_t>(info.devicePhyId)) == p2pLeases_.end()) {
-                        auto ret = EnableRemotePeerAccess(info.devicePhyId);
-                        if (ret != BM_OK) {
-                            return ret;
-                        }
-                        p2pLeases_.insert(static_cast<int32_t>(info.devicePhyId));
-                    }
+                auto ret = EnableRemotePeerAccess(info.devicePhyId);
+                if (ret != BM_OK) {
+                    return ret;
                 }
             }
         }
@@ -781,10 +776,12 @@ Result HybmVmmBasedSegment::MmapImport310P(const HostSdmaExportInfo &im, uint64_
     auto ret = DlHalApi::HalMemImportFromShareableHandle(shareable, logicDeviceId_, &halHandle);
     BM_LOG_INFO("[rank " << options_.rankId << "] 310P3 import step2: HalMemImportFromShareableHandle"
                          << " ret:" << ret << " handle:" << halHandle << " rank:" << im.rankId
-                         << " deviceId:" << deviceId_);
+                         << " deviceId:" << deviceId_ << " logicDeviceId:" << logicDeviceId_
+                         << " shareable:" << shareable);
     if (ret != BM_OK || halHandle == nullptr) {
         BM_LOG_ERROR("[rank " << options_.rankId << "] 310P3 import failed:" << ret << " rank:" << im.rankId
                               << " sameCard:" << sameCard << " deviceId:" << deviceId_
+                              << " logicDeviceId:" << logicDeviceId_ << " shareable:" << shareable
                               << " segType:" << options_.segType);
         /* do NOT pre-release lva here: it stays in reservedLva_ and will be
          * released by UnReserveMemorySpace. Pre-releasing causes double-free. */
@@ -813,7 +810,7 @@ Result HybmVmmBasedSegment::MmapImport310P(const HostSdmaExportInfo &im, uint64_
         return BM_ERROR;
     }
     return BM_OK;
-    }
+}
 
 void HybmVmmBasedSegment::ReleaseMmapLva(uint64_t lva) noexcept
 {
@@ -831,8 +828,12 @@ Result HybmVmmBasedSegment::Mmap() noexcept
         return BM_OK;
     }
     if (Is310PPath()) {
-        // The listener thread needs its own local ACL context.
-        (void)VendorApi::Api()->SetDevice(deviceId_, true);
+        auto deviceRet = VendorApi::Api()->SetDevice(deviceId_, true);
+        if (deviceRet != BM_OK) {
+            BM_LOG_ERROR("310P import set device failed, rank:" << options_.rankId << " deviceId:" << deviceId_
+                                                                 << " ret:" << deviceRet);
+            return deviceRet;
+        }
 
         auto sameCardFirst = [this](const HostSdmaExportInfo &a, const HostSdmaExportInfo &b) {
             bool aSame = IsSameCard(a.devicePhyId);
@@ -949,8 +950,9 @@ Result HybmVmmBasedSegment::Mmap() noexcept
         }
 
         auto memType = IsHbmSlice(im.magic) ? HYBM_MEM_TYPE_DEVICE : HYBM_MEM_TYPE_HOST;
-        ret = HybmVaManager::GetInstance().AddVaInfo({im.gva, lva, 0, im.size, memType}, false,
-                                                     AddressOwnership::Imported);
+        AllocatedGvaInfo vaInfo{{im.gva, lva, 0, im.size, memType}, AddressOwnership::Imported};
+        vaInfo.crossCard = Is310PPath() && !IsSameCard(im.devicePhyId);
+        ret = HybmVaManager::GetInstance().AddVaInfo(vaInfo);
         if (ret != BM_OK) {
             DlHalApi::HalMemUnmap(reinterpret_cast<void *>(lva));
             ReleaseHandle(reinterpret_cast<drv_mem_handle_t *>(mapHandle));
@@ -1135,13 +1137,13 @@ Result HybmVmmBasedSegment::ReleaseP2PLease(int32_t phyId) noexcept
     int32_t peerUserId = phyId;
     if (socType_ == AscendSocType::ASCEND_310P) {
         // P2P记录保存物理编号，ACL释放接口使用当前进程的程序设备编号。
-        ret = DlAclApi::AclrtGetLogicDevIdByPhyDevId(phyId, &peerUserId);
+        ret = VendorApi::Api()->GetLogicDevIdByPhyDevId(phyId, &peerUserId);
         if (ret != BM_OK || peerUserId < 0) {
             BM_LOG_ERROR("P2P释放设备编号转换失败 ret:" << ret << " local_user:" << deviceId_ << " remote_phy:" << phyId
                                                         << " remote_user:" << peerUserId);
             return BM_DL_FUNCTION_FAILED;
         }
-        ret = DlAclApi::AclrtDeviceDisablePeerAccess(peerUserId, 0);
+        ret = VendorApi::Api()->DeviceDisablePeerAccess(peerUserId, 0);
     } else {
         ret = VendorApi::Api()->DisableP2P(static_cast<uint32_t>(deviceId_), static_cast<uint32_t>(phyId));
     }

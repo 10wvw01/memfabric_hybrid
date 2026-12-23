@@ -1,5 +1,6 @@
 #include "hybm_vmm_handle_registry.h"
 #include "hybm_logger.h"
+#include "vendor/vendor_api.h"
 
 namespace ock {
 namespace mf {
@@ -34,13 +35,13 @@ Result VmmHandleRegistry::Release(void *addr)
             return ret;
         }
     } else {
-        auto setRet = DlAclApi::AclrtSetDevice(static_cast<int32_t>(entry.deviceId), true);
+        auto setRet = VendorApi::Api()->SetDevice(static_cast<int32_t>(entry.deviceId), true);
         if (setRet != BM_OK) {
             BM_LOG_ERROR("ACL VMM设置本端设备失败 user:" << entry.deviceId << " ret:" << setRet);
         }
-        auto unmapRet = DlAclApi::AclrtUnmapMem(addr);
-        auto addressRet = DlAclApi::AclrtReleaseMemAddress(addr);
-        auto freeRet = DlAclApi::AclrtFreePhysical(reinterpret_cast<aclrtDrvMemHandle>(entry.buffer.handle));
+        auto unmapRet = VendorApi::Api()->UnmapMem(addr);
+        auto addressRet = VendorApi::Api()->ReleaseMemAddress(addr);
+        auto freeRet = VendorApi::Api()->FreePhysical(entry.buffer.handle);
         BM_LOG_INFO("ACL VMM释放 user:" << entry.deviceId << " set:" << setRet << " unmap:" << unmapRet
                                         << " address:" << addressRet << " physical:" << freeRet);
     }
@@ -70,9 +71,9 @@ int32_t VmmHandleRegistry::ExportShareableHandle(void *addr, uint64_t *shareable
             ret = DlHalApi::HalMemShareHandleSetAttribute(shared, SHR_HANDLE_ATTR_NO_WLIST_IN_SERVER, attr);
         }
     } else {
-        ret = DlAclApi::AclrtMemExportToShareableHandle(reinterpret_cast<aclrtDrvMemHandle>(entry.buffer.handle),
-                                                        aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE,
-                                                        ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION, &shared);
+        ret = VendorApi::Api()->MemExportToShareableHandle(
+            entry.buffer.handle, static_cast<uint32_t>(aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE),
+            ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION, &shared);
         if (ret != BM_OK) {
             BM_LOG_ERROR("ACL VMM导出失败 address:" << addr << " ret:" << ret);
             return ret;

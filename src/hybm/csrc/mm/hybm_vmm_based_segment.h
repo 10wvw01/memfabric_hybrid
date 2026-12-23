@@ -19,8 +19,6 @@
 #include "hybm_mem_common.h"
 #include "vendor/ascend/dl_hal_api.h"
 
-#include <set>
-
 namespace ock {
 namespace mf {
 // HAL共享句柄占前8字节，后续字节描述该内存的跨卡共享能力。
@@ -44,10 +42,8 @@ struct HostSdmaExportInfo {
     uint32_t rankId{0};
     uint32_t devicePhyId{0};
     uint64_t size{0};
-    uint32_t physicalChipId{0};
-    uint32_t deviceUserId{0};
     MemShareHandle shareHandle{};
-}; // 200B
+}; // 192B
 
 static_assert(sizeof(HostSdmaExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE,
               "HostSdmaExportInfo must match UNIFIED_EXCHANGE_SEG_INFO_SIZE, "
@@ -87,7 +83,8 @@ private:
     Result ExportInner(const MemSlicePtr &slice, MemShareHandle &sHandle) noexcept;
     Result MallocEmptySlice(MemSlicePtr &slice) noexcept;
     Result MallocFromHost(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept;
-    Result MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle) noexcept;
+    Result MallocFromDevice(size_t size, uint32_t devId, drv_mem_handle_t **handle,
+                            bool *sameCardOnly = nullptr) noexcept;
     Result MapMemByImport(const MemSlicePtr &slice, uint64_t allocAddr, uint64_t size,
                           drv_mem_handle_t *handle) noexcept;
     Result MapMemBySetAccess(const MemSlicePtr &slice, uint64_t allocAddr, uint64_t size,

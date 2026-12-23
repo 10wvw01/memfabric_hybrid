@@ -3,7 +3,7 @@
 
 #include <mutex>
 #include <unordered_map>
-#include "dl_acl_api.h"
+#include "vendor/ascend/acl_rt_def.h"
 #include "hybm_gva.h"
 
 namespace ock {
