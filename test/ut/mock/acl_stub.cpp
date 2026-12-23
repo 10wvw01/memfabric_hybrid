@@ -33,7 +33,6 @@ int32_t g_stubCreateStreamCalls = 0;
 int32_t g_stubDestroyStreamCalls = 0;
 int32_t g_stubSetCurrentContextFail = 0; // 非 0 时 SetCurrentContext 返回错误(die 对导入防护用例)
 int32_t g_stubSetDeviceFail = 0;         // 非 0 时 SetDevice 返回错误(die 对导入恢复失败用例)
-int32_t g_stubDestroyContextCalls = 0;   // 计数: context 销毁次数(验证失败时跳过销毁)
 int32_t g_stubMallocP2pOom = 0; // 非 0 时 memAttr=P2P(4/5) 的 MallocPhysical 返回 207001(分区 OOM 注入)
 }
 
@@ -85,6 +84,13 @@ int32_t aclrtGetVersion(int32_t *major, int32_t *minor, int32_t *patch)
 
 int32_t aclrtDeviceEnablePeerAccess(int32_t peerDeviceId, uint32_t flags)
 {
+    return RETURN_OK;
+}
+
+int32_t aclrtDeviceDisablePeerAccess(int32_t peerDeviceId, uint32_t flags)
+{
+    (void)peerDeviceId;
+    (void)flags;
     return RETURN_OK;
 }
 
@@ -234,11 +240,6 @@ int32_t aclrtGetCurrentContext(void **context)
     return 0;
 }
 
-int32_t aclrtSetCurrentContext(void *context)
-{
-    return 0;
-}
-
 typedef enum {
     ACL_STREAM_ATTR_FAILURE_MODE = 1,
     ACL_STREAM_ATTR_FLOAT_OVERFLOW_CHECK = 2,
@@ -309,6 +310,12 @@ int32_t rtGetLogicDevIdByUserDevId(const int32_t userDevId, int32_t *const logic
 int32_t aclrtGetPhyDevIdByLogicDevId(const int32_t logicDevId, int32_t *const phyDevId)
 {
     *phyDevId = logicDevId;
+    return 0;
+}
+
+int32_t aclrtGetLogicDevIdByPhyDevId(const int32_t phyDevId, int32_t *const logicDevId)
+{
+    *logicDevId = phyDevId;
     return 0;
 }
 
@@ -476,29 +483,13 @@ int32_t aclrtLaunchKernelWithConfig(aclrtFuncHandle funcHandle, uint32_t blockDi
     return RETURN_OK;
 }
 
-/* ---- ACL VMM 符号 stub(310P 内存池, 与 dl_acl_api 本地类型对齐) ---- */
+/* ---- ACL VMM 符号 stub(310P 内存池, 与 AscendApiImpl 本地类型对齐) ---- */
 static uint64_t g_stubVmmBase = 0x12c140000000UL;
-
-int32_t aclrtCreateContext(void **context, int32_t deviceId)
-{
-    (void)deviceId;
-    if (context != nullptr) {
-        *context = reinterpret_cast<void *>(0x2001);
-    }
-    return RETURN_OK;
-}
 
 int32_t aclrtSetCurrentContext(void *context)
 {
     (void)context;
     return g_stubSetCurrentContextFail != 0 ? RETURN_ERROR : RETURN_OK;
-}
-
-int32_t aclrtDestroyContext(void *context)
-{
-    (void)context;
-    g_stubDestroyContextCalls++;
-    return RETURN_OK;
 }
 
 int32_t aclrtMallocPhysical(void **handle, size_t size, const void *prop, uint64_t flags)

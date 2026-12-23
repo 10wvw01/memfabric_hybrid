@@ -112,6 +112,17 @@ int halMemSetAccess(void *ptr, size_t size, struct drv_mem_access_desc *desc, si
     return 0;
 }
 
+int halMemExportToShareableHandle(drv_mem_handle_t *handle, drv_mem_handle_type type, uint64_t flags,
+                                  uint64_t *shareableHandle)
+{
+    return 0;
+}
+
+int halMemImportFromShareableHandle(uint64_t shareableHandle, uint32_t devid, drv_mem_handle_t **handle)
+{
+    return 0;
+}
+
 int halMemExportToShareableHandleV2(drv_mem_handle_t *handle, drv_mem_handle_type type, uint64_t flags,
                                     struct MemShareHandle *sHandle)
 {

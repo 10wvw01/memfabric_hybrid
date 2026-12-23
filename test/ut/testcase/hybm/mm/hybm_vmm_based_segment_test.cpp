@@ -23,7 +23,8 @@
 #undef protected
 
 #include "hybm_va_manager.h"
-#include "dl_acl_api.h"
+#include "vendor/vendor_api.h"
+#include "mf_scope_guard.h"
 
 #define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
@@ -116,6 +117,12 @@ int HalMemImportOk(drv_mem_handle_type, MemShareHandle *, uint32_t, drv_mem_hand
     return BM_OK;
 }
 
+int HalMemImportShareableOk(uint64_t, uint32_t, drv_mem_handle_t **handle)
+{
+    *handle = reinterpret_cast<drv_mem_handle_t *>(0x1234);
+    return BM_OK;
+}
+
 int HalMemMapOk(void *, size_t, size_t, drv_mem_handle_t *, uint64_t)
 {
     return BM_OK;
@@ -160,14 +167,21 @@ int convertPeerResult = BM_OK;
 int disablePeerResult = BM_OK;
 int disablePeerCalls = 0;
 
-ock::mf::Result ConvertPeerForRelease(int32_t phyId, int32_t *userId)
+void MockSocType(AscendSocType socType)
+{
+    MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+        .stubs()
+        .will(returnValue(socType));
+}
+
+ock::mf::Result ConvertPeerForRelease(AscendApiImpl *, int32_t phyId, int32_t *userId)
 {
     EXPECT_EQ(phyId, 6);
     *userId = peerUserIdForRelease;
     return convertPeerResult;
 }
 
-ock::mf::Result DisablePeerForRelease(int32_t userId, uint32_t flags)
+ock::mf::Result DisablePeerForRelease(AscendApiImpl *, int32_t userId, uint32_t flags)
 {
     EXPECT_EQ(userId, 1);
     EXPECT_EQ(flags, 0U);
@@ -177,11 +191,13 @@ ock::mf::Result DisablePeerForRelease(int32_t userId, uint32_t flags)
 
 void Mock310PRelease()
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
-    MOCKER_CPP(&DlAclApi::AclrtGetLogicDevIdByPhyDevId, ock::mf::Result(*)(int32_t, int32_t *))
+    MockSocType(ASCEND_310P);
+    MOCKER_CPP(&AscendApiImpl::GetLogicDevIdByPhyDevId,
+               ock::mf::Result(*)(AscendApiImpl *, int32_t, int32_t *))
         .stubs()
         .will(invoke(ConvertPeerForRelease));
-    MOCKER_CPP(&DlAclApi::AclrtDeviceDisablePeerAccess, ock::mf::Result(*)(int32_t, uint32_t))
+    MOCKER_CPP(&AscendApiImpl::DeviceDisablePeerAccess,
+               ock::mf::Result(*)(AscendApiImpl *, int32_t, uint32_t))
         .stubs()
         .will(invoke(DisablePeerForRelease));
 }
@@ -676,7 +692,7 @@ TEST_F(HybmVmmBasedSegmentTest, CreateDispatchesToVmmBasedFor310P)
 namespace {
 void MockRemoteWindowReservation()
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(AscendSocType::ASCEND_310P));
+    MockSocType(AscendSocType::ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemAddressReserve, int (*)(void **, size_t, size_t, void *, uint64_t))
         .stubs()
         .will(invoke(ReserveAddressForTest));
@@ -752,7 +768,7 @@ TEST_F(HybmVmmBasedSegmentTest, RemotePoolsUseDistinctWindowsAndReuseReleasedWin
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310PUsesDriverP2pDdr)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -768,7 +784,7 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PUsesDriverP2pDdr)
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310PFallsBackOnDriverOutOfMemory)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -785,7 +801,7 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PFallsBackOnDriverOutOfMemory)
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310PDoesNotRetryOtherDriverErrors)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -799,7 +815,7 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PDoesNotRetryOtherDriverErrors)
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310PPropagatesFallbackFailure)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -817,7 +833,7 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PPropagatesFallbackFailure)
 
 TEST_F(HybmVmmBasedSegmentTest, MallocNon310PKeepsHbmAndDoesNotUseDdrFallback)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
+    MockSocType(ASCEND_910C);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -883,10 +899,10 @@ TEST_F(HybmVmmBasedSegmentTest, ReleaseP2P310PRetainsFailedLeaseForRetry)
 
 TEST_F(HybmVmmBasedSegmentTest, ReleaseP2PNon310PUsesOriginalDeviceNumbers)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
-    MOCKER_CPP(&DlAclApi::RtDisableP2P, ock::mf::Result(*)(uint32_t, uint32_t))
+    MockSocType(ASCEND_910C);
+    MOCKER_CPP(&AscendApiImpl::DisableP2P, ock::mf::Result(*)(AscendApiImpl *, uint32_t, uint32_t))
         .expects(once())
-        .with(eq(2U), eq(6U))
+        .with(any(), eq(2U), eq(6U))
         .will(returnValue(BM_OK));
     const int originalDeviceId = MemSegment::deviceId_;
     MemSegment::deviceId_ = 2;
@@ -918,8 +934,8 @@ TEST_F(HybmVmmBasedSegmentTest, ReleaseP2PSharedPeerWaitsForLastRemovedRank)
 
 TEST_F(HybmVmmBasedSegmentTest, Non310PFailedReleaseKeepsOriginalRecordRemoval)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_910C));
-    MOCKER_CPP(&DlAclApi::RtDisableP2P, ock::mf::Result(*)(uint32_t, uint32_t))
+    MockSocType(ASCEND_910C);
+    MOCKER_CPP(&AscendApiImpl::DisableP2P, ock::mf::Result(*)(AscendApiImpl *, uint32_t, uint32_t))
         .expects(once())
         .will(returnValue(BM_ERROR));
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
@@ -930,7 +946,7 @@ TEST_F(HybmVmmBasedSegmentTest, Non310PFailedReleaseKeepsOriginalRecordRemoval)
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310PFourRanksDoesNotFallbackOnOutOfMemory)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -946,7 +962,7 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310PFourRanksDoesNotFallbackOnOutOfMemory)
 
 TEST_F(HybmVmmBasedSegmentTest, Malloc310POneAndTwoRanksAllowDdrFallback)
 {
-    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)()).stubs().will(returnValue(ASCEND_310P));
+    MockSocType(ASCEND_310P);
     MOCKER_CPP(&DlHalApi::HalMemCreate, int (*)(drv_mem_handle_t **, size_t, const drv_mem_prop *, uint64_t))
         .stubs()
         .will(invoke(CreatePhysicalFor310P));
@@ -962,4 +978,78 @@ TEST_F(HybmVmmBasedSegmentTest, Malloc310POneAndTwoRanksAllowDdrFallback)
         EXPECT_EQ(createdMemTypes[0], MEM_P2P_DDR_TYPE);
         EXPECT_EQ(createdMemTypes[1], MEM_DDR_TYPE);
     }
+}
+
+TEST_F(HybmVmmBasedSegmentTest, Mmap310PQueryAddrMarksOnlyCrossCardImports)
+{
+    const auto savedSoc = MemSegment::socType_;
+    const auto savedPhyId = MemSegment::devicePhyId_;
+    auto restoreStatics = make_scope_guard(0, [=](int) {
+        MemSegment::socType_ = savedSoc;
+        MemSegment::devicePhyId_ = savedPhyId;
+    });
+    MemSegment::socType_ = ASCEND_310P;
+    MemSegment::devicePhyId_ = 4;
+
+    auto options = SmallHbmPool(4);
+    options.shared = true;
+    HybmVmmBasedSegment segment(options, 0);
+    MOCKER_CPP(&DlHalApi::HalMemAddressReserve, int (*)(void **, size_t, size_t, void *, uint64_t))
+        .stubs()
+        .will(invoke(ReserveAddressForTest));
+    MOCKER_CPP(&DlHalApi::HalMemAddressFree, int (*)(void *)).stubs().will(invoke(ReleaseAddressForTest));
+    void *address = nullptr;
+    ASSERT_EQ(segment.ReserveMemorySpace(&address), BM_OK);
+
+    auto makeImport = [&](uint32_t rankId, uint32_t devicePhyId) {
+        HostSdmaExportInfo info{};
+        info.magic = VMM_BASE_HBM_SLICE_EXPORT_INFO_MAGIC;
+        info.gva = reinterpret_cast<uint64_t>(address) + rankId * options.maxSize;
+        info.deviceVa = info.gva;
+        info.rankId = rankId;
+        info.devicePhyId = devicePhyId;
+        info.size = options.maxSize;
+        info.serverId = MemSegment::serverId_;
+        info.superPodId = MemSegment::superPodId_;
+        return info;
+    };
+    const auto sameCard = makeImport(1, 5);
+    const auto crossCard = makeImport(2, 6);
+    segment.imports_ = {sameCard, crossCard};
+
+    MOCKER_CPP(&AscendApiImpl::SetDevice, ock::mf::Result(*)(AscendApiImpl *, int32_t, bool))
+        .stubs()
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::GetLogicDevIdByUserDevId, ock::mf::Result(*)(AscendApiImpl *, int32_t, int32_t *))
+        .stubs()
+        .will(invoke(+[](AscendApiImpl *, int32_t, int32_t *logicId) {
+            *logicId = 7;
+            return BM_OK;
+        }));
+    MOCKER_CPP(&DlHalApi::HalMemImportFromShareableHandle,
+               int (*)(uint64_t, uint32_t, drv_mem_handle_t **))
+        .stubs()
+        .will(invoke(HalMemImportShareableOk));
+    MOCKER_CPP(&DlHalApi::HalMemMap, int (*)(void *, size_t, size_t, drv_mem_handle_t *, uint64_t))
+        .stubs()
+        .will(invoke(HalMemMapOk));
+    MOCKER_CPP(&DlHalApi::HalMemSetAccess, int (*)(void *, size_t, drv_mem_access_desc *, size_t))
+        .stubs()
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&DlHalApi::HalMemUnmap, int (*)(void *)).stubs().will(invoke(HalMemUnmapOk));
+    MOCKER_CPP(&DlHalApi::HalMemRelease, int (*)(drv_mem_handle_t *)).stubs().will(invoke(HalMemReleaseOk));
+
+    ASSERT_EQ(segment.Mmap(), BM_OK);
+    auto &vaManager = HybmVaManager::GetInstance();
+    const auto sameCardQuery = vaManager.QueryAddr(sameCard.gva);
+    EXPECT_TRUE(sameCardQuery.inAllocGva);
+    EXPECT_TRUE(sameCardQuery.imported);
+    EXPECT_FALSE(sameCardQuery.crossCard);
+    const auto crossCardQuery = vaManager.QueryAddr(crossCard.gva);
+    EXPECT_TRUE(crossCardQuery.inAllocGva);
+    EXPECT_TRUE(crossCardQuery.imported);
+    EXPECT_TRUE(crossCardQuery.crossCard);
+
+    EXPECT_EQ(segment.Unmap(), BM_OK);
+    EXPECT_EQ(segment.UnReserveMemorySpace(), BM_OK);
 }

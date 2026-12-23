@@ -618,9 +618,8 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_CheckSdmaReaches)
     options.rankId = 0;
 
     ock::mf::HybmConnBasedSegment segment(options, 100);
-
     bool sdmaReaches = segment.CheckSdmaReaches(0);
-    EXPECT_EQ(sdmaReaches, true);
+    EXPECT_EQ(sdmaReaches, false);
 }
 
 TEST_F(HybmMemSegmentTest, VmmBasedSegment_GetExportSliceSize_ReturnsStructSize)

@@ -1653,13 +1653,17 @@ TEST_F(HybmVaManagerTest, GetLocalMemoryType_310P_PropagatesAttributeFailure)
 TEST_F(HybmVaManagerTest, QueryAddrPreservesCrossCardMappingFlag)
 {
     const uint64_t gva = 0x50000000;
-    AllocatedGvaInfo remote({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 3);
+    AllocatedGvaInfo remote({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, AddressOwnership::Imported);
     remote.crossCard = true;
     ASSERT_EQ(manager.AddVaInfo(remote), BM_OK);
-    EXPECT_TRUE(manager.QueryAddr(gva + 64).crossCard);
-    EXPECT_EQ(manager.QueryAddr(gva + 64).importedRankId, 3U);
+    auto query = manager.QueryAddr(gva + 64);
+    EXPECT_TRUE(query.crossCard);
+    EXPECT_TRUE(query.imported);
     manager.RemoveOneVaInfo(gva);
     EXPECT_FALSE(manager.QueryAddr(gva + 64).crossCard);
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
-    EXPECT_FALSE(manager.QueryAddr(gva + 64).crossCard);
+    ASSERT_EQ(manager.AddVaInfo({{gva, gva, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, false, AddressOwnership::Imported),
+              BM_OK);
+    query = manager.QueryAddr(gva + 64);
+    EXPECT_TRUE(query.imported);
+    EXPECT_FALSE(query.crossCard);
 }
