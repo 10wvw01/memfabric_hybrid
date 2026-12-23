@@ -10,9 +10,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/* P3 UT：HostDataOpAclMemcpy(310P aclrtMemcpy 算子) — stub so 集成模式, 不依赖 mockcpp
- * stub 的 aclrtMemcpy/aclrtMemcpyAsync 为直通实现; aclrtSynchronizeStream 支持
- * g_stubSyncStreamFail 失败注入与调用计数(见 acl_stub), 经 dlsym 获取。
+/* P3 UT：HostDataOpAclMemcpy(310P aclrtMemcpy 算子)。
+ * ACL stub 提供默认实现、同步失败注入与调用计数，中转和同卡路径使用 AscendApiImpl 成员 mock。
  */
 #include <gtest/gtest.h>
 #include <dlfcn.h>
@@ -20,6 +19,9 @@
 #include <cstring>
 #include <vector>
 #include "hybm_va_manager.h"
+#include "vendor/vendor_api.h"
+
+#define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
 #define private   public
 #define protected public
@@ -32,7 +34,7 @@
 namespace ock {
 namespace mf {
 namespace {
-/* stub so 经 DlAclApi dlopen 加载, 测试经 dlsym 取注入标志/计数器 */
+/* ACL stub 由 VendorApi 加载，测试经 dlsym 取注入标志/计数器 */
 int32_t *StubSym(const char *name)
 {
     void *h = dlopen("libascendcl.so", RTLD_LAZY);
@@ -227,7 +229,7 @@ TEST_F(HybmDataOpAclMemcpyTest, BatchD2DUsesSingleSync)
 namespace ock {
 namespace mf {
 namespace {
-Result CopyForStaging(void *dest, size_t, const void *src, size_t size, uint32_t, void *)
+Result CopyForStaging(AscendApiImpl *, void *dest, size_t, const void *src, size_t size, uint32_t, void *)
 {
     std::memcpy(dest, src, size);
     return BM_OK;
@@ -241,7 +243,8 @@ struct DirectCopyCall {
 };
 std::vector<DirectCopyCall> directCopyCalls;
 
-Result RecordDirectCopy(void *destination, size_t, const void *source, size_t, uint32_t kind, void *stream)
+Result RecordDirectCopy(AscendApiImpl *, void *destination, size_t, const void *source, size_t, uint32_t kind,
+                        void *stream)
 {
     directCopyCalls.push_back({destination, source, kind, stream});
     return BM_OK;
@@ -250,7 +253,10 @@ Result RecordDirectCopy(void *destination, size_t, const void *source, size_t, u
 
 TEST_F(HybmDataOpAclMemcpyTest, HostStagingPreservesDataForBothDirections)
 {
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(invoke(CopyForStaging));
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .stubs()
+        .will(invoke(CopyForStaging));
     HostDataOpAclMemcpy op(0);
     ASSERT_EQ(op.Initialize(), BM_OK);
     uint64_t source[] = {1, 2, 3, 4};
@@ -264,14 +270,17 @@ TEST_F(HybmDataOpAclMemcpyTest, HostStagingPreservesDataForBothDirections)
 
 TEST_F(HybmDataOpAclMemcpyTest, HostStagingChecksCrossCardDeviceAndSvmHostRange)
 {
-    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ASCEND_310P));
     auto &manager = HybmVaManager::GetInstance();
     const uint64_t remote = 0x50000000;
-    AllocatedGvaInfo crossCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1);
+    AllocatedGvaInfo crossCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, AddressOwnership::Imported);
     crossCard.crossCard = true;
     ASSERT_EQ(manager.AddVaInfo(crossCard), BM_OK);
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote + 4096, remote + 4096, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 2),
-              BM_OK);
+    AllocatedGvaInfo sameCard({{remote + 4096, remote + 4096, 0}, 4096, HYBM_MEM_TYPE_DEVICE},
+                              AddressOwnership::Imported);
+    ASSERT_EQ(manager.AddVaInfo(sameCard), BM_OK);
     HostDataOpAclMemcpy op(0);
     auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
     EXPECT_TRUE(op.NeedsHostStaging(pinned, reinterpret_cast<void *>(remote)));
@@ -282,14 +291,20 @@ TEST_F(HybmDataOpAclMemcpyTest, HostStagingChecksCrossCardDeviceAndSvmHostRange)
 
 TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostSingleCopiesUseOriginalEndpoints)
 {
-    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ASCEND_310P));
     auto &manager = HybmVaManager::GetInstance();
     const uint64_t remote = 0x50000000;
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    AllocatedGvaInfo sameCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, AddressOwnership::Imported);
+    ASSERT_EQ(manager.AddVaInfo(sameCard), BM_OK);
     auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
     auto device = reinterpret_cast<void *>(remote);
     directCopyCalls.clear();
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(exactly(2)).will(invoke(RecordDirectCopy));
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(exactly(2))
+        .will(invoke(RecordDirectCopy));
     HostDataOpAclMemcpy op(0);
     ASSERT_EQ(op.Initialize(), BM_OK);
     EXPECT_EQ(op.CopyH2D(device, pinned, 64), BM_OK);
@@ -305,14 +320,20 @@ TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostSingleCopiesUseOriginalEndpoin
 
 TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostBatchUsesSingleSync)
 {
-    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ASCEND_310P));
     auto &manager = HybmVaManager::GetInstance();
     const uint64_t remote = 0x50000000;
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    AllocatedGvaInfo sameCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, AddressOwnership::Imported);
+    ASSERT_EQ(manager.AddVaInfo(sameCard), BM_OK);
     auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
     auto device = reinterpret_cast<void *>(remote);
     directCopyCalls.clear();
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(exactly(4)).will(invoke(RecordDirectCopy));
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(exactly(4))
+        .will(invoke(RecordDirectCopy));
     void *sources[] = {pinned, pinned, pinned, pinned};
     void *destinations[] = {device, device, device, device};
     uint64_t sizes[] = {64, 64, 64, 64};
@@ -334,16 +355,22 @@ TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostBatchUsesSingleSync)
 
 TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostAsyncUsesUserStream)
 {
-    MOCKER(&DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *))
+        .stubs()
+        .will(returnValue(ASCEND_310P));
     auto &manager = HybmVaManager::GetInstance();
     const uint64_t remote = 0x50000000;
-    ASSERT_EQ(manager.AddVaInfoFromExternal({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, 0, 1), BM_OK);
+    AllocatedGvaInfo sameCard({{remote, remote, 0}, 4096, HYBM_MEM_TYPE_DEVICE}, AddressOwnership::Imported);
+    ASSERT_EQ(manager.AddVaInfo(sameCard), BM_OK);
     auto pinned = reinterpret_cast<void *>(HYBM_HBM_START_ADDR + 4096);
     auto device = reinterpret_cast<void *>(remote);
     auto stream = reinterpret_cast<void *>(0x1234);
     directCopyCalls.clear();
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).expects(once()).will(invoke(RecordDirectCopy));
-    MOCKER(&DlAclApi::AclrtSynchronizeStream).expects(never());
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .expects(once())
+        .will(invoke(RecordDirectCopy));
+    MOCKER_CPP(&AscendApiImpl::SynchronizeStream, Result(*)(AscendApiImpl *, void *)).expects(never());
     HostDataOpAclMemcpy op(0);
     ASSERT_EQ(op.Initialize(), BM_OK);
     ExtOptions options{};
@@ -358,7 +385,10 @@ TEST_F(HybmDataOpAclMemcpyTest, SameCardPinnedHostAsyncUsesUserStream)
 
 TEST_F(HybmDataOpAclMemcpyTest, HostStagingFailurePreservesDestination)
 {
-    MOCKER(&DlAclApi::AclrtMemcpyAsync).stubs().will(returnValue(BM_ERROR));
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
+        .stubs()
+        .will(returnValue(BM_ERROR));
     HostDataOpAclMemcpy op(0);
     ASSERT_EQ(op.Initialize(), BM_OK);
     uint64_t source = 1;
@@ -370,11 +400,15 @@ TEST_F(HybmDataOpAclMemcpyTest, HostStagingFailurePreservesDestination)
 TEST_F(HybmDataOpAclMemcpyTest, HostStagingUsesAndWaitsForExternalStream)
 {
     auto external = reinterpret_cast<void *>(0x1234);
-    MOCKER(&DlAclApi::AclrtMemcpyAsync)
+    MOCKER_CPP(&AscendApiImpl::MemcpyAsync,
+               Result(*)(AscendApiImpl *, void *, size_t, const void *, size_t, uint32_t, void *))
         .expects(once())
-        .with(any(), any(), any(), any(), eq(static_cast<uint32_t>(ACL_MEMCPY_HOST_TO_DEVICE)), eq(external))
+        .with(any(), any(), any(), any(), any(), eq(static_cast<uint32_t>(ACL_MEMCPY_HOST_TO_DEVICE)), eq(external))
         .will(invoke(CopyForStaging));
-    MOCKER(&DlAclApi::AclrtSynchronizeStream).expects(once()).with(eq(external)).will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::SynchronizeStream, Result(*)(AscendApiImpl *, void *))
+        .expects(once())
+        .with(any(), eq(external))
+        .will(returnValue(BM_OK));
     HostDataOpAclMemcpy op(0);
     uint64_t source = 7;
     uint64_t dest = 0;

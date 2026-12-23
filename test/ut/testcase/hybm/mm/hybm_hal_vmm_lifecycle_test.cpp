@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
 #include <limits>
-#include <cstring>
 #include <vector>
 #include "hybm_gva.h"
 #include "hybm.h"
@@ -9,15 +8,16 @@
 #include "hybm_ptracer.h"
 #include "hybm_stream_manager.h"
 #include "dl_api.h"
+#include "vendor/vendor_api.h"
 
 #define private   public
 #define protected public
 #include "hybm_vmm_handle_registry.h"
-#include "hybm_dev_user_legacy_segment.h"
 #undef private
 #undef protected
 
-#define MOCK_API(api) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<decltype(&api)>(&api))
+#define MOCK_API(api)       MOCKCPP_NS::mockAPI(#api, reinterpret_cast<decltype(&api)>(&api))
+#define MOCKER_CPP(api, TT) MOCKCPP_NS::mockAPI(#api, reinterpret_cast<TT>(api))
 
 namespace ock {
 namespace mf {
@@ -33,31 +33,30 @@ constexpr uint64_t SHARED = 0x123456789ABCDEULL;
 drv_mem_handle_t *const HANDLE = reinterpret_cast<drv_mem_handle_t *>(0x1234);
 
 AscendSocType testSoc = ASCEND_310P;
-AscendSocType TestSoc()
+AscendSocType TestSoc(AscendApiImpl *)
 {
     return testSoc;
 }
 
 struct HalState {
     int translate{0}, reserve{0}, create{0}, fallback{0}, map{0}, access{0};
-    int import{0}, exportHandle{0}, attribute{0}, unmap{0}, release{0}, free{0};
-    int creates{0}, reserves{0}, imports{0}, ipcCalls{0};
+    int exportHandle{0}, attribute{0}, unmap{0}, release{0}, free{0};
+    int creates{0}, reserves{0};
     int32_t driver{7};
     bool nullHandle{false}, wrongAddress{false};
-    uint64_t ipcFlag{0};
     std::vector<std::string> order;
     std::vector<uint32_t> memoryTypes;
     std::vector<int32_t> contexts;
 } hal;
 
-ock::mf::Result Translate(int32_t user, int32_t *driver)
+ock::mf::Result Translate(AscendApiImpl *, int32_t user, int32_t *driver)
 {
     EXPECT_EQ(user, 0);
     *driver = hal.driver;
     return hal.translate;
 }
 
-ock::mf::Result Context(int32_t user, bool)
+ock::mf::Result Context(AscendApiImpl *, int32_t user, bool)
 {
     hal.contexts.push_back(user);
     return BM_OK;
@@ -98,16 +97,6 @@ int Access(void *, size_t, drv_mem_access_desc *desc, size_t count)
     EXPECT_EQ(desc->location.id, static_cast<uint32_t>(hal.driver));
     EXPECT_EQ(desc->location.side, MEM_DEV_SIDE);
     return hal.access;
-}
-
-int Import(uint64_t shared, uint32_t driver, drv_mem_handle_t **handle)
-{
-    hal.order.push_back("import");
-    EXPECT_EQ(shared, SHARED);
-    EXPECT_EQ(driver, static_cast<uint32_t>(hal.driver));
-    ++hal.imports;
-    *handle = hal.import == 0 && !hal.nullHandle ? HANDLE : nullptr;
-    return hal.import;
 }
 
 int Export(drv_mem_handle_t *handle, uint64_t *shared)
@@ -152,70 +141,59 @@ int32_t FakeMetaInit(uint16_t, uint64_t, uint64_t &base, AscendSocType, void **h
     return BM_OK;
 }
 
-ock::mf::Result Ipc(void **, const char *, uint64_t flag)
-{
-    ++hal.ipcCalls;
-    hal.ipcFlag = flag;
-    return BM_ERROR;
-}
 } // namespace
 
 class HybmHalVmmLifecycleTest : public testing::Test {
 protected:
-    int oldUser_{-1}, oldPhysical_{-1};
-
     void SetUp() override
     {
         GlobalMockObject::reset();
         hal = {};
         testSoc = ASCEND_310P;
-        MOCK_API(DlAclApi::GetAscendSocType).stubs().will(invoke(TestSoc));
-        oldUser_ = MemSegment::deviceId_;
-        oldPhysical_ = MemSegment::devicePhyId_;
-        MemSegment::deviceId_ = 0;
-        MemSegment::devicePhyId_ = 2;
+        MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *)).stubs().will(invoke(TestSoc));
         VmmHandleRegistry::map_.clear();
-        MOCK_API(DlAclApi::RtGetLogicDevIdByUserDevId).stubs().will(invoke(Translate));
-        MOCK_API(DlAclApi::AclrtSetDevice).stubs().will(invoke(Context));
+        MOCKER_CPP(&AscendApiImpl::GetLogicDevIdByUserDevId, ock::mf::Result(*)(AscendApiImpl *, int32_t, int32_t *))
+            .stubs()
+            .will(invoke(Translate));
+        MOCKER_CPP(&AscendApiImpl::SetDevice, ock::mf::Result(*)(AscendApiImpl *, int32_t, bool))
+            .stubs()
+            .will(invoke(Context));
         MOCK_API(DlHalApi::HalMemAddressReserve).stubs().will(invoke(Reserve));
         MOCK_API(DlHalApi::HalMemCreate).stubs().will(invoke(Create));
         MOCK_API(DlHalApi::HalMemMap).stubs().will(invoke(Map));
         MOCK_API(DlHalApi::HalMemSetAccess).stubs().will(invoke(Access));
-        MOCK_API(DlHalApi::HalMemImportFromShareableHandle).stubs().will(invoke(Import));
         MOCK_API(DlHalApi::HalMemExportToShareableHandle).stubs().will(invoke(Export));
         MOCK_API(DlHalApi::HalMemShareHandleSetAttribute).stubs().will(invoke(Attribute));
         MOCK_API(DlHalApi::HalMemUnmap).stubs().will(invoke(Unmap));
         MOCK_API(DlHalApi::HalMemRelease).stubs().will(invoke(Release));
         MOCK_API(DlHalApi::HalMemAddressFree).stubs().will(invoke(FreeAddress));
-        MOCK_API(DlAclApi::AclrtMallocPhysical).expects(never());
-        MOCK_API(DlAclApi::AclrtFreePhysical).expects(never());
-        MOCK_API(DlAclApi::AclrtReserveMemAddress).expects(never());
-        MOCK_API(DlAclApi::AclrtReleaseMemAddress).expects(never());
-        MOCK_API(DlAclApi::AclrtMapMem).expects(never());
-        MOCK_API(DlAclApi::AclrtUnmapMem).expects(never());
-        MOCK_API(DlAclApi::AclrtMemSetAccess).expects(never());
-        MOCK_API(DlAclApi::AclrtMemImportFromShareableHandle).expects(never());
-        MOCK_API(DlAclApi::AclrtMemExportToShareableHandle).expects(never());
+        MOCKER_CPP(&AscendApiImpl::MallocPhysical,
+                   ock::mf::Result(*)(AscendApiImpl *, void **, size_t, const void *, uint64_t))
+            .expects(never());
+        MOCKER_CPP(&AscendApiImpl::FreePhysical, ock::mf::Result(*)(AscendApiImpl *, void *)).expects(never());
+        MOCKER_CPP(&AscendApiImpl::ReserveMemAddress,
+                   ock::mf::Result(*)(AscendApiImpl *, void **, size_t, size_t, void *, uint64_t))
+            .expects(never());
+        MOCKER_CPP(&AscendApiImpl::ReleaseMemAddress, ock::mf::Result(*)(AscendApiImpl *, void *)).expects(never());
+        MOCKER_CPP(&AscendApiImpl::MapMem,
+                   ock::mf::Result(*)(AscendApiImpl *, void *, size_t, size_t, void *, uint64_t))
+            .expects(never());
+        MOCKER_CPP(&AscendApiImpl::UnmapMem, ock::mf::Result(*)(AscendApiImpl *, void *)).expects(never());
+        MOCKER_CPP(&AscendApiImpl::MemSetAccess, ock::mf::Result(*)(AscendApiImpl *, void *, size_t, void *, size_t))
+            .expects(never());
+        MOCKER_CPP(&AscendApiImpl::MemImportFromShareableHandle,
+                   ock::mf::Result(*)(AscendApiImpl *, uint64_t, int32_t, void **))
+            .expects(never());
+        MOCKER_CPP(&AscendApiImpl::MemExportToShareableHandle,
+                   ock::mf::Result(*)(AscendApiImpl *, void *, uint32_t, uint64_t, uint64_t *))
+            .expects(never());
     }
 
     void TearDown() override
     {
         VmmHandleRegistry::map_.clear();
-        MemSegment::deviceId_ = oldUser_;
-        MemSegment::devicePhyId_ = oldPhysical_;
         GlobalMockObject::verify();
         GlobalMockObject::reset();
-    }
-
-    UserHbmExportSliceInfo Slice(uint32_t peer = 3)
-    {
-        UserHbmExportSliceInfo info{};
-        info.rankId = 1;
-        info.devicePhyId = peer;
-        info.shareableHandle = SHARED;
-        info.size = HYBM_LARGE_PAGE_SIZE;
-        strcpy(info.name, "hal-trans-test");
-        return info;
     }
 
     HalVmmBuffer Registered()
@@ -374,76 +352,6 @@ TEST_F(HybmHalVmmLifecycleTest, OversizedRegistrationStopsBeforeExport)
     EXPECT_TRUE(hal.order.empty());
 }
 
-TEST_F(HybmHalVmmLifecycleTest, SameCardImportKeepsLocalContext)
-{
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    ASSERT_EQ(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_TRUE(hal.contexts.empty());
-    EXPECT_EQ(hal.order, (std::vector<std::string>{"reserve", "import", "map", "access"}));
-    segment.CleanupImportedVmm("hal-trans-test");
-    EXPECT_TRUE(segment.importedVmmInfo_.empty());
-}
-
-TEST_F(HybmHalVmmLifecycleTest, CrossCardImportAlsoKeepsLocalContext)
-{
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    ASSERT_EQ(segment.ImportVmmSlice(Slice(6), address), BM_OK);
-    EXPECT_TRUE(hal.contexts.empty());
-    EXPECT_EQ(hal.imports, 1);
-}
-
-TEST_F(HybmHalVmmLifecycleTest, TranslationFailureStopsBeforeReserve)
-{
-    hal.translate = BM_ERROR;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_TRUE(hal.order.empty());
-}
-
-TEST_F(HybmHalVmmLifecycleTest, ImportFailureFreesOnlyReservedAddress)
-{
-    hal.import = BM_ERROR;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_EQ(hal.order, (std::vector<std::string>{"reserve", "import", "free"}));
-    EXPECT_TRUE(hal.contexts.empty());
-}
-
-TEST_F(HybmHalVmmLifecycleTest, ImportedMapFailureReleasesOwnedHandle)
-{
-    hal.map = BM_ERROR;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_EQ(hal.order, (std::vector<std::string>{"reserve", "import", "map", "release", "free"}));
-}
-
-TEST_F(HybmHalVmmLifecycleTest, ImportedAccessFailureDoesNotReturnMappedAddress)
-{
-    hal.access = BM_ERROR;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_EQ(address, nullptr);
-    EXPECT_EQ(hal.order.back(), "free");
-}
-
-TEST_F(HybmHalVmmLifecycleTest, CleanupMultipleImportsDoesNotInvalidateIteration)
-{
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    auto first = Slice();
-    ASSERT_EQ(segment.ImportVmmSlice(first, address), BM_OK);
-    strcpy(first.name, "second-hal-import");
-    ASSERT_EQ(segment.ImportVmmSlice(first, address), BM_OK);
-    segment.CloseMemory();
-    EXPECT_TRUE(segment.importedVmmInfo_.empty());
-}
-
 TEST_F(HybmHalVmmLifecycleTest, MetadataUsesFixedAddressAndDriverPermissions)
 {
     void *address = nullptr, *handle = nullptr;
@@ -455,7 +363,6 @@ TEST_F(HybmHalVmmLifecycleTest, MetadataUsesFixedAddressAndDriverPermissions)
 
 TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorSelectsHalFor310P)
 {
-    MOCK_API(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
     void *address = hybm_alloc_vmm_buffer(0, 4, 4096);
     ASSERT_NE(address, nullptr);
     EXPECT_EQ(hal.contexts, (std::vector<int32_t>{0}));
@@ -464,22 +371,18 @@ TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorSelectsHalFor310P)
     EXPECT_TRUE(VmmHandleRegistry::map_.empty());
 }
 
-TEST_F(HybmHalVmmLifecycleTest, NegativeDriverDeviceStopsBeforeReserve)
+TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorStopsBeforeReserveWhenTranslationFails)
 {
-    hal.driver = -1;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
+    hal.translate = BM_ERROR;
+    EXPECT_EQ(hybm_alloc_vmm_buffer(0, 4, 4096), nullptr);
     EXPECT_TRUE(hal.order.empty());
 }
 
-TEST_F(HybmHalVmmLifecycleTest, NullImportedHandleFreesOnlyReservedAddress)
+TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorRejectsNegativeDriverDevice)
 {
-    hal.nullHandle = true;
-    HybmDevUserLegacySegment segment(MemSegmentOptions{}, 0);
-    void *address = nullptr;
-    EXPECT_NE(segment.ImportVmmSlice(Slice(), address), BM_OK);
-    EXPECT_EQ(hal.order, (std::vector<std::string>{"reserve", "import", "free"}));
+    hal.driver = -1;
+    EXPECT_EQ(hybm_alloc_vmm_buffer(0, 4, 4096), nullptr);
+    EXPECT_TRUE(hal.order.empty());
 }
 
 TEST_F(HybmHalVmmLifecycleTest, NullCreatedHandleDoesNotReturnSuccess)
@@ -490,56 +393,21 @@ TEST_F(HybmHalVmmLifecycleTest, NullCreatedHandleDoesNotReturnSuccess)
     EXPECT_EQ(hal.order, (std::vector<std::string>{"reserve", "create", "free"}));
 }
 
-TEST_F(HybmHalVmmLifecycleTest, SameCardIpcCompatibilityUsesPhysicalNumbers)
-{
-    MOCK_API(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
-    MOCKCPP_NS::mockAPI("CanSdmaReaches",
-                        reinterpret_cast<bool (*)(uint32_t, uint32_t, uint32_t)>(&MemSegment::CanSdmaReaches))
-        .stubs()
-        .will(returnValue(true));
-    MOCK_API(DlAclApi::AclrtIpcMemImportByKey).stubs().will(invoke(Ipc));
-    MemSegmentOptions options{};
-    options.rankCnt = 2;
-    options.dataOpType = HYBM_DOP_TYPE_SDMA;
-    HybmDevUserLegacySegment segment(options, 0);
-    auto info = Slice();
-    info.shareableHandle = 0;
-    MemSlicePtr slice;
-    EXPECT_EQ(segment.ImportSliceInfo(std::string(reinterpret_cast<char *>(&info), sizeof(info)), slice),
-              BM_DL_FUNCTION_FAILED);
-    EXPECT_EQ(hal.ipcCalls, 1);
-    EXPECT_EQ(hal.ipcFlag, ACL_RT_IPC_MEM_IMPORT_FLAG_DEFAULT);
-}
-
-TEST_F(HybmHalVmmLifecycleTest, CrossCardIpcCompatibilityUsesPhysicalNumbers)
-{
-    MOCK_API(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
-    MOCKCPP_NS::mockAPI("CanSdmaReaches",
-                        reinterpret_cast<bool (*)(uint32_t, uint32_t, uint32_t)>(&MemSegment::CanSdmaReaches))
-        .stubs()
-        .will(returnValue(true));
-    MOCK_API(DlAclApi::AclrtIpcMemImportByKey).stubs().will(invoke(Ipc));
-    MemSegment::deviceId_ = 1;
-    MemSegmentOptions options{};
-    options.rankCnt = 2;
-    options.dataOpType = HYBM_DOP_TYPE_SDMA;
-    HybmDevUserLegacySegment segment(options, 0);
-    auto info = Slice(0);
-    info.shareableHandle = 0;
-    MemSlicePtr slice;
-    EXPECT_EQ(segment.ImportSliceInfo(std::string(reinterpret_cast<char *>(&info), sizeof(info)), slice),
-              BM_DL_FUNCTION_FAILED);
-    EXPECT_EQ(hal.ipcCalls, 1);
-    EXPECT_EQ(hal.ipcFlag, ACL_RT_IPC_MEM_IMPORT_FLAG_ENABLE_PEER_ACCESS);
-}
-
 TEST_F(HybmHalVmmLifecycleTest, LegacyRegisteredBufferStillUsesAclRelease)
 {
     GlobalMockObject::reset();
-    MOCK_API(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
-    MOCK_API(DlAclApi::AclrtUnmapMem).expects(once()).will(returnValue(BM_OK));
-    MOCK_API(DlAclApi::AclrtReleaseMemAddress).expects(once()).will(returnValue(BM_OK));
-    MOCK_API(DlAclApi::AclrtFreePhysical).expects(once()).will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::SetDevice, ock::mf::Result(*)(AscendApiImpl *, int32_t, bool))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::UnmapMem, ock::mf::Result(*)(AscendApiImpl *, void *))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::ReleaseMemAddress, ock::mf::Result(*)(AscendApiImpl *, void *))
+        .expects(once())
+        .will(returnValue(BM_OK));
+    MOCKER_CPP(&AscendApiImpl::FreePhysical, ock::mf::Result(*)(AscendApiImpl *, void *))
+        .expects(once())
+        .will(returnValue(BM_OK));
     MOCK_API(DlHalApi::HalMemRelease).expects(never());
     VmmHandleRegistry::Register(reinterpret_cast<void *>(ADDRESS), reinterpret_cast<void *>(HANDLE), 0);
     EXPECT_EQ(VmmHandleRegistry::Release(reinterpret_cast<void *>(ADDRESS)), BM_OK);
@@ -548,13 +416,12 @@ TEST_F(HybmHalVmmLifecycleTest, LegacyRegisteredBufferStillUsesAclRelease)
 
 TEST_F(HybmHalVmmLifecycleTest, MetadataReleaseFailureCanRetryWithoutDoubleUnmap)
 {
-    MOCK_API(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
     MOCK_API(HalGvaPrecheck).stubs().will(returnValue(BM_OK));
     MOCK_API(DlApi::LoadLibrary).stubs().will(returnValue(BM_OK));
     MOCK_API(ptracer_init).stubs().will(returnValue(BM_OK));
     MOCK_API(ptracer_uninit).stubs();
     MOCK_API(hybm_init_hbm_gva).stubs().will(invoke(FakeMetaInit));
-    MOCK_API(HybmStreamManager::DestroyAllThreadHybmStream).stubs();
+    MOCK_API(HybmStreamManager::ExplicitDestroyAllThreadHybmStream).stubs();
     MOCK_API(DlApi::CleanupLibrary).expects(once());
     ASSERT_EQ(hybm_init(0, 0), BM_OK);
     hal.release = BM_ERROR;
