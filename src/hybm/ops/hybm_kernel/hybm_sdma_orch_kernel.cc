@@ -82,9 +82,14 @@ constexpr uint32_t DRV_SQCQ_PROP_SQ_BASE = 6;   // 属性编号: SQ 环基址
 constexpr uint32_t DRV_SQCQ_PROP_SQ_DEPTH = 7;  // 属性编号: SQ 环深度
 constexpr uint32_t kInfoValueLen = 8;           // HAL 请求 value 数组长度(配置/查询同)
 constexpr size_t kSqeSize = 64;                 // SQE 尺寸(64B = 8×u64)
-constexpr uint32_t kSqFullRetry = 1000;              // SQ 满活查询自旋上限(×1ms)
-constexpr uint32_t kSqFullBackoffUs = 1000;     // SQ 满退避粒度
+constexpr uint64_t kNanosecondsPerSecond = 1000000000ULL;
+// 原先 SQ 和暂存槽的累计休眠预算均约为 1 秒。保留这一容错时间，避免短暂拥塞导致通信提前退出。
+constexpr uint64_t kSdmaWaitTimeoutSeconds = 1;
+constexpr uint32_t kSdmaClockInterval = 64;
 
+constexpr int32_t K_SDMA_SQ_SPACE_ERROR = 1360;
+constexpr int32_t K_SDMA_SQE_RESERVE_ERROR = 1363;
+constexpr int32_t K_SDMA_STAGE_WAIT_ERROR = 1366;
 constexpr int32_t kSdmaDoorbellError = 1390; // 提交 SQ tail 失败，写入结果区供主机诊断
 
 // HAL 请求结构(HAL 侧按定长 value 数组解释; 前五域为定位五元组)
@@ -194,12 +199,46 @@ int32_t cp1QueryProp(uint32_t devId, uint32_t sqId, uint32_t prop, uint32_t *v0,
 
 int32_t flushBatchDoorbell(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx);
 
+int32_t readMonotonicNs(uint64_t &now);
+
+// 首次确认资源不足时开始计时，持续等待时每 64 次轮询才读一次系统时钟。
+struct SdmaWaitBudget {
+    uint64_t startNs = 0;
+    uint64_t polls = 0;
+
+    bool CanRetry(uint32_t sqId, const char *resource)
+    {
+        if (polls++ % kSdmaClockInterval != 0) {
+            return true;
+        }
+        uint64_t now = 0;
+        if (readMonotonicNs(now) != 0) {
+            fprintf(stderr, "ERROR: SDMA clock read failed: sqId=%u resource=%s\n", sqId, resource);
+            return false;
+        }
+        if (polls == 1) {
+            startNs = now;
+        }
+        if (now - startNs >= kSdmaWaitTimeoutSeconds * kNanosecondsPerSecond) {
+            fprintf(stderr, "ERROR: SDMA wait timeout: sqId=%u resource=%s\n", sqId, resource);
+            return false;
+        }
+        return true;
+    }
+};
+
+// 两种暂时不可用的状态只在调度器内部传递，不能作为 kernel 错误码上报。
+enum SdmaRetryStatus : int32_t {
+    SQ_BUSY = -1,
+    STAGE_BUSY = -2,
+};
+
 // SQE硬件提交队列保留一个空槽，用于区分空队列和满队列。
 // 等待硬件消费前先提交已有任务，避免当前批次尚未提交而无法前进。
 int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint32_t count)
 {
     if (count >= c->sqDepth) {
-        return 1363;
+        return K_SDMA_SQE_RESERVE_ERROR;
     }
     auto available = [c]() {
         const uint32_t used = (c->sqTail >= c->sqHead) ? c->sqTail - c->sqHead : c->sqDepth - c->sqHead + c->sqTail;
@@ -209,26 +248,23 @@ int32_t reserveSqeSpace(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, uint3
         return 0;
     }
     if (c->sqTail == 0 || flushBatchDoorbell(p, c) != 0) {
-        return 1363;
+        return K_SDMA_SQE_RESERVE_ERROR;
     }
-    for (uint32_t retry = 0; retry < kSqFullRetry; ++retry) {
-        usleep(kSqFullBackoffUs);
-        uint32_t liveHead = 0;
-        if (cp1QueryProp(p->devId, c->sqId, DRV_SQCQ_PROP_SQ_HEAD, &liveHead, nullptr) != 0) {
-            return 1363;
-        }
-        c->sqHead = liveHead;
-        if (available() >= count) {
-            return 0;
-        }
+    // 每次调度只刷新一次。空间仍不足时让主循环检查停止标志和运行期限。
+    const int32_t ret = cp1QueryProp(p->devId, c->sqId, DRV_SQCQ_PROP_SQ_HEAD, &c->sqHead, nullptr);
+    if (ret != 0) {
+        (void)fprintf(stderr, "ERROR: SDMA SQ head query failed: devId=%u sqId=%u ret=%d\n",
+                      p->devId, c->sqId, ret);
+        return K_SDMA_SQE_RESERVE_ERROR;
     }
-    return 1363;
+    return available() >= count ? 0 : SQ_BUSY;
 }
 
 int32_t submitSqe(const ock::mf::HybmSdmaOrchParam *p, SqContext *c, const uint8_t sqe[kSqeSize])
 {
-    if (reserveSqeSpace(p, c, 1) != 0) {
-        return 1363;
+    const int32_t ret = reserveSqeSpace(p, c, 1);
+    if (ret != 0) {
+        return ret;
     }
     volatile uint8_t *slot = reinterpret_cast<volatile uint8_t *>(c->sqBase) +
                              static_cast<uint64_t>(c->sqTail) * kSqeSize;
@@ -372,7 +408,7 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
     const uint32_t descriptors = (mail.len ? 1U : 0U) + (signalDst ? 1U : 0U) + 1U;
     const uint32_t count = ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) ? descriptors + 1 : descriptors;
     if (reserveSqeSpace(p, ctx, count) != 0) {
-        return 1360;
+        return K_SDMA_SQ_SPACE_ERROR;
     }
     // 固件将 doorbell 尾值 0 当作空环；插入自拷贝占位使提交尾值非零。
     if ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) {
@@ -387,9 +423,9 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
     if (mail.len) {
         buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId, mail.src, mail.dst, static_cast<uint32_t>(mail.len),
                           p->devId, p->overflowAddr, ssid, sqeOpcode);
-        int32_t r = submitSqe(p, ctx, sqe); // 满环活查询在 submitSqe 内自旋(上限 1s)
+        int32_t r = submitSqe(p, ctx, sqe);
         if (r != 0) {
-            return 1360; // 错误码: SQ 持续满/查询失败
+            return K_SDMA_SQ_SPACE_ERROR; // 错误码: SQ 持续满/查询失败
         }
     }
     if (signalDst) {
@@ -429,6 +465,28 @@ int32_t flushBatchDoorbell(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx)
     }
     ctx->pendingDoorbell = false;
     return 0;
+}
+
+// 前次 DMA 读完暂存槽后才能覆盖。完成戳已到达时，保留当前批次到批末再提交。
+int32_t CheckStageSlot(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint32_t queueIdx, uint64_t seq)
+{
+    if (seq < SMEM_SHM_SDMA_RS_STAGE_SLOTS) {
+        return 0;
+    }
+    const uint64_t previous = seq - SMEM_SHM_SDMA_RS_STAGE_SLOTS;
+    const uint64_t previousStamp = p->resBase + SMEM_SHM_SDMA_RS_QUIET +
+        queueIdx * SMEM_SHM_SDMA_RS_QUIET_STRIDE + (previous % SMEM_SHM_SDMA_RS_QUIET_SLOTS) * 8;
+    if (loadCell(previousStamp) >= previous + 1) {
+        return 0;
+    }
+    if (!ctx->pendingDoorbell) {
+        return STAGE_BUSY;
+    }
+    const int32_t flushRet = flushBatchDoorbell(p, ctx);
+    if (flushRet != 0) {
+        return flushRet;
+    }
+    return loadCell(previousStamp) >= previous + 1 ? 0 : STAGE_BUSY;
 }
 
 // 消费请求并推进本端游标；队列标识对端和发起 block。
@@ -492,24 +550,16 @@ int32_t consumeOneMail(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint
     }
     const uint64_t stageSlot = p->resBase + SMEM_SHM_SDMA_RS_STAGE + queueIdx * SMEM_SHM_SDMA_RS_STAGE_STRIDE +
                                 (seq % SMEM_SHM_SDMA_RS_STAGE_SLOTS) * sizeof(HybmSdmaReqMail);
+    // 先确认私有暂存槽可复用，再为整组描述符申请共享 SQ，重试前不改写任何槽位。
+    const int32_t stageRet = CheckStageSlot(p, ctx, queueIdx, seq);
+    if (stageRet != 0) {
+        return stageRet;
+    }
     const uint32_t descriptors = (mail.len ? 1U : 0U) + (hasSignal ? 1U : 0U) + 1U;
     const uint32_t count = (ctx->sqTail + descriptors) % ctx->sqDepth == 0 ? descriptors + 1 : descriptors;
-    if (reserveSqeSpace(p, ctx, count) != 0) { return 1360; }
-    // 前次传输完成前，暂存槽仍是 DMA 源，不能覆盖。
-    if (seq >= SMEM_SHM_SDMA_RS_STAGE_SLOTS) {
-        const uint64_t previous = seq - SMEM_SHM_SDMA_RS_STAGE_SLOTS;
-        const uint64_t previousStamp = p->resBase + SMEM_SHM_SDMA_RS_QUIET +
-            queueIdx * SMEM_SHM_SDMA_RS_QUIET_STRIDE +
-            (previous % SMEM_SHM_SDMA_RS_QUIET_SLOTS) * 8;
-        const int32_t flushRet = flushBatchDoorbell(p, ctx);
-        if (flushRet != 0) {
-            return flushRet;
-        }
-        uint32_t tries = 0;
-        while (loadCell(previousStamp) < previous + 1) {
-            if (++tries == 10000) { return 1366; }
-            usleep(100);
-        }
+    const int32_t spaceRet = reserveSqeSpace(p, ctx, count);
+    if (spaceRet != 0) {
+        return spaceRet == SQ_BUSY ? SQ_BUSY : K_SDMA_SQ_SPACE_ERROR;
     }
     uint64_t *st = reinterpret_cast<uint64_t *>(stageSlot);
     if (hasSignal) { st[1] = signalValue; }
@@ -538,6 +588,19 @@ struct ScanContext {
     uint32_t next;
     uint64_t heads[SMEM_SHM_SDMA_QUEUE_COUNT];
     uint32_t queues[SMEM_SHM_SDMA_QUEUE_COUNT];
+    SdmaWaitBudget sqSpaceWait;
+    SdmaWaitBudget stageSlotWait[SMEM_SHM_SDMA_QUEUE_COUNT];
+
+    // 其他队列提交成功时，仍保留当前队首的等待时间。
+    bool CanRetryStage(uint32_t sqId, uint32_t q)
+    {
+        if (stageSlotWait[q].CanRetry(sqId, "stage completion")) {
+            return true;
+        }
+        (void)fprintf(stderr, "ERROR: SDMA stage unavailable: queue=%u seq=%llu\n", q,
+                      static_cast<unsigned long long>(heads[q]));
+        return false;
+    }
 };
 
 // 轮转消费最多 8 个请求，已观察到的积压处理完即返回，不等待凑满。
@@ -553,16 +616,27 @@ int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16
     while (backlog && batch < kDoorbellBatch) {
         backlog = false;
         for (uint32_t visited = 0; visited < scan.count && batch < kDoorbellBatch; ++visited) {
-            const uint32_t q = scan.queues[scan.next];
+            const uint32_t ordinal = scan.next;
+            const uint32_t q = scan.queues[ordinal];
             scan.next = HybmSdmaNextScan(scan.next, scan.count);
             const uint64_t tail = readTail(q);
             if (scan.heads[q] == tail) {
                 continue;
             }
             const int32_t ret = consumeOneMail(p, ctx, ssid, q, scan.heads[q]);
-            if (ret != 0) {
-                return ret;
+            if (ret == STAGE_BUSY && scan.CanRetryStage(ctx->sqId, q)) {
+                continue;
             }
+            if (ret == SQ_BUSY) {
+                // 所有队列共用同一 SQ。保留重试顺位，避免较小的请求持续抢占空位。
+                scan.next = ordinal;
+                return scan.sqSpaceWait.CanRetry(ctx->sqId, "SQ space") ? 0 : K_SDMA_SQ_SPACE_ERROR;
+            }
+            if (ret != 0) {
+                return ret == STAGE_BUSY ? K_SDMA_STAGE_WAIT_ERROR : ret;
+            }
+            scan.sqSpaceWait = {};
+            scan.stageSlotWait[q] = {};
             ++scan.heads[q];
             ++ctx->result->consumed;
             ++batch;
@@ -590,7 +664,7 @@ int32_t readMonotonicNs(uint64_t &now)
     // 使用系统调用，避免libc的VDSO路径读取当前AICPU环境不可用的计数寄存器。
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts) != 0)
         return 1370;
-    now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+    now = static_cast<uint64_t>(ts.tv_sec) * kNanosecondsPerSecond + static_cast<uint64_t>(ts.tv_nsec);
     return 0;
 }
 
@@ -606,7 +680,7 @@ int32_t initEpochBudget(const ock::mf::HybmSdmaOrchParam *p, EpochBudget &budget
     if (readMonotonicNs(now) != 0)
         return 1370;
     budget.heartbeatTicks = static_cast<uint64_t>(seconds) * HYBM_SDMA_ORCH_HEARTBEAT_HZ;
-    budget.deadlineNs = now + static_cast<uint64_t>(seconds) * 1000000000ULL;
+    budget.deadlineNs = now + static_cast<uint64_t>(seconds) * kNanosecondsPerSecond;
     return 0;
 }
 
@@ -752,7 +826,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
             (void)flushBatchDoorbell(p, &ctx); // 已入环部分尽力冲出
             break;
         }
-        if (batch == 0) { // 全环空(扫描一轮零消费)
+        if (batch == 0) { // 队列均为空或暂时无法提交，返回循环顶部检查退出条件
             continue;
         }
         ret = flushBatchDoorbell(p, &ctx); // 批末统一敲铃
