@@ -71,7 +71,10 @@ private:
     std::string GetShmFilePath(uint32_t rankId) const noexcept;
     std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept;
     Result MapLocalShm() noexcept;
-    Result MapImportedShm(uint32_t rankId) noexcept;
+    Result MapImportedShm(const ShmExportInfo &info) noexcept;
+    Result OpenImportedShm(uint32_t rankId, int &fd) noexcept;
+    Result GrowLocalShm(uint64_t size) noexcept;
+    void RollbackGrowth(uint64_t offset, uint64_t size) noexcept;
     Result RemapRemoteAsReserved(uint32_t rankId) noexcept;
     void CloseImportedShmFds() noexcept;
     bool TryHugetlbfsAvailable() noexcept;
@@ -87,7 +90,7 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::unordered_set<uint32_t> mappedRemoteRanks_;
+    std::unordered_map<uint32_t, std::vector<uint64_t>> remoteEnds_;
     std::unordered_map<uint32_t, int> importedShmFds_;
     std::unordered_map<uint32_t, bool> importedHugetlbfsFlags_;
     int localShmFd_{-1};

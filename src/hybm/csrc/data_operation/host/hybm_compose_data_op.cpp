@@ -16,6 +16,20 @@
 
 namespace ock {
 namespace mf {
+namespace {
+// 同机共享 DRAM 的 GVA 也是本进程 HVA。异构 G2G 可直接复用 H2G/G2H，保留设备端的拓扑信息。
+hybm_data_copy_direction ResolveDualDirection(hybm_data_copy_direction direction) noexcept
+{
+    if (direction == HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE) {
+        return HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
+    }
+    if (direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST) {
+        return HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
+    }
+    return direction;
+}
+} // namespace
+
 HostComposeDataOp::HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm,
                                      HybmEntityTagInfoPtr tag) noexcept
     : options_{std::move(options)}, transport_{std::move(tm)}, entityTagInfo_{std::move(tag)}
@@ -116,6 +130,9 @@ void HostComposeDataOp::UnInitialize() noexcept
 Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
+    if (IsLocalDualPool(options_)) {
+        direction = ResolveDualDirection(direction);
+    }
     auto availableOps = GetPrioritedDataOperators(options, direction);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy from rank " << options.srcRankId << " to rank " << options.destRankId
@@ -147,6 +164,9 @@ Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_dire
 Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
+    if (IsLocalDualPool(options_)) {
+        direction = ResolveDualDirection(direction);
+    }
     const bool hostShm = IsLocalDualPool(options_) && HostDataOpHostShm::IsSupportedDirection(direction);
     if (!hostShm && AllSupportSdma(options)) {
         return sdmaDataOperator_->BatchDataCopy(params, direction, options);
@@ -197,6 +217,9 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
 Result HostComposeDataOp::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
+    if (IsLocalDualPool(options_)) {
+        direction = ResolveDualDirection(direction);
+    }
     auto availableOps = GetPrioritedDataOperators(options, direction);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy async from rank " << options.srcRankId << " to rank " << options.destRankId

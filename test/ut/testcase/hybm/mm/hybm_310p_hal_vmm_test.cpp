@@ -367,6 +367,16 @@ TEST_F(Hybm310PHalVmmTest, TwoRanksRejectCrossCardP2pDdrBeforePeerEnable)
     EXPECT_TRUE(segment.imports_.empty());
 }
 
+TEST_F(Hybm310PHalVmmTest, TwoRanksAllowCrossCardP2pDdr)
+{
+    MemSegmentOptions options{};
+    options.rankCnt = 2;
+    options.allowCrossCardPair = true;
+    HybmVmmBasedSegment segment(options, 0);
+    EXPECT_EQ(segment.Validate310PSharing({Encode(SharingInfo(6, false))}), BM_OK);
+    EXPECT_EQ(segment.Validate310PSharing({Encode(SharingInfo(6, true))}), BM_NOT_SUPPORTED);
+}
+
 TEST_F(Hybm310PHalVmmTest, FourRanksImportTwoCompleteCards)
 {
     MemSegmentOptions options{};

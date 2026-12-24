@@ -411,8 +411,9 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 
 310P 同机 BM 仅创建 DRAM 池时使用 `SMEMB_DATA_OP_HOST_SHM`。创建设备池或双池时使用 `SMEMB_DATA_OP_SDMA`。
 一次创建时同时指定非零的 HBM、DRAM 容量，即可用同一句柄 Join 一次，按内存类型查询两段地址。
-双池的 HBM 由 SDMA 算子访问，DRAM 由 HOST_SHM 算子访问。各 rank 的 DRAM 初始容量与最大容量须相同，
-双池不支持 56 位 GVA、外部 DRAM fd、DRAM 扩容及自定义标签路由。
+双池支持全局 DRAM 与全局 HBM 之间的双向 G2G。共享 DRAM 映射为本进程的 Host 地址，设备端由 SDMA 算子访问。
+双池可分别扩容 HBM 和 DRAM。各 rank 须使用相同的容量上限，拷贝范围须完整落在已映射的单个切片内。
+独立 HOST_SHM 池仍为固定容量。双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。
 
 在 310P 上使用 SDMA 时，同卡设备间的同步 L2G、G2L、G2G（含批量）可通过 HWTS 直接搬运。
 要求全局地址已登记并完整映射、本地地址位于当前设备、无外部流、标志为 0、单项长度不超过 `UINT32_MAX`，且驱动提供队列接口。

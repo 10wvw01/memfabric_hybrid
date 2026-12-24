@@ -47,7 +47,9 @@ HostDataOpSDMA::~HostDataOpSDMA()
 Result HostDataOpSDMA::Initialize() noexcept
 {
     if (sdma310p_) {
-        return sdma310p_->Initialize();
+        auto ret = sdma310p_->Initialize();
+        inited_ = ret == BM_OK;
+        return ret;
     }
     if (inited_) {
         return BM_OK;
@@ -86,6 +88,7 @@ Result HostDataOpSDMA::Initialize() noexcept
 void HostDataOpSDMA::UnInitialize() noexcept
 {
     if (sdma310p_) {
+        inited_ = false;
         return sdma310p_->UnInitialize();
     }
     if (!inited_) {
@@ -103,68 +106,103 @@ void HostDataOpSDMA::UnInitialize() noexcept
 Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                 const ExtOptions &options) noexcept
 {
-    if (sdma310p_) {
-        return sdma310p_->DataCopy(params, direction, options);
-    }
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
+    const bool async = (options.flags & ASYNC_COPY_FLAG) || options.stream != nullptr;
+    return DispatchCopy(params, direction, options, async);
+}
 
-    if (options.flags & ASYNC_COPY_FLAG || options.stream != nullptr) {
-        return DataCopyAsync(params, direction, options);
+Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
+                                     const ExtOptions &options) noexcept
+{
+    auto ret = DispatchCopy(params, direction, options, true);
+    // 异步接口的正返回值保留给等待 ID，不能把 HAL 的正错误码当作提交成功。
+    return sdma310p_ && ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
+}
+
+Result HostDataOpSDMA::DispatchCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
+                                    const ExtOptions &options, bool async) noexcept
+{
+    auto ret = ValidateDirection(direction);
+    if (ret != BM_OK) {
+        return ret;
     }
+    if (!sdma310p_) {
+        TransformVa(params.src, params.dest, direction);
+    }
+    ret = CopyByDirection(params, direction, options, async);
+    if (ret != BM_OK || !async || sdma310p_) {
+        return ret;
+    }
+    return InnerWait(options, 0);
+}
+
+Result HostDataOpSDMA::CopyByDirection(hybm_copy_params &params, hybm_data_copy_direction direction,
+                                       const ExtOptions &options, bool async) noexcept
+{
     Result ret;
-    TransformVa(params.src, params.dest, direction);
     switch (direction) {
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_LD_TO_GD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_LD_TO_GD, ret);
             break;
         }
         case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LD, ret);
             break;
         }
         case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_LH_TO_GD);
-            ret = CopyLH2GD(params.dest, params.src, params.dataSize, options.stream);
+            ret = CopyHostDevice(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_LH_TO_GD, ret);
             break;
         }
         case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LH);
-            ret = CopyGD2LH(params.dest, params.src, params.dataSize, options.stream);
+            ret = CopyHostDevice(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LH, ret);
             break;
         }
         case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_GD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GD_TO_GD, ret);
             break;
         }
+        default:
+            return CopyGlobalHost(params, direction, options, async);
+    }
+    return ret;
+}
+
+Result HostDataOpSDMA::CopyGlobalHost(hybm_copy_params &params, hybm_data_copy_direction direction,
+                                      const ExtOptions &options, bool async) noexcept
+{
+    Result ret;
+    switch (direction) {
         case HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_GH);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GD_TO_GH, ret);
             break;
         }
         case HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_GD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GH_TO_GD, ret);
             break;
         }
         case HYBM_GLOBAL_HOST_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_GD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GH_TO_GD, ret);
             break;
         }
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_LD_TO_GH);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_LD_TO_GH, ret);
             break;
         }
@@ -182,7 +220,7 @@ Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_directi
         }
         case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_LD);
-            ret = CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+            ret = CopyG2G(params, direction, options, async);
             TP_TRACE_END(TP_HYBM_SDMA_GH_TO_LD, ret);
             break;
         }
@@ -191,6 +229,30 @@ Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_directi
             ret = BM_INVALID_PARAM;
     }
     return ret;
+}
+
+Result HostDataOpSDMA::CopyG2G(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options,
+                               bool async) noexcept
+{
+    if (sdma310p_) {
+        return sdma310p_->Submit(params, direction, options);
+    }
+    if (async) {
+        return CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
+    }
+    return CopyG2G(params.dest, params.src, params.dataSize, options.flags, options.stream);
+}
+
+Result HostDataOpSDMA::CopyHostDevice(hybm_copy_params &params, hybm_data_copy_direction direction,
+                                      const ExtOptions &options) noexcept
+{
+    if (sdma310p_) {
+        return sdma310p_->Submit(params, direction, options);
+    }
+    if (direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE) {
+        return CopyLH2GD(params.dest, params.src, params.dataSize, options.stream);
+    }
+    return CopyGD2LH(params.dest, params.src, params.dataSize, options.stream);
 }
 
 Result HostDataOpSDMA::CopyLH2GD(void *gvaAddr, const void *hostAddr, size_t count, void *stream) noexcept
@@ -248,98 +310,13 @@ Result HostDataOpSDMA::CopyGD2LH(void *hostAddr, const void *gvaAddr, size_t cou
     return BM_OK;
 }
 
-Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
-                                     const ExtOptions &options) noexcept
+Result HostDataOpSDMA::ValidateDirection(hybm_data_copy_direction direction) const noexcept
 {
-    if (sdma310p_) {
-        // 正数保留给等待 ID，HAL 原始错误码已在调用处记录。
-        const auto ret = sdma310p_->DataCopy(params, direction, options);
-        return ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
+    if (direction >= HYBM_DATA_COPY_DIRECTION_AUTO || (sdma310p_ && !HwtsSdmaEngine::Supports(direction))) {
+        BM_LOG_ERROR("Invalid SDMA direction:" << direction);
+        return BM_INVALID_PARAM;
     }
-    Result ret;
-    TransformVa(params.src, params.dest, direction);
-    switch (direction) {
-        case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_LD_TO_GD);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_LD_TO_GD, ret);
-            break;
-        }
-        case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LD);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LD, ret);
-            break;
-        }
-        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_LH_TO_GD);
-            ret = CopyLH2GD(params.dest, params.src, params.dataSize, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_LH_TO_GD, ret);
-            break;
-        }
-        case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LH);
-            ret = CopyGD2LH(params.dest, params.src, params.dataSize, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LH, ret);
-            break;
-        }
-        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_GD);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_GD, ret);
-            break;
-        }
-        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_GH);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_GH, ret);
-            break;
-        }
-        case HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_GD);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GH_TO_GD, ret);
-            break;
-        }
-        case HYBM_GLOBAL_HOST_TO_GLOBAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_GD);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GH_TO_GD, ret);
-            break;
-        }
-        case HYBM_LOCAL_HOST_TO_GLOBAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_LH_TO_GH);
-            ret = CopyLH2GH(params.dest, params.src, params.dataSize, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_LH_TO_GH, ret);
-            break;
-        }
-        case HYBM_GLOBAL_HOST_TO_LOCAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_LH);
-            ret = CopyGH2LH(params.dest, params.src, params.dataSize, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GH_TO_LH, ret);
-            break;
-        }
-        case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_LD_TO_GH_ASYNC);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_LD_TO_GH_ASYNC, ret);
-            break;
-        }
-        case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE: {
-            TP_TRACE_BEGIN(TP_HYBM_SDMA_GH_TO_LD_ASYNC);
-            ret = CopyG2GAsync(params.dest, params.src, params.dataSize, options.flags, options.stream);
-            TP_TRACE_END(TP_HYBM_SDMA_GH_TO_LD_ASYNC, ret);
-            break;
-        }
-        default:
-            BM_LOG_ERROR("data copy invalid direction: " << direction);
-            ret = BM_INVALID_PARAM;
-    }
-    if (ret != 0) {
-        BM_LOG_ERROR("Failed to copy data async ret: " << ret << " direction: " << direction);
-        return ret;
-    }
-    return InnerWait(options, ret);
+    return BM_OK;
 }
 
 void HostDataOpSDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
@@ -736,8 +713,12 @@ Result HostDataOpSDMA::QuantCopy(hybm_quant_copy_params &params) noexcept
     return BM_OK;
 };
 
-Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOptions &options) noexcept
+Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                    const ExtOptions &options) noexcept
 {
+    if (sdma310p_) {
+        return sdma310p_->Submit(params, direction, options);
+    }
     if ((options.flags & COPY_EXTEND_FLAG)) {
         return BatchCopyExtend(params, options.stream, options.flags);
     }
@@ -781,45 +762,65 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
 Result HostDataOpSDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
-    if (sdma310p_) {
-        return sdma310p_->BatchDataCopy(params, direction, options);
+    if (!params.sources || !params.destinations || !params.dataSizes || !params.batchSize) {
+        BM_LOG_ERROR("Invalid SDMA batch size:" << params.batchSize);
+        return BM_INVALID_PARAM;
     }
-    auto ret = 0;
-    for (uint32_t i = 0; i < params.batchSize; i++) {
-        TransformVa(params.sources[i], params.destinations[i], direction);
+    auto ret = ValidateDirection(direction);
+    if (ret != BM_OK) {
+        return ret;
     }
-    switch (direction) {
-        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: {
-            ret =
-                BatchCopyLH2GD(params.destinations, params.sources, params.dataSizes, params.batchSize, options.stream);
-            break;
+    // HWTS 提交时逐项解析原始 GVA，转换为 DVA 后无法判断是否跨卡。
+    if (!sdma310p_) {
+        for (uint32_t i = 0; i < params.batchSize; ++i) {
+            TransformVa(params.sources[i], params.destinations[i], direction);
         }
+    }
+    return BatchCopyByDirection(params, direction, options);
+}
+
+Result HostDataOpSDMA::BatchCopyHostDevice(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                           const ExtOptions &options) noexcept
+{
+    if (sdma310p_) {
+        return sdma310p_->Submit(params, direction, options);
+    }
+    if (direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE) {
+        return BatchCopyLH2GD(params.destinations, params.sources, params.dataSizes, params.batchSize, options.stream);
+    }
+    return BatchCopyGD2LH(params.destinations, params.sources, params.dataSizes, params.batchSize, options.stream);
+}
+
+Result HostDataOpSDMA::BatchCopyByDirection(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                            const ExtOptions &options) noexcept
+{
+    Result ret;
+    switch (direction) {
+        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE:
         case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: {
-            ret =
-                BatchCopyGD2LH(params.destinations, params.sources, params.dataSizes, params.batchSize, options.stream);
-            break;
+            return BatchCopyHostDevice(params, direction, options);
         }
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_LD_TO_GH);
-            ret = BatchCopyG2G(params, options);
+            ret = BatchCopyG2G(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_BATCH_LD_TO_GH, ret);
             break;
         }
         case HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_GH_TO_LD);
-            ret = BatchCopyG2G(params, options);
+            ret = BatchCopyG2G(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_BATCH_GH_TO_LD, ret);
             break;
         }
         case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_LD_TO_GD);
-            ret = BatchCopyG2G(params, options);
+            ret = BatchCopyG2G(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_BATCH_LD_TO_GD, ret);
             break;
         }
         case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
             TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_GD_TO_LD);
-            ret = BatchCopyG2G(params, options);
+            ret = BatchCopyG2G(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_BATCH_GD_TO_LD, ret);
             break;
         }
@@ -839,7 +840,7 @@ Result HostDataOpSDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_c
         }
         default:
             TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_G_TO_G);
-            ret = BatchCopyG2G(params, options);
+            ret = BatchCopyG2G(params, direction, options);
             TP_TRACE_END(TP_HYBM_SDMA_BATCH_G_TO_G, ret);
     }
     return ret;

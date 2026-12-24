@@ -322,8 +322,9 @@ class BmDataOpType(Enum):
 
 310P 同机 BM 仅创建 DRAM 池时使用 `BmDataOpType.HOST_SHM`。创建设备池或双池时使用 `BmDataOpType.SDMA`。
 一次创建时同时指定非零的 HBM、DRAM 容量，即可用同一句柄 Join 一次，按内存类型查询两段地址。
-双池的 HBM 由 SDMA 算子访问，DRAM 由 HOST_SHM 算子访问。各 rank 的 DRAM 初始容量与最大容量须相同，
-双池不支持 56 位 GVA、外部 DRAM fd、DRAM 扩容及自定义标签路由。
+双池支持全局 DRAM 与全局 HBM 之间的双向 G2G。共享 DRAM 映射为本进程的 Host 地址，设备端由 SDMA 算子访问。
+双池可分别扩容 HBM 和 DRAM。各 rank 须使用相同的容量上限，拷贝范围须完整落在已映射的单个切片内。
+独立 HOST_SHM 池仍为固定容量。双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。
 
 310P 的 `copy_data` 和 `copy_data_batch` 都按全局端的内存类型选择算子。
 Host 与设备直接互拷时，同步单项使用 ACL Memcpy，同步批量在同一流提交并在批末等待。

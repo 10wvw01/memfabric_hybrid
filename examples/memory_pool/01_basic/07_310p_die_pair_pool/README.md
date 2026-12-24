@@ -38,6 +38,7 @@ Atlas 300I Duo（Ascend310P3）上，两个 rank 分别使用同一张卡的两�
 | A | H2G 写对端 HBM，G2H 读本端 HBM | 是 | 是 |
 | B | G2G 从对端 HBM 拷到本端 HBM，再用 G2H 读回 | 是 | 否 |
 | C | H2GH 写对端 DRAM，GH2H 读本端 DRAM | 是 | 是 |
+| D | G2G 从对端 DRAM 拷到本端 HBM，再拷回对端 DRAM 的独立区域并读回 | 是 | 否 |
 
 C++ 各阶段应输出 `mismatch=0`，Python 两端应输出 `phases ok`，所有进程正常退出。
 

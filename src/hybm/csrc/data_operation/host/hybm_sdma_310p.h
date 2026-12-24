@@ -20,16 +20,16 @@
 namespace ock {
 namespace mf {
 // 310P 的 HAL 拷贝句柄不属于运行时流。每个实例按提交顺序等待，避免提前复用中转缓冲区。
-class Sdma310P final {
+class HwtsSdmaEngine final {
 public:
-    explicit Sdma310P(uint32_t rankId) noexcept : rankId_(rankId) {}
+    explicit HwtsSdmaEngine(uint32_t rankId) noexcept : rankId_(rankId) {}
 
     Result Initialize() noexcept;
     void UnInitialize() noexcept;
-    Result DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
-                    const ExtOptions &options) noexcept;
-    Result BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                         const ExtOptions &options) noexcept;
+    static bool Supports(hybm_data_copy_direction direction) noexcept;
+    Result Submit(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options) noexcept;
+    Result Submit(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                  const ExtOptions &options) noexcept;
     Result Wait() noexcept;
     void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept;
 
@@ -49,7 +49,7 @@ private:
     Result CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept;
     Result CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept;
     Result FinishPending() noexcept;
-    Result PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept;
+    Result PrepareCopy(const ExtOptions &options) const noexcept;
 
     const uint32_t rankId_;
     std::mutex mutex_;

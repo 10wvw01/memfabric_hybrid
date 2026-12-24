@@ -1847,7 +1847,7 @@ TEST_F(HybmEntityDefaultTest, SetThreadDeviceRestoresMissingContext)
     DlAclApi::pAclrtSetDevice = oldSetDevice;
 }
 
-TEST_F(HybmEntityDefaultTest, DualPoolUsesHostShmOnlyForFixedLocal310PBm)
+TEST_F(HybmEntityDefaultTest, DualPoolUsesHostShmForLocal310PBm)
 {
     using namespace ock::mf;
     hybm_options options{};
@@ -1872,6 +1872,8 @@ TEST_F(HybmEntityDefaultTest, DualPoolUsesHostShmOnlyForFixedLocal310PBm)
     EXPECT_EQ(entity.Initialize(&invalid), BM_INVALID_PARAM);
     invalid = options;
     invalid.hostVASpace /= 2;
+    EXPECT_TRUE(MemEntityDefault::UseHostShmForDualPool(invalid));
+    invalid.hostVASpace = options.maxDRAMSize + 1;
     EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(invalid));
     invalid = options;
     invalid.maxHBMSize = invalid.deviceVASpace = 0;

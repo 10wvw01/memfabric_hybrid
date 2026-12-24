@@ -14,6 +14,7 @@
 
 #include "hybm_entity.h"
 #include "hybm_entity_default.h"
+#include "hybm_va_manager.h"
 
 namespace ock {
 namespace mf {
@@ -26,7 +27,11 @@ public:
     }
 
 public:
-    MemEntityFactory() = default;
+    MemEntityFactory()
+    {
+        // 工厂析构时仍需注销遗留实体的地址，地址管理器必须先于工厂完成构造。
+        (void)HybmVaManager::GetInstance();
+    }
     ~MemEntityFactory();
 
     template<typename T = MemEntityDefault>

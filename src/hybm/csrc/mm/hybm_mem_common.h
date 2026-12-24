@@ -63,6 +63,7 @@ struct MemSegmentOptions {
     uint32_t flags = 0;
     int shmFd = -1;
     bool enable56BitsGva = false;
+    bool allowCrossCardPair = false;
 };
 } // namespace mf
 } // namespace ock

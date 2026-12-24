@@ -14,7 +14,7 @@
  * P5 实机端到端验收: 310P 单卡双 die(dev0/dev1) 2-rank BM 双池
  * HBM 池(SDMA 位 -> HybmVmmBasedSegment HAL 内存 + HostDataOpSDMA) +
  * DRAM 池(HOST_SHM -> HybmHostShmSegment)
- * 校验流: HBM 池 H2G(peer) -> G2H(own) 读回; G2G peer->own 读回; DRAM 池 H2GH/GH2H
+ * 校验流: HBM 池 H2G(peer) -> G2H(own) 读回; G2G peer->own 读回; DRAM 池 H2GH/GH2H 和异构 G2G 往返
  * 用法: ./p5_e2e 0 &  ./p5_e2e 1 &  wait
  */
 #include <cstdio>
@@ -108,6 +108,33 @@ static void PrepareWorkDir(void)
     }
     printf("[r1 FAIL] wait workdir ready timeout\n");
     exit(1);
+}
+
+// 两个方向使用不同的目标区，避免第一个方向失败后误读旧数据。
+static void VerifyMixedCopies(smem_bm_t pool, void *ownHbm, void *peerDram, uint64_t *readback)
+{
+    auto *device = static_cast<char *>(ownHbm) + 2 * TEST_LEN;
+    auto *host = static_cast<char *>(peerDram) + TEST_LEN;
+    smem_copy_params_t toDevice{peerDram, device, TEST_LEN, nullptr};
+    smem_copy_params_t toHost{device, host, TEST_LEN, nullptr};
+    Step("G2G peer DRAM to own HBM", smem_bm_copy(pool, &toDevice, SMEMB_COPY_G2G, 0));
+    Step("G2G own HBM to peer DRAM", smem_bm_copy(pool, &toHost, SMEMB_COPY_G2G, 0));
+    memset(readback, 0, TEST_LEN);
+    smem_copy_params_t read{host, readback, TEST_LEN, nullptr};
+    Step("GH2H read peer DRAM", smem_bm_copy(pool, &read, SMEMB_COPY_GH2H, 0));
+
+    // 阶段 C 写入对端 DRAM 的数据来自本 rank。
+    uint64_t mismatch = 0;
+    for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); ++i) {
+        if (readback[i] != TAG_DRAM + static_cast<uint64_t>(g_rank) * 0x10000ULL + i) {
+            ++mismatch;
+        }
+    }
+    printf("[r%d %s] PhaseD DRAM -> HBM -> DRAM mismatch=%llu\n", g_rank, mismatch == 0 ? "OK" : "FAIL",
+           static_cast<unsigned long long>(mismatch));
+    if (mismatch != 0) {
+        exit(1);
+    }
 }
 
 int main(int argc, char *argv[])
@@ -242,6 +269,7 @@ int main(int argc, char *argv[])
     if (mm != 0) {
         return 1;
     }
+    VerifyMixedCopies(pool, ownHbm, peerDram, hostSrc);
     free(hostSrc);
 
     // 两个 rank 都完成读回后再释放共享映射。

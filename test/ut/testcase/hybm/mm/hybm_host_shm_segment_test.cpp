@@ -13,6 +13,8 @@
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
 
+#include <sys/mman.h>
+#include <unistd.h>
 #include <limits>
 #include <vector>
 
@@ -267,4 +269,36 @@ TEST_F(HybmHostShmSegmentTest, ReleaseSliceMemory_NullSlice_NoCrash)
     HybmHostShmSegment segment(MakeOptions(), 0);
     auto ret = segment.ReleaseSliceMemory(nullptr);
     EXPECT_NE(ret, BM_OK);
+}
+
+TEST_F(HybmHostShmSegmentTest, DramGrowthPreservesExistingDataAndRejectsOverflow)
+{
+    auto options = MakeOptions(HYBM_LARGE_PAGE_SIZE, 1U, 0U);
+    options.maxSize = 2 * options.size;
+    HybmHostShmSegment segment(options, 0);
+    ASSERT_EQ(segment.ValidateOptions(), BM_OK);
+    const int fd = memfd_create("host_shm_growth", MFD_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(ftruncate(fd, options.size), 0);
+    auto *base = static_cast<uint8_t *>(mmap(nullptr, options.maxSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(base, MAP_FAILED);
+    ASSERT_EQ(mmap(base, options.size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, fd, 0), base);
+    segment.globalVirtualAddress_ = base;
+    segment.localVirtualBase_ = base;
+    segment.totalVirtualSize_ = options.maxSize;
+    segment.localShmFd_ = fd;
+    MemSlicePtr first, second, overflow;
+    EXPECT_EQ(segment.AllocLocalMemory(options.size, first), BM_OK);
+    base[0] = 42;
+    EXPECT_EQ(segment.AllocLocalMemory(options.size, second), BM_OK);
+    EXPECT_EQ(lseek(fd, 0, SEEK_END), static_cast<off_t>(options.maxSize));
+    EXPECT_EQ(segment.AllocLocalMemory(options.size, overflow), BM_INVALID_PARAM);
+    EXPECT_EQ(segment.ReleaseSliceMemory(second), BM_OK);
+    EXPECT_EQ(lseek(fd, 0, SEEK_END), static_cast<off_t>(options.size));
+    EXPECT_EQ(base[0], 42);
+    EXPECT_EQ(segment.ReleaseSliceMemory(first), BM_OK);
+    segment.localShmFd_ = -1;
+    close(fd);
+    ResetManualMemoryWindow(segment);
+    munmap(base, options.maxSize);
 }

@@ -568,12 +568,16 @@ Result HybmVmmBasedSegment::Validate310PTopology(const std::map<uint32_t, uint32
         ++cardRanks[PhysicalCardId(device)];
     }
     // 增量导入允许暂时缺少rank，完整组必须由每卡两个不同die组成。
+    // 两个 rank 可以使用跨卡 P2P_DDR，普通 DDR 仍由 Validate310PSharing 限制为同卡。
+    if (options_.rankCnt == 2 && options_.allowCrossCardPair) {
+        return BM_OK;
+    }
     const auto expectedCards = options_.rankCnt / 2;
     if (cardRanks.size() > expectedCards ||
         (rankDevices.size() == options_.rankCnt && cardRanks.size() != expectedCards)) {
-        BM_LOG_ERROR("310P BM要求TP2使用同卡两个die，TP4使用两张卡且每卡两个die rankCnt:"
-                     << options_.rankCnt << " ranks:" << rankDevices.size() << " cards:" << cardRanks.size()
-                     << " local_phy:" << devicePhyId_);
+        BM_LOG_ERROR("310P拓扑要求每张卡使用两个die rankCnt:" << options_.rankCnt << " ranks:" << rankDevices.size()
+                                                              << " cards:" << cardRanks.size()
+                                                              << " local_phy:" << devicePhyId_);
         return BM_NOT_SUPPORTED;
     }
     return BM_OK;

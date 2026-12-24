@@ -53,14 +53,6 @@ struct HwtsMemcpy {
 };
 static_assert(sizeof(HwtsMemcpy) == 64 && offsetof(HwtsMemcpy, src) == 16 && offsetof(HwtsMemcpy, direction) == 42);
 
-// 310P 的全局 Host 池由 HOST_SHM 管理，SDMA 只接受以设备池为全局端的拷贝。
-bool IsSupportedDirection(hybm_data_copy_direction direction) noexcept
-{
-    return direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ||
-           direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE ||
-           direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
-}
-
 // HAL 和地址管理器使用 64 位地址。C++17 下只复制指针本身的位表示，不访问指向的设备内存。
 template<typename T>
 uint64_t AddressOf(T *ptr) noexcept
@@ -93,14 +85,14 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, bool *sameCard =
 } // namespace
 
 // 每组只在末尾等待一次。分组限制栈空间和单次等待的数据量。
-struct Sdma310P::HwtsBatch {
+struct HwtsSdmaEngine::HwtsBatch {
     HwtsMemcpy commands[DlHalApi::HWTS_MAX_COMMANDS]{};
     uint32_t count{0};
     uint64_t bytes{0};
 };
 
 // 310P 不支持 aclrtMemcpyBatch，沿用上游的同流异步提交和批末等待。
-struct Sdma310P::HostBatch {
+struct HwtsSdmaEngine::HostBatch {
     void *stream{nullptr};
     bool pending{false};
 
@@ -140,7 +132,7 @@ struct Sdma310P::HostBatch {
     }
 };
 
-bool Sdma310P::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
+bool HwtsSdmaEngine::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
 {
     if (host < HYBM_HBM_START_ADDR || host >= HYBM_HBM_END_ADDR) {
         return false;
@@ -149,7 +141,15 @@ bool Sdma310P::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
     return info.memType == HYBM_MEM_TYPE_DEVICE && info.importedRankId != INVALID_RANK_ID && info.crossCard;
 }
 
-Result Sdma310P::Initialize() noexcept
+// 310P 的全局 Host 池由 HOST_SHM 管理，SDMA 只接受以设备池为全局端的拷贝。
+bool HwtsSdmaEngine::Supports(hybm_data_copy_direction direction) noexcept
+{
+    return direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ||
+           direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE ||
+           direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
+}
+
+Result HwtsSdmaEngine::Initialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
     if (failed_) {
@@ -164,7 +164,7 @@ Result Sdma310P::Initialize() noexcept
     return BM_OK;
 }
 
-void Sdma310P::UnInitialize() noexcept
+void HwtsSdmaEngine::UnInitialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
     (void)FinishPending();
@@ -174,7 +174,7 @@ void Sdma310P::UnInitialize() noexcept
     inited_ = false;
 }
 
-Result Sdma310P::CloseQueue() noexcept
+Result HwtsSdmaEngine::CloseQueue() noexcept
 {
     if (stream_ != nullptr) {
         auto ret = DlAclApi::AclrtDestroyStream(stream_);
@@ -195,7 +195,7 @@ Result Sdma310P::CloseQueue() noexcept
     return BM_OK;
 }
 
-Result Sdma310P::FinishPending() noexcept
+Result HwtsSdmaEngine::FinishPending() noexcept
 {
     if (!pending_) {
         return BM_OK;
@@ -209,15 +209,15 @@ Result Sdma310P::FinishPending() noexcept
     return ret;
 }
 
-Result Sdma310P::Wait() noexcept
+Result HwtsSdmaEngine::Wait() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
     return FinishPending();
 }
 
-void Sdma310P::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
+void HwtsSdmaEngine::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
 {
-    if (!IsSupportedDirection(direction)) {
+    if (!Supports(direction)) {
         BM_LOG_ERROR("Invalid copy direction:" << direction << " rankId:" << rankId_);
         return;
     }
@@ -225,7 +225,7 @@ void Sdma310P::TransformVa(void *&src, void *&dst, hybm_data_copy_direction dire
     dst = ResolveAddress(AddressOf(dst), direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA, 1);
 }
 
-Result Sdma310P::OpenQueue() noexcept
+Result HwtsSdmaEngine::OpenQueue() noexcept
 {
     deviceId_ = HybmGetInitedLogicDeviceId();
     auto ret = DlAclApi::AclrtCreateStream(&stream_);
@@ -256,7 +256,7 @@ Result Sdma310P::OpenQueue() noexcept
     return CopyDevice(AddressOf(markers_), AddressOf(initial), sizeof(initial), false);
 }
 
-Result Sdma310P::WaitMarker(uint64_t expected) noexcept
+Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
 {
     uint64_t value = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -274,7 +274,7 @@ Result Sdma310P::WaitMarker(uint64_t expected) noexcept
     return BM_TIMEOUT;
 }
 
-Result Sdma310P::FlushHwts(HwtsBatch &batch) noexcept
+Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch) noexcept
 {
     if (batch.count == 0) {
         return BM_OK;
@@ -305,7 +305,7 @@ Result Sdma310P::FlushHwts(HwtsBatch &batch) noexcept
     return ret;
 }
 
-Result Sdma310P::SubmitCopy(HwtsBatch &batch) noexcept
+Result HwtsSdmaEngine::SubmitCopy(HwtsBatch &batch) noexcept
 {
     if (stream_ == nullptr && OpenQueue() != BM_OK) {
         return BM_ERROR;
@@ -322,7 +322,7 @@ Result Sdma310P::SubmitCopy(HwtsBatch &batch) noexcept
     return DlHalApi::SubmitHwts(deviceId_, sqId_, batch.commands, (batch.count + 1) * sizeof(HwtsMemcpy));
 }
 
-Result Sdma310P::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
+Result HwtsSdmaEngine::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
 {
     // 完成标记、异步句柄和中转路径使用 HAL，避免依赖线程的 ACL 流。
     const auto ret = DlHalApi::HalMemCpyAsync(dst, src, size, copyFd_);
@@ -335,8 +335,7 @@ Result Sdma310P::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async)
     return async ? BM_OK : FinishPending();
 }
 
-Result Sdma310P::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice,
-                              bool async) noexcept
+Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept
 {
     const size_t capacity = std::min<size_t>(params.dataSize, STAGING_LIMIT);
     if (stagingSize_ < capacity) {
@@ -376,8 +375,8 @@ Result Sdma310P::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool
     return BM_OK;
 }
 
-Result Sdma310P::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
-                         HwtsBatch *batch, HostBatch &host) noexcept
+Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
+                               HwtsBatch *batch, HostBatch &host) noexcept
 {
     auto ret = FinishPending();
     if (ret != BM_OK) {
@@ -422,8 +421,8 @@ Result Sdma310P::CopyOne(hybm_copy_params params, hybm_data_copy_direction direc
     return CopyIndirect(params, direction, async, srcGva, dstGva, host);
 }
 
-Result Sdma310P::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
-                              uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept
+Result HwtsSdmaEngine::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
+                                    uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept
 {
     const bool srcDevice = direction != HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
     const bool dstDevice = direction != HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
@@ -440,12 +439,8 @@ Result Sdma310P::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_dir
     return host.Copy(params, srcDevice ? ACL_MEMCPY_DEVICE_TO_HOST : ACL_MEMCPY_HOST_TO_DEVICE);
 }
 
-Result Sdma310P::PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept
+Result HwtsSdmaEngine::PrepareCopy(const ExtOptions &options) const noexcept
 {
-    if (!IsSupportedDirection(direction)) {
-        BM_LOG_ERROR("Invalid 310P SDMA copy direction:" << direction << " rankId:" << rankId_);
-        return BM_INVALID_PARAM;
-    }
     const auto stream = options.stream;
     if (stream == nullptr) {
         return BM_OK;
@@ -458,22 +453,22 @@ Result Sdma310P::PrepareCopy(hybm_data_copy_direction direction, const ExtOption
     return ret;
 }
 
-Result Sdma310P::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
-                          const ExtOptions &options) noexcept
+Result HwtsSdmaEngine::Submit(hybm_copy_params &params, hybm_data_copy_direction direction,
+                              const ExtOptions &options) noexcept
 {
     hybm_batch_copy_params batch{&params.src, &params.dest, &params.dataSize, 1};
-    return BatchDataCopy(batch, direction, options);
+    return Submit(batch, direction, options);
 }
 
-Result Sdma310P::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                               const ExtOptions &options) noexcept
+Result HwtsSdmaEngine::Submit(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                              const ExtOptions &options) noexcept
 {
     if (params.sources == nullptr || params.destinations == nullptr || params.dataSizes == nullptr ||
         params.batchSize == 0) {
         BM_LOG_ERROR("Invalid 310P SDMA batch, rankId:" << rankId_ << " batchSize:" << params.batchSize);
         return BM_INVALID_PARAM;
     }
-    auto ret = PrepareCopy(direction, options);
+    auto ret = PrepareCopy(options);
     if (ret != BM_OK) {
         return ret;
     }
