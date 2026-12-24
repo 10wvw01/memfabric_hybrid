@@ -13,6 +13,8 @@
 #ifndef MF_HYBM_SDMA_310P_H
 #define MF_HYBM_SDMA_310P_H
 
+#include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include "hybm_data_operator.h"
@@ -36,26 +38,37 @@ public:
 private:
     Result OpenQueue() noexcept;
     Result CloseQueue() noexcept;
+    using Clock = std::chrono::steady_clock;
+    using Route = std::pair<uint32_t, uint32_t>;
+    struct RouteState {
+        bool slow{false};
+        Clock::time_point retry{};
+    };
     struct HwtsBatch;
     struct HostBatch;
     Result SubmitCopy(HwtsBatch &batch) noexcept;
-    Result FlushHwts(HwtsBatch &batch) noexcept;
+    Result FlushHwts(HwtsBatch &batch, bool async = false) noexcept;
+    bool UseStaging(Route route) const noexcept;
+    void RecordWait(Clock::duration elapsed) noexcept;
     Result WaitMarker(uint64_t expected) noexcept;
-    static bool NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept;
     Result CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
                    HwtsBatch *batch, HostBatch &host) noexcept;
-    Result CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
-                        uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept;
-    Result CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept;
+    Result CopyStaged(const hybm_copy_params &params, bool async) noexcept;
     Result CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept;
+    Result FinishHal() noexcept;
     Result FinishPending() noexcept;
     Result PrepareCopy(const ExtOptions &options) const noexcept;
 
     const uint32_t rankId_;
     std::mutex mutex_;
     bool inited_{false};
-    bool pending_{false};
+    enum class Pending { NONE, HAL, HWTS };
+    Pending pending_{Pending::NONE};
     uint64_t copyFd_{0};
+    // 同一发起设备访问两个 rank 时，读和写的速率可能完全不同。
+    std::map<Route, RouteState> routes_;
+    Route pendingRoute_{};
+    uint64_t pendingBytes_{0};
 
     // 仅本实例在 mutex_ 保护下向该流提交，禁止与外部 Runtime 任务交错。
     void *stream_{nullptr};

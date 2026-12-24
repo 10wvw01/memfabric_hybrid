@@ -63,7 +63,13 @@ uint64_t AddressOf(T *ptr) noexcept
     return addr;
 }
 
-void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, bool *sameCard = nullptr) noexcept
+struct DeviceEndpoint {
+    bool mapped;
+    uint32_t rank;
+    bool crossCard{false};
+};
+
+void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *device = nullptr) noexcept
 {
     const auto [info, found] = HybmVaManager::GetInstance().FindAllocByVa(addr);
     if (found) {
@@ -72,8 +78,10 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, bool *sameCard =
         if (info.base.va[type] == 0 || size > info.base.size - offset) {
             return nullptr;
         }
-        if (sameCard != nullptr) {
-            *sameCard = !info.crossCard && info.base.memType == HYBM_MEM_TYPE_DEVICE;
+        if (device != nullptr) {
+            device->mapped = info.base.memType == HYBM_MEM_TYPE_DEVICE;
+            device->rank = info.importedRankId == INVALID_RANK_ID ? info.localRankId : info.importedRankId;
+            device->crossCard = info.crossCard;
         }
         addr = info.base.va[type] + offset;
     }
@@ -89,6 +97,20 @@ struct HwtsSdmaEngine::HwtsBatch {
     HwtsMemcpy commands[DlHalApi::HWTS_MAX_COMMANDS]{};
     uint32_t count{0};
     uint64_t bytes{0};
+    Route route{};
+    bool measure{false};
+
+    void Append(const hybm_copy_params &params, Route next, bool crossCard) noexcept
+    {
+        // 混合方向的批次仍合并提交，不能将总耗时归到其中某个方向。
+        measure = crossCard && (count == 0 || (measure && route == next));
+        route = next;
+        auto &cmd = commands[count++];
+        cmd.src = AddressOf(params.src);
+        cmd.dst = AddressOf(params.dest);
+        cmd.length = params.dataSize;
+        bytes += params.dataSize;
+    }
 };
 
 // 310P 不支持 aclrtMemcpyBatch，沿用上游的同流异步提交和批末等待。
@@ -109,37 +131,31 @@ struct HwtsSdmaEngine::HostBatch {
         return ret;
     }
 
-    Result Copy(const hybm_copy_params &params, uint32_t kind) noexcept
+    Result Copy(const hybm_copy_params &params, bool fromDevice) noexcept
     {
         const auto size = params.dataSize;
-        if (stream != nullptr) {
+        const auto kind = fromDevice ? ACL_MEMCPY_DEVICE_TO_HOST : ACL_MEMCPY_HOST_TO_DEVICE;
+        const auto host = AddressOf(fromDevice ? params.dest : params.src);
+        // 310P 的 pinned 地址位于 SVM 区间。跨卡使用发起端流可能返回成功但数据错误。
+        if (stream != nullptr && (host < HYBM_HBM_START_ADDR || host >= HYBM_HBM_END_ADDR)) {
             auto ret = DlAclApi::AclrtMemcpyAsync(params.dest, size, params.src, size, kind, stream);
             if (ret == BM_OK) {
                 pending = true;
                 return BM_OK;
             }
-            // 当前项未提交。同步回退前先完成前序任务，保持批内顺序。
-            ret = Flush();
-            if (ret != BM_OK) {
-                return ret;
-            }
         }
-        auto ret = DlAclApi::AclrtMemcpy(params.dest, size, params.src, size, kind);
+        // 混合批次中的同步项必须等前序流任务完成。
+        auto ret = Flush();
+        if (ret != BM_OK) {
+            return ret;
+        }
+        ret = DlAclApi::AclrtMemcpy(params.dest, size, params.src, size, kind);
         if (ret != BM_OK) {
             BM_LOG_ERROR("aclrtMemcpy failed, kind:" << kind << " size:" << size << " ret:" << ret);
         }
         return ret;
     }
 };
-
-bool HwtsSdmaEngine::NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept
-{
-    if (host < HYBM_HBM_START_ADDR || host >= HYBM_HBM_END_ADDR) {
-        return false;
-    }
-    const auto info = HybmVaManager::GetInstance().QueryAddr(deviceGva);
-    return info.memType == HYBM_MEM_TYPE_DEVICE && info.importedRankId != INVALID_RANK_ID && info.crossCard;
-}
 
 // 310P 的全局 Host 池由 HOST_SHM 管理，SDMA 只接受以设备池为全局端的拷贝。
 bool HwtsSdmaEngine::Supports(hybm_data_copy_direction direction) noexcept
@@ -171,6 +187,7 @@ void HwtsSdmaEngine::UnInitialize() noexcept
     failed_ = CloseQueue() != BM_OK;
     staging_.reset();
     stagingSize_ = 0;
+    routes_.clear();
     inited_ = false;
 }
 
@@ -197,11 +214,19 @@ Result HwtsSdmaEngine::CloseQueue() noexcept
 
 Result HwtsSdmaEngine::FinishPending() noexcept
 {
-    if (!pending_) {
-        return BM_OK;
+    if (pending_ == Pending::HWTS) {
+        pending_ = Pending::NONE;
+        auto ret = WaitMarker(expected_);
+        failed_ = ret != BM_OK;
+        return ret;
     }
+    return pending_ == Pending::HAL ? FinishHal() : BM_OK;
+}
+
+Result HwtsSdmaEngine::FinishHal() noexcept
+{
     // 驱动在等待时回收句柄，包括等待失败的情况。
-    pending_ = false;
+    pending_ = Pending::NONE;
     const auto ret = DlHalApi::HalMemCpyAsyncWaitFinish(copyFd_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("halMemCpyAsyncWaitFinish failed, rankId:" << rankId_ << " copyFd:" << copyFd_ << " ret:" << ret);
@@ -256,25 +281,57 @@ Result HwtsSdmaEngine::OpenQueue() noexcept
     return CopyDevice(AddressOf(markers_), AddressOf(initial), sizeof(initial), false);
 }
 
+bool HwtsSdmaEngine::UseStaging(Route route) const noexcept
+{
+    const auto it = routes_.find(route);
+    return it != routes_.end() && Clock::now() < it->second.retry;
+}
+
+void HwtsSdmaEngine::RecordWait(Clock::duration elapsed) noexcept
+{
+    // 仅统计同一跨卡方向的有效等待时间，排除异步提交后调用方的工作时间和小包固定开销。
+    constexpr uint64_t minBytes = 64UL * 1024;
+    if (pendingBytes_ < minBytes) {
+        return;
+    }
+    // 实测慢方向约 0.16 GB/s，中转超过 2 GB/s。连续两组低于 0.5 GB/s 才切换，避免一次抢占改变路径。
+    const auto limit = std::chrono::microseconds(100) + std::chrono::nanoseconds(pendingBytes_ * 2);
+    if (elapsed <= limit) {
+        routes_.erase(pendingRoute_);
+        return;
+    }
+    auto &state = routes_[pendingRoute_];
+    if (state.slow) {
+        state.retry = Clock::now() + std::chrono::seconds(30);
+        BM_LOG_DEBUG("310P HWTS slow, deviceId:" << deviceId_ << " srcRank:" << pendingRoute_.first
+                                                 << " dstRank:" << pendingRoute_.second << " bytes:" << pendingBytes_);
+    }
+    state.slow = true;
+}
+
 Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
 {
     uint64_t value = 0;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::seconds(5);
     do {
         auto ret = CopyDevice(AddressOf(&value), AddressOf(markers_) + 2 * MARKER_STRIDE, sizeof(value), false);
         if (ret != BM_OK) {
             return ret;
         }
         if (value == expected) {
+            if (pendingBytes_ != 0) {
+                RecordWait(Clock::now() - start);
+            }
             return BM_OK;
         }
         std::this_thread::yield();
-    } while (std::chrono::steady_clock::now() < deadline);
+    } while (Clock::now() < deadline);
     BM_LOG_ERROR("HWTS timeout, deviceId:" << deviceId_ << " sqId:" << sqId_ << " expected:" << expected);
     return BM_TIMEOUT;
 }
 
-Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch) noexcept
+Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch, bool async) noexcept
 {
     if (batch.count == 0) {
         return BM_OK;
@@ -295,7 +352,11 @@ Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch) noexcept
         }
     }
     if (ret == BM_OK) {
-        ret = WaitMarker(expected_);
+        // 只允许最后一组延后等待。下次提交、显式等待和释放地址前都会检查该标记。
+        pendingRoute_ = batch.route;
+        pendingBytes_ = batch.measure ? batch.bytes : 0;
+        pending_ = Pending::HWTS;
+        ret = async ? BM_OK : FinishPending();
     }
     failed_ = ret != BM_OK;
     BM_LOG_DEBUG("310P HWTS deviceId:" << deviceId_ << " sqId:" << sqId_ << " count:" << batch.count
@@ -331,11 +392,11 @@ Result HwtsSdmaEngine::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool 
                                                       << " ret:" << ret);
         return ret;
     }
-    pending_ = true;
-    return async ? BM_OK : FinishPending();
+    pending_ = Pending::HAL;
+    return async ? BM_OK : FinishHal();
 }
 
-Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept
+Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool async) noexcept
 {
     const size_t capacity = std::min<size_t>(params.dataSize, STAGING_LIMIT);
     if (stagingSize_ < capacity) {
@@ -352,23 +413,15 @@ Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool srcDevice
     auto dst = static_cast<uint8_t *>(params.dest);
     for (size_t offset = 0; offset < params.dataSize;) {
         const auto size = std::min<size_t>(params.dataSize - offset, capacity);
-        if (srcDevice) {
-            auto ret = CopyDevice(AddressOf(staging_.get()), AddressOf(src + offset), size, false);
-            if (ret != BM_OK) {
-                return ret;
-            }
-        } else {
-            std::memcpy(staging_.get(), src + offset, size);
+        auto ret = CopyDevice(AddressOf(staging_.get()), AddressOf(src + offset), size, false);
+        if (ret != BM_OK) {
+            return ret;
         }
-        if (dstDevice) {
-            // 只有最后一块可延后等待，前面的块要在下一轮复用缓冲区。
-            const bool defer = async && offset + size == params.dataSize;
-            auto ret = CopyDevice(AddressOf(dst + offset), AddressOf(staging_.get()), size, defer);
-            if (ret != BM_OK) {
-                return ret;
-            }
-        } else {
-            std::memcpy(dst + offset, staging_.get(), size);
+        // 只有最后一块可延后等待，前面的块要在下一轮复用缓冲区。
+        const bool defer = async && offset + size == params.dataSize;
+        ret = CopyDevice(AddressOf(dst + offset), AddressOf(staging_.get()), size, defer);
+        if (ret != BM_OK) {
+            return ret;
         }
         offset += size;
     }
@@ -386,18 +439,21 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
         BM_LOG_ERROR("HWTS queue failed, deviceId:" << deviceId_ << " sqId:" << sqId_);
         return BM_ERROR;
     }
-    // L2G/G2L 的本地设备指针可由调用者直接分配，仅全局端必须有同卡映射。
-    bool srcSameCard = direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE;
-    bool dstSameCard = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE;
+    // L2G/G2L 的本地设备指针可由调用者直接分配，全局端须有完整的设备映射。
+    DeviceEndpoint src{direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, rankId_};
+    DeviceEndpoint dst{direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE, rankId_};
     const auto srcGva = AddressOf(params.src);
     const auto dstGva = AddressOf(params.dest);
     const auto srcType = direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE ? HVM_HVA : HVM_DVA;
-    params.src = ResolveAddress(srcGva, srcType, params.dataSize, &srcSameCard);
+    params.src = ResolveAddress(srcGva, srcType, params.dataSize, &src);
     const auto destType = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA;
-    params.dest = ResolveAddress(dstGva, destType, params.dataSize, &dstSameCard);
+    params.dest = ResolveAddress(dstGva, destType, params.dataSize, &dst);
     const bool valid = params.src != nullptr && params.dest != nullptr && params.dataSize != 0;
-    const bool direct = batch != nullptr && valid && srcSameCard && dstSameCard && params.dataSize <= UINT32_MAX;
-    // 跨卡中转、无效项和分组边界前先完成前面的命令，保持原有的执行顺序和失败语义。
+    const Route route{src.rank, dst.rank};
+    const bool crossCard = src.crossCard || dst.crossCard;
+    const bool direct = batch != nullptr && valid && src.mapped && dst.mapped && params.dataSize <= UINT32_MAX &&
+                        !(crossCard && UseStaging(route));
+    // 中转、无效项和分组边界前先完成前面的命令，保持原有的执行顺序和失败语义。
     if (batch != nullptr && (!direct || batch->count == DlHalApi::HWTS_MAX_COMMANDS - 1 ||
                              batch->bytes + params.dataSize > UINT32_MAX)) {
         ret = FlushHwts(*batch);
@@ -411,32 +467,16 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
         return BM_INVALID_PARAM;
     }
     if (direct) {
-        auto &cmd = batch->commands[batch->count++];
-        cmd.src = AddressOf(params.src);
-        cmd.dst = AddressOf(params.dest);
-        cmd.length = params.dataSize;
-        batch->bytes += params.dataSize;
+        batch->Append(params, route, crossCard);
         return BM_OK;
     }
-    return CopyIndirect(params, direction, async, srcGva, dstGva, host);
-}
-
-Result HwtsSdmaEngine::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
-                                    uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept
-{
-    const bool srcDevice = direction != HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
-    const bool dstDevice = direction != HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
-    const auto src = AddressOf(params.src);
-    const auto dst = AddressOf(params.dest);
-    if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(dst, srcGva)) ||
-        (dstDevice && NeedsHostStaging(src, dstGva))) {
-        auto ret = host.Flush();
-        return ret == BM_OK ? CopyStaged(params, srcDevice, dstDevice, async) : ret;
+    if (srcType == HVM_DVA && destType == HVM_DVA) {
+        return CopyStaged(params, async);
     }
     if (async) {
-        return CopyDevice(dst, src, params.dataSize, true);
+        return CopyDevice(AddressOf(params.dest), AddressOf(params.src), params.dataSize, true);
     }
-    return host.Copy(params, srcDevice ? ACL_MEMCPY_DEVICE_TO_HOST : ACL_MEMCPY_HOST_TO_DEVICE);
+    return host.Copy(params, srcType == HVM_DVA);
 }
 
 Result HwtsSdmaEngine::PrepareCopy(const ExtOptions &options) const noexcept
@@ -477,7 +517,8 @@ Result HwtsSdmaEngine::Submit(hybm_batch_copy_params &params, hybm_data_copy_dir
     const bool async = options.stream == nullptr && (options.flags & ASYNC_COPY_FLAG) != 0;
     const bool hostCopy =
         direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
-    const bool hwts = !hostCopy && options.stream == nullptr && options.flags == 0 && DlHalApi::HasHwtsQueue();
+    // 外部流的前序任务已在 PrepareCopy 中完成，本次 HWTS 也必须在返回前完成。
+    const bool hwts = !hostCopy && (options.flags & ~ASYNC_COPY_FLAG) == 0 && DlHalApi::HasHwtsQueue();
     HostBatch host;
     if (!async && hostCopy && params.batchSize > 1) {
         host.stream = HybmStreamManager::GetThreadAclStream();
@@ -492,7 +533,7 @@ Result HwtsSdmaEngine::Submit(hybm_batch_copy_params &params, hybm_data_copy_dir
             return waitRet == BM_OK ? ret : waitRet;
         }
     }
-    return hwts ? FlushHwts(batch) : host.Flush();
+    return hwts ? FlushHwts(batch, async) : host.Flush();
 }
 } // namespace mf
 } // namespace ock
