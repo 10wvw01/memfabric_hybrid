@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# run.sh — 09 示例一键编译与运行(封装 bisheng 长命令/环境自检/MPI 探测/4 rank 拉起)
+# run.sh — allreduce_4rank 示例一键编译与运行(封装 bisheng 长命令/环境自检/MPI 探测/4 rank 拉起)
 #
 # 用法:
 #   bash run.sh                # 编译示例并 mpirun -np 4 运行(默认)
-#   bash run.sh --build-only   # 仅编译(产物 /tmp/ex09, 不运行)
-#   bash run.sh --run-only     # 仅运行(要求 /tmp/ex09 已编译)
+#   bash run.sh --build-only   # 仅编译(产物 /tmp/aicpu_sdma_allreduce_4rank, 不运行)
+#   bash run.sh --run-only     # 仅运行(要求 /tmp/aicpu_sdma_allreduce_4rank 已编译)
 #
 # 依赖(任一缺失脚本会报错并给出定位提示):
 #   - CANN >= 9.1: 环境变量 ASCEND_HOME_PATH 指向安装根(未设时按常见路径兜底探测)
@@ -21,8 +21,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"        # 脚本所在目录(即示例目录)
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"      # 仓库根(示例目录上溯四级)
 KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"  # 编排 kernel 三件套构建目录
-EX_SRC="$SCRIPT_DIR/09_310p_aicore_aicpu_sdma_4rank.asc" # 示例源文件(host+AICore 单源)
-EX_BIN="/tmp/ex09"                                 # 示例可执行产物路径
+EX_SRC="$SCRIPT_DIR/allreduce_4rank.asc"           # 示例源文件(host+AICore 单源)
+EX_BIN="/tmp/aicpu_sdma_allreduce_4rank"           # 示例可执行产物路径
 BUILD_ONLY=0                                       # 仅编译模式标志(--build-only)
 RUN_ONLY=0                                         # 仅运行模式标志(--run-only)
 
