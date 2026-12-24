@@ -15,7 +15,6 @@ set(AICPU_INCLUDE_DIRS
     ${PROJECT_HYBM_SRC_BASE}/include
     ${PROJECT_HYBM_SRC_BASE}/csrc/common
     ${PROJECT_HYBM_SRC_BASE}/csrc/under_api
-    ${PROJECT_HYBM_SRC_BASE}/../smem/include/device
     ${_ASCEND_INC_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -89,7 +88,11 @@ message("==================hybm ai cpu ops compile done=========================
 
 add_custom_target(cann_hybm_kernel ALL DEPENDS ${AICPU_SO_OUTPUT} ${AICPU_JSON_OUTPUT} ${AICPU_TAR_OUTPUT})
 
-if(NOT HYBM_OPS_STANDALONE)
+option(MF_BUILD_310P_SDMA "Build the 310P SHM SDMA orchestration kernel" OFF)
+if(MF_BUILD_310P_SDMA)
+    if(NOT EXISTS "${AICPU_COMPILER}")
+        message(FATAL_ERROR "310P SDMA requires ${AICPU_COMPILER}")
+    endif()
     set(SDMA_ORCH_SO_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch.so")
     set(SDMA_ORCH_JSON_CUST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/libmf_sdma_orch.json")
     set(SDMA_ORCH_JSON_CUST_OUT "${CMAKE_CURRENT_BINARY_DIR}/libmf_sdma_orch.json")
@@ -118,7 +121,7 @@ if(NOT HYBM_OPS_STANDALONE)
             ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_orch_kernel.cc
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_orch_kernel.cc
                 ${CMAKE_CURRENT_SOURCE_DIR}/hybm_sdma_contract.h
-                ${PROJECT_HYBM_SRC_BASE}/../smem/include/device/smem_shm_sdma_layout.h
+                ${PROJECT_HYBM_SRC_BASE}/include/hybm_sdma_layout.h
                 ${SDMA_ORCH_DEBUG_CONFIG}
         COMMENT "Compiling 310P sdma orchestrator kernel (libmf_sdma_orch.so)"
     )

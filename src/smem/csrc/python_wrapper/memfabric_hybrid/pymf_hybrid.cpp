@@ -34,6 +34,11 @@
 namespace py = pybind11;
 
 namespace {
+struct ShmConfig : smem_shm_config_t {
+    bool enableSdma{false};
+    uint16_t producerMask{0x00FF};
+};
+
 class ShareMemory {
 public:
     explicit ShareMemory(smem_shm_t hd, void *gva) noexcept : handle_{hd}, gvaAddress_{gva} {}
@@ -83,8 +88,12 @@ public:
     }
 
     static int Initialize(const std::string &storeURL, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
-                          smem_shm_config_t &config) noexcept
+                          ShmConfig &config) noexcept
     {
+        if (config.enableSdma) {
+            const smem_shm_sdma_config_t sdma{sizeof(sdma), config.producerMask};
+            return smem_shm_init_ex(storeURL.c_str(), worldSize, rankId, deviceId, &config, &sdma);
+        }
         return smem_shm_init(storeURL.c_str(), worldSize, rankId, deviceId, &config);
     }
 
@@ -478,9 +487,9 @@ Returns:
 
 void DefineShmConfig(py::module_ &m)
 {
-    py::class_<smem_shm_config_t>(m, "ShmConfig")
+    py::class_<ShmConfig>(m, "ShmConfig")
         .def(py::init([]() {
-                 auto config = new (std::nothrow) smem_shm_config_t;
+                 auto config = new (std::nothrow) ShmConfig;
                  smem_shm_config_init(config);
                  return config;
              }),
@@ -494,7 +503,8 @@ control operation timeout, i.e. barrier, allgather, topology_can_reach etc, defa
         .def_readwrite("start_store", &smem_shm_config_t::startConfigStoreServer, R"(
 whether to start config store, default true)")
         .def_readwrite("flags", &smem_shm_config_t::flags, "other flags, default 0")
-        .def_readwrite("sdma_producer_mask", &smem_shm_config_t::sdmaProducerMask,
+        .def_readwrite("enable_sdma", &ShmConfig::enableSdma, "Enable 310P SHM SDMA at initialization")
+        .def_readwrite("sdma_producer_mask", &ShmConfig::producerMask,
                        "310P SDMA producer mask, default 0x00FF; AI Core bits 0..7, Vector field bits 8..15; "
                        "bit 15 is reserved and must be zero");
 }

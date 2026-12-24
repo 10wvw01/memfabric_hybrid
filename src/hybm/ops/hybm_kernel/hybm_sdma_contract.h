@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-#include "smem_shm_sdma_layout.h" // 段尾保留区布局单一事实源(与设备侧共用)
+#include "hybm_sdma_layout.h" // 段尾保留区布局单一事实源(与设备侧共用)
 
 namespace ock {
 namespace mf {

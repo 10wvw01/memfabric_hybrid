@@ -21,12 +21,19 @@ readonly OPS_PUBLISH_DIR="${OPS_OUTPUT_DIR}.new.$$"
 readonly MIN_CANN_VERSION="9.0.0"
 readonly BUILD_MODE="${BUILD_MODE:-RELEASE}"
 readonly MF_BUILD_JOBS="${MF_BUILD_JOBS:-32}"
-readonly CONSUMER_FILES=(
+readonly MF_BUILD_310P_SDMA="${MF_BUILD_310P_SDMA:-OFF}"
+CONSUMER_FILES=(
     cann-hybm-compat.tar.gz
     libcann_hybm_kernel.json
     cann_hybm_kernel_version
     install.sh
 )
+
+case "${MF_BUILD_310P_SDMA}" in
+    ON) CONSUMER_FILES+=(libmf_sdma_orch.so libmf_sdma_orch.json libmf_sdma_orch_launch.json) ;;
+    OFF) ;;
+    *) echo "[ERROR] MF_BUILD_310P_SDMA must be ON or OFF" >&2; exit 1 ;;
+esac
 
 log_error()
 {
@@ -123,6 +130,7 @@ configure_and_build()
         -DPROJECT_HYBM_SRC_BASE="${PROJECT_ROOT}/src/hybm" \
         -DPROJECT_UTIL_SRC_BASE="${PROJECT_ROOT}/src/util/csrc" \
         -DASCEND_HOME_PATH="${ascend_root}" \
+        -DMF_BUILD_310P_SDMA="${MF_BUILD_310P_SDMA}" \
         -DCMAKE_BUILD_TYPE="${BUILD_MODE}" || {
         local ret=$?
         log_error "configure HYBM OPS failed, source=${PROJECT_ROOT}/src/hybm/ops, ret=${ret}"
@@ -249,16 +257,18 @@ main()
     local cann_version
     local mf_version
     prepare_clean_state
+    local skip_status=0
+    if [ "$MF_BUILD_310P_SDMA" = ON ]; then skip_status=1; fi
     if ! check_build_environment "${ascend_root}"; then
-        return 0
+        return "$skip_status"
     fi
     if ! cann_version="$(get_cann_version "${ascend_root}")"; then
         echo "========= skip build HYBM OPS: cannot detect CANN version (required >= ${MIN_CANN_VERSION}) ============"
-        return 0
+        return "$skip_status"
     fi
     if ! is_cann_version_supported "${cann_version}"; then
         echo "========= skip build HYBM OPS: CANN ${cann_version} does not meet >= ${MIN_CANN_VERSION} ============"
-        return 0
+        return "$skip_status"
     fi
     echo "========= detected CANN ${cann_version} ============"
     echo "========= build HYBM OPS ============"

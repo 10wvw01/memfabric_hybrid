@@ -15,8 +15,8 @@
  * 原到达区的一部分存放通知参数，维持内存池的地址布局。
  * 暂存槽在前次 quiet 完成戳可见之前仍是 DMA 源，不能覆盖。
  */
-#ifndef __MEMFABRIC_SMEM_SHM_SDMA_LAYOUT_H__
-#define __MEMFABRIC_SMEM_SHM_SDMA_LAYOUT_H__
+#ifndef __MEMFABRIC_HYBM_SDMA_LAYOUT_H__
+#define __MEMFABRIC_HYBM_SDMA_LAYOUT_H__
 
 #include <cstdint>
 
@@ -129,4 +129,4 @@ SMEM_SHM_SDMA_LAYOUT_FN uint32_t SmemShmSdmaQueuePeerRing(uint32_t queueIdx)
 }
 #endif
 
-#endif // __MEMFABRIC_SMEM_SHM_SDMA_LAYOUT_H__
+#endif // __MEMFABRIC_HYBM_SDMA_LAYOUT_H__

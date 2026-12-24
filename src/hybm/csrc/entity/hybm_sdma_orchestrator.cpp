@@ -48,15 +48,9 @@ namespace {
 /* ACL_STREAM_DEVICE_USE_ONLY 的值(acl_rt.h:0x20): SQ 注册进 CP1 trs 表(AICPU 可查可投的前提) */
 constexpr uint32_t HYBM_ACL_STREAM_DEVICE_USE_ONLY = 0x20U;
 constexpr uint32_t HYBM_SDMA_ORCH_BLOCK_DIM = 1;       /* 单 block(kernel 状态机单线程语义) */
-constexpr uint32_t HYBM_SDMA_ORCH_KFC_TIMEOUT_S = 25;  /* KFC 设备 shell 命令超时(部署链专用) */
 constexpr char HYBM_SDMA_ORCH_FUNC_NAME[] = "HybmSdmaOrchEpoch"; /* epoch 消费 kernel 入口符号 */
-constexpr char HYBM_SDMA_ORCH_DEFAULT_JSON[] = "libmf_sdma_orch_launch.json";
-constexpr char HYBM_SDMA_ORCH_CUST_JSON[] = "libmf_sdma_orch.json";  /* CUST 迁移 json 名(与 launch json 同目录) */
-constexpr char HYBM_SDMA_ORCH_CUST_SO[] = "libmf_sdma_orch.so";      /* host 侧 kernel so 名(CUST 迁移源) */
 /* CP1 搜索路径(实测: 每卡独立设备 OS 文件系统, 须在本卡设备上部署) */
 constexpr char HYBM_SDMA_ORCH_DEV_SEARCH_DIR[] = "/usr/lib64/aicpu_kernels/0/aicpu_kernels_device";
-constexpr char HYBM_SDMA_ORCH_DEPLOY_LOCK[] = "/tmp/.mf_sdma_orch_deploy.lock"; /* 部署互斥锁(host 侧) */
-constexpr uint32_t HYBM_SDMA_ORCH_CMD_BUF_SIZE = 512; /* KFC 命令缓冲尺寸(命令为受控常量拼接) */
 /* AICPU任务异常也可能来自system丢失退出状态，须另行确认命令实际结果。 */
 constexpr int32_t HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED = 507018;
 constexpr uint32_t HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR = 16; /* 监督线程连续失败上限(放弃后数据面停在背压) */
@@ -96,12 +90,13 @@ bool SdmaOrchestrator::Disabled() noexcept
     return val == "1" || val == "on"; // 仅 "1"/"on" 视为禁用, 其余一律启用
 }
 
-Result SdmaOrchestrator::Acquire(uint16_t devId)
+Result SdmaOrchestrator::Acquire(uint16_t devId, uint16_t producerMask)
 {
     std::lock_guard<std::mutex> guard(mutex_);
     if (refCount_ > 0) {
-        if (devId != devId_) { /* CP 流/工作区绑定单设备, 同进程多池须同设备 */
-            BM_LOG_ERROR("sdma orchestrator bound devId: " << devId_ << " new devId: " << devId);
+        if (devId != devId_ || producerMask != producerMask_) {
+            BM_LOG_ERROR("SDMA configuration mismatch, device: " << devId << " mask: " << producerMask
+                         << " active device: " << devId_ << " active mask: " << producerMask_.load());
             return BM_INVALID_PARAM;
         }
         refCount_++;
@@ -113,6 +108,7 @@ Result SdmaOrchestrator::Acquire(uint16_t devId)
         return ret;
     }
     refCount_ = 1;
+    producerMask_ = producerMask;
     ready_ = true;
     BM_LOG_INFO("310P sdma orchestrator ready: devId: " << devId_ << " sqId: " << sqId_
                                                    << " streamId: " << streamId_ << " dieId: " << dieId_
@@ -130,6 +126,7 @@ void SdmaOrchestrator::Release()
     if (refCount_ == 0) {
         Cleanup();
         ready_ = false;
+        producerMask_ = 0;
     }
 }
 
@@ -252,6 +249,8 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     if (maskRet != BM_OK) {
         return maskRet;
     }
+    BM_VALIDATE_RETURN(physSize > SMEM_SHM_SDMA_RESERVED && physSize <= symSize,
+                       "invalid SDMA segment size: " << physSize << " symmetric size: " << symSize, BM_INVALID_PARAM);
     const uint64_t resBase = ownSegGva + physSize - SMEM_SHM_SDMA_RESERVED;
     // 保留区整体清零(双环/游标/戳/停止标志从零起步)
     auto ret = VendorApi::Api()->Memset(reinterpret_cast<void *>(resBase), SMEM_SHM_SDMA_RESERVED, 0,
@@ -317,6 +316,7 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
         StopEpoch();
         return BM_ERROR;
     }
+    running_ = true;
     configured_ = true; // 首轮已在设备运行
     epochLaunched_ = true;
     if (budgetS != HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT) {
@@ -389,6 +389,7 @@ void SdmaOrchestrator::SupervisorLoop()
     const auto setRet = VendorApi::Api()->SetDevice(devId_);
     if (setRet != BM_OK) {
         BM_LOG_ERROR("supervisor set device failed, devId: " << devId_ << " ret: " << setRet);
+        running_ = false;
         return; // 放弃重拉(数据面将停在背压/超时, 日志可见)
     }
     const uint64_t hbAddr = workspace_.load() + HYBM_SDMA_ORCH_WS_HEARTBEAT_OFF;
@@ -417,6 +418,7 @@ void SdmaOrchestrator::SupervisorLoop()
             if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
                 BM_LOG_ERROR("poll failed " << HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR
                              << " times consecutively, supervisor exit, sqId: " << sqId_);
+                running_ = false;
                 return;
             }
             continue;
@@ -433,6 +435,7 @@ void SdmaOrchestrator::SupervisorLoop()
             if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
                 BM_LOG_ERROR("epoch errored " << HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR
                              << " times consecutively, supervisor exit, sqId: " << sqId_);
+                running_ = false;
                 return; // epochStream_ 留存, StopEpoch 兜底销毁
             }
         } else if (epochMs > static_cast<int64_t>(epochParam_.epochBudgetS) * 1500) {
@@ -456,6 +459,7 @@ void SdmaOrchestrator::SupervisorLoop()
             if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
                 BM_LOG_ERROR("epoch relaunch failed " << HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR
                              << " times consecutively, supervisor exit, sqId: " << sqId_);
+                running_ = false;
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -482,6 +486,7 @@ void SdmaOrchestrator::StopEpoch()
     if (!epochLaunched_ || epochParam_.stopAddr == 0) {
         return; // 未运行或已停止(幂等)
     }
+    running_ = false;
     epochLaunched_ = false;
     // 先置线程退出标志再写停止标志: 竞态窗口内多拉的一轮读到停止标志即自退(≤1ms)
     stopFlag_ = true;

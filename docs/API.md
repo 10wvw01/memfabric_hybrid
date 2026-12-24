@@ -4,21 +4,30 @@
 
 ### 9. 310P设备发起SDMA协同（AICore×AICPU）
 
-310P 上通过 `smem_shm_create` 选择 `SMEMS_DATA_OP_SDMA` 时，启用 AICore×AICPU 设备发起协同模式。
-数据面由 AICore kernel 中的设备侧接口提交，AICPU 编排 kernel 完成 SDMA 下发；Host 只负责建池和查询协同就绪状态。
-编排产物三件套为 `libmf_sdma_orch.so`、`libmf_sdma_orch.json` 和 `libmf_sdma_orch_launch.json`，首次建池时自动部署并校验。
+原有 `smem_shm_init` 保持 1.5 的初始化行为。310P 设备发起的 SDMA 通过 `smem_shm_init_ex` 显式启用。初始化时部署编排 kernel，建池时启动消费请求的 AICPU 任务。AICore 提交请求，AICPU 下发 SDMA。
 
-#### SDMA producer配置
+#### 在初始化时选择 SDMA
 
-`smem_shm_config_init` 将 `smem_shm_config_t::sdmaProducerMask` 初始化为 `0x00FF`。
-该字段选择允许提交请求的逻辑 block：bit 0～7 对应 AI Core，bit 8～14 对应 Vector field，bit 15 保留且必须为零。
-合法值为 `0x7FFF` 的非零子集，并在 `smem_shm_init` 时校验；配置在一次 SHM 初始化周期内保持不变。
+```c
+smem_shm_config_t config;
+smem_shm_sdma_config_t sdma = {sizeof(smem_shm_sdma_config_t), 0x00FF};
+int32_t ret = smem_shm_config_init(&config);
+if (ret != 0) {
+    return ret;
+}
+config.startConfigStoreServer = (rank == 0);
+ret = smem_shm_init_ex(url, worldSize, rank, deviceId, &config, &sdma);
+if (ret != 0) {
+    return ret;
+}
+void *gva = NULL;
+smem_shm_t pool = smem_shm_create(0, worldSize, rank, 32ULL << 20, SMEMS_DATA_OP_SDMA, 0, &gva);
+```
 
-| 接口 | 字段或属性 | 说明 |
-|---|---|---|
-| C SHM | `smem_shm_config_t::sdmaProducerMask` | 默认 `0x00FF`，不得为零或设置保留位 |
-| Python SHM | `ShmConfig.sdma_producer_mask` | 与 C 字段读写同步，默认值和取值范围相同 |
-| HYBM | `hybm_options::sdmaProducerMask` | 位于 options 尾部；零值由协同初始化路径转换为默认 `0x00FF` |
+使用前检查 `pool` 和 `smem_shm_sdma_get_workspace(pool)` 均非空。完整的资源释放过程见示例 08。
+扩展配置传入 `NULL` 时与旧入口等价。显式请求 SDMA 时，非 310P 设备、禁用协同或缺少部署产物均返回错误。
+`producerMask` 的位 0～7 对应 AI Core，位 8～14 对应 Vector，位 15 保留。允许值为 `0x7FFF` 的非零子集，同一初始化周期内保持不变。
+Python 使用 `ShmConfig.enable_sdma = True` 启用，默认关闭。`sdma_producer_mask` 默认值为 `0x00FF`。
 
 #### smem_shm_query_support_data_operation
 
@@ -26,7 +35,7 @@
 uint32_t smem_shm_query_support_data_operation(void);
 ```
 
-返回值包含 `SMEMS_DATA_OP_MTE | SMEMS_DATA_OP_SDMA`。实际建池仍要求设备、拓扑和完整编排产物满足协同模式要求。
+默认返回 `SMEMS_DATA_OP_MTE`。显式初始化 SDMA 成功后返回 `SMEMS_DATA_OP_MTE | SMEMS_DATA_OP_SDMA`，反初始化后恢复默认值。查询特定池的状态请使用下列接口。
 
 #### smem_shm_sdma_get_workspace
 
@@ -68,7 +77,9 @@ AICore kernel 包含 `smem_shm_aicore_base_sdma.h`。`gva` 是建池返回的池
 
 使用约束：
 
-- 每进程使用一个 SDMA 池；池对称段大小为 2 的幂，地址来自本次建池映射。
+- 每进程使用一个 ID 为 0 的 SDMA 池，支持 2～4 个 rank，不能同时选择 RDMA。对称段大小须为 2 的幂。
+- 每个 rank 的物理段末尾预留 2 MiB 给编排器。`localSize` 必须大于 2 MiB，可用数据区间为 `[0, localSize - 2 MiB)`。
+- 编译设备代码时将 SMEM 设备头文件目录与 HYBM 头文件目录同时加入 include 路径。
 - 同一 block 的请求队列由一个执行主体使用，quiet 只覆盖调用 block。
 - 地址和长度按4字节对齐；单条请求长度不超过 `UINT32_MAX`。
 - 零长度put/get立即成功，保持请求和完成序号不变；零长度put signal只发布通知。

@@ -34,6 +34,8 @@ extern "C" {
  */
 int32_t hybm_init(uint16_t deviceId, uint64_t flags);
 
+int32_t hybm_init_sdma(uint16_t deviceId, uint64_t flags, uint16_t producerMask);
+
 /**
  * @brief UnInitialize hybrid big memory library
  */

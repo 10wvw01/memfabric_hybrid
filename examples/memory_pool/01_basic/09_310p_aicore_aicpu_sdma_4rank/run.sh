@@ -21,7 +21,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"        # 脚本所在目录(即示例目录)
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"      # 仓库根(示例目录上溯四级)
 MF_BUILD_DIR="${MF_BUILD_DIR:-$ROOT/build}"         # 主构建目录，可指向独立构建目录
-KERNEL_DIR="$MF_BUILD_DIR/src/hybm/ops/hybm_kernel" # 编排 kernel 三件套构建目录
+KERNEL_DIR="$MF_BUILD_DIR/hybm_ops/hybm_kernel" # 编排 kernel 三件套构建目录
 EX_SRC="$SCRIPT_DIR/09_310p_aicore_aicpu_sdma_4rank.asc" # 示例源文件(host+AICore 单源)
 EX_BIN="/tmp/ex09"                                 # 示例可执行产物路径
 BUILD_ONLY=0                                       # 仅编译模式标志(--build-only)
@@ -106,7 +106,7 @@ build_example()
         -x asc "$EX_SRC" -x none -o "$EX_BIN" \
         -DOMPI_SKIP_MPICXX \
         -I"$MPI_INC" -I"$CANN_INC" \
-        -I"$ROOT/src/smem/include/host" -I"$ROOT/src/smem/include/device" \
+        -I"$ROOT/src/smem/include/host" -I"$ROOT/src/smem/include/device" -I"$ROOT/src/hybm/include" \
         -Wl,--start-group "${MAIN_LIBS[@]}" -Wl,--end-group \
         -L"$MPI_LIB" -lmpi -L"$CANN_LIB" -lascendcl -lruntime \
         -ldl -pthread -lm
@@ -133,6 +133,11 @@ run_example()
 # ---------- 主流程 ----------
 if [ "$RUN_ONLY" -eq 0 ]; then # 非仅运行: 先确保主构建, 再编译示例
     ensure_main_build
+    if [ -z "${MF_SDMA_ORCH_DIR:-}" ]; then
+        cmake -S "$ROOT/src/hybm/ops" -B "$MF_BUILD_DIR/hybm_ops" \
+            -DASCEND_HOME_PATH="$ASCEND_HOME_PATH" -DMF_BUILD_310P_SDMA=ON
+        cmake --build "$MF_BUILD_DIR/hybm_ops" --target mf_sdma_orch_kernel
+    fi
     build_example
 fi
 if [ "$BUILD_ONLY" -eq 0 ]; then # 非仅编译: 运行

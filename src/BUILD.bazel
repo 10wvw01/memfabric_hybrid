@@ -32,6 +32,7 @@ cc_library(
 
 cc_library(
     name = "smem_headers",
+    deps = [":hybm_headers"],
     hdrs = glob(["smem/include/device/*.h", "smem/include/host/*.h"]),
     includes = ["smem/include", "smem/include/device", "smem/include/host"],
     visibility = ["//visibility:public"],
@@ -46,6 +47,7 @@ cc_library(
 
 cc_library(
     name = "hybm_kernel_headers",
+    deps = [":hybm_headers"],
     hdrs = glob(["hybm/ops/hybm_kernel/*.h"]),
     includes = ["hybm/ops/hybm_kernel"],
     visibility = ["//visibility:public"],

@@ -25,7 +25,7 @@
 2. 构建主库与 AICPU kernel。
 
    ```bash
-   bash script/build_and_pack_run.sh
+   MF_BUILD_310P_SDMA=ON bash script/build_and_pack_run.sh
    ```
 
 3. 通过 `npu-smi info` 确认 2 个连续设备索引空闲，并选择满足拓扑要求的设备运行。
@@ -38,7 +38,6 @@
 
 TEST_DEVICE_BASE 指定起始设备，两个 rank 使用连续设备索引，运行前确认同卡两个 die 空闲。
 --build-only 仅编译到 /tmp/ex08，--run-only 运行该产物。
-AICPU kernel 在建池时自动部署，脚本使用本仓库构建的 launch json。
+AICPU kernel 在显式初始化时自动部署，脚本使用本仓库构建的 launch json。
 
 全量数据校验、浮点累加校验或设备操作失败时返回非零。
-长时间重复启动、设备同步及退出码检查保留在 test/integration/310p_sdma_stability。

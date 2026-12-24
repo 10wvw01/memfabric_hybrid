@@ -63,10 +63,6 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
-    virtual Result GetDeviceAttribute(uint32_t deviceId, int32_t attr, int64_t *value)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
     virtual Result DeviceGetBareTgid(uint32_t *pid)
     {
         return BM_UNDER_API_UNLOAD;
@@ -146,15 +142,7 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
-    virtual Result CreateContext(void **context, int32_t deviceId)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
     virtual Result SetCurrentContext(void *context)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
-    virtual Result DestroyContext(void *context)
     {
         return BM_UNDER_API_UNLOAD;
     }
@@ -169,16 +157,6 @@ public:
     }
     virtual Result LaunchKernelWithConfig(void *funcHandle, uint32_t blockDim, void *stream, void *cfg,
                                           void *argsHandle, void *reserved)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
-    virtual Result LaunchKernelWithHostArgs(void *funcHandle, uint32_t blockDim, void *stream, void *cfg,
-                                            void *hostArgs, size_t hostArgsSize, void *placeHolderArray,
-                                            size_t placeHolderNum)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
-    virtual Result GetLastError(int32_t level)
     {
         return BM_UNDER_API_UNLOAD;
     }
@@ -344,6 +322,28 @@ public:
         return BM_UNDER_API_UNLOAD;
     }
     virtual Result GetLogicDevIdByUserDevId(int32_t userDevId, int32_t *logicDevId)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result GetDeviceAttribute(uint32_t deviceId, int32_t attr, int64_t *value)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result CreateContext(void **context, int32_t deviceId)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result DestroyContext(void *context)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result LaunchKernelWithHostArgs(void *funcHandle, uint32_t blockDim, void *stream, void *cfg,
+                                            void *hostArgs, size_t hostArgsSize, void *placeHolderArray,
+                                            size_t placeHolderNum)
+    {
+        return BM_UNDER_API_UNLOAD;
+    }
+    virtual Result GetLastError(int32_t level)
     {
         return BM_UNDER_API_UNLOAD;
     }

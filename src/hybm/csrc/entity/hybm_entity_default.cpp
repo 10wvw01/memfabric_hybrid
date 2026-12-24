@@ -237,7 +237,7 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
         return BM_OK;
     }
 
-    if (orchAcquired_) {
+    if (orchConfigured_) {
         SdmaOrchestrator::GetInstance().StopEpoch();
     }
     if (providerServer_ != nullptr) {
@@ -347,9 +347,9 @@ Result MemEntityDefault::ConfigureOrchOnce(hybm_mem_slice_t slice)
     }
     const uint64_t ownSeg = reinterpret_cast<uint64_t>(hbmGva_) + options_.maxHBMSize * options_.rankId;
     const uint64_t poolBase = reinterpret_cast<uint64_t>(hbmGva_);
-    auto ret = SdmaOrchestrator::GetInstance().ConfigureOrch(ownSeg, options_.deviceVASpace, options_.maxHBMSize,
-                                                             options_.rankId, poolBase, options_.rankCount,
-                                                             options_.sdmaProducerMask);
+    auto &orch = SdmaOrchestrator::GetInstance();
+    auto ret = orch.ConfigureOrch(ownSeg, options_.deviceVASpace, options_.maxHBMSize, options_.rankId, poolBase,
+                                  options_.rankCount, orch.ProducerMask());
     if (ret != BM_OK) {
         BM_LOG_ERROR("configure orch failed, ret: " << ret << " entityId: " << id_ << " rankId: " << options_.rankId
                                                     << " ownSeg: 0x" << std::hex << ownSeg);
@@ -1811,7 +1811,7 @@ int MemEntityDefault::UpdateHybmDeviceInfo(uint32_t extCtxSize) noexcept
         return BM_OK;
     }
 
-    HybmDeviceMeta info;
+    HybmDeviceMeta info{};
     auto addr = HYBM_DEVICE_META_ADDR + HYBM_DEVICE_GLOBAL_META_SIZE + id_ * HYBM_DEVICE_PRE_META_SIZE;
 
     SetHybmDeviceInfo(info);
@@ -2133,11 +2133,16 @@ Result MemEntityDefault::InitTransManager()
         return BM_OK;
     }
     if (options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA) {
-        if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P && !SdmaOrchestrator::Disabled()) {
+        if (options_.scene == HYBM_SCENE_SHM && options_.bmType == HYBM_TYPE_AI_CORE_INITIATE &&
+            VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P && SdmaOrchestrator::GetInstance().Ready()) {
+            BM_VALIDATE_RETURN(id_ == HYBM_ENTITY_ID_SHM_BASE &&
+                                   (options_.bmDataOpType & ~(HYBM_DOP_TYPE_AIV_SDMA | HYBM_DOP_TYPE_MTE)) == 0,
+                               "unsupported 310P SDMA entity or protocol, entity: " << id_, BM_INVALID_PARAM);
             BM_LOG_INFO("310P sdma orchestrator: device-initiated SDMA instead of SdmaTransportManager, "
                         "entityId: "
                         << id_ << " devId: " << options_.devId);
-            auto ret = SdmaOrchestrator::GetInstance().Acquire(options_.devId);
+            auto &orch = SdmaOrchestrator::GetInstance();
+            auto ret = orch.Acquire(options_.devId, orch.ProducerMask());
             if (ret != BM_OK) {
                 BM_LOG_ERROR("sdma orchestrator acquire failed, ret: " << ret << " devId: " << options_.devId
                                                                        << " entityId: " << id_);
@@ -2336,8 +2341,7 @@ hybm_data_op_type MemEntityDefault::CanReachDataOperators(uint32_t remoteRank) c
     if ((options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) && SdmaReaches(remoteRank)) {
         supportDataOp |= (HYBM_DOP_TYPE_MTE | HYBM_DOP_TYPE_SDMA);
     }
-    if ((options_.bmDataOpType & HYBM_DOP_TYPE_AIV_SDMA) && remoteRank < options_.rankCount &&
-        SdmaReaches(remoteRank)) {
+    if (orchConfigured_ && remoteRank < options_.rankCount && SdmaReaches(remoteRank)) {
         supportDataOp |= HYBM_DOP_TYPE_AIV_SDMA;
     }
     return static_cast<hybm_data_op_type>(supportDataOp);

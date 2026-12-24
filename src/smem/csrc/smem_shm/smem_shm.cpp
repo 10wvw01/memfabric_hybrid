@@ -10,6 +10,9 @@
  * See the Mulan PSL v2 for more details.
 */
 #include <algorithm>
+#include <atomic>
+#include "hybm.h"
+#include "hybm_sdma_layout.h"
 #include "hybm_big_mem.h"
 #include "smem_logger.h"
 #include "smem_shm_entry.h"
@@ -19,6 +22,7 @@
 using namespace ock::smem;
 std::mutex g_smemShmMutex_;
 bool g_smemShmInited = false;
+static std::atomic<uint16_t> g_shmSdmaMask{0};
 
 SMEM_API smem_shm_t smem_shm_create(uint32_t id, uint32_t rankSize, uint32_t rankId, uint64_t localSize,
                                     smem_shm_data_op_type dataOpType, uint32_t flags, void **gva)
@@ -35,6 +39,13 @@ SMEM_API smem_shm_t smem_shm_create(uint32_t id, uint32_t rankSize, uint32_t ran
                        "localSize exceeded, value: " << localSize << " max: " << SMEM_LOCAL_HBM_SIZE_MAX, nullptr);
 
     std::lock_guard<std::mutex> guard(g_smemShmMutex_);
+    if (g_shmSdmaMask.load() != 0 && (dataOpType & SMEMS_DATA_OP_SDMA)) {
+        SM_VALIDATE_RETURN(localSize > SMEM_SHM_SDMA_RESERVED && rankSize <= SMEM_SHM_SDMA_MAX_RANKS,
+                           "invalid SDMA size or ranks: " << localSize << ", " << rankSize, nullptr);
+        SM_VALIDATE_RETURN(id == 0 && rankSize > 1 && !(dataOpType & SMEMS_DATA_OP_RDMA),
+                           "invalid 310P SDMA pool, id: " << id << " ranks: " << rankSize << " ops: " << dataOpType,
+                           nullptr);
+    }
     SmemShmEntryPtr entry = nullptr;
     auto &manager = SmemShmEntryManager::Instance();
     auto ret = manager.CreateEntryById(id, entry);
@@ -296,7 +307,6 @@ SMEM_API int32_t smem_shm_config_init(smem_shm_config_t *config)
     config->controlOperationTimeout = SMEM_DEFAUT_WAIT_TIME;
     config->startConfigStoreServer = true;
     config->flags = 0;
-    config->sdmaProducerMask = 0x00FF;
     return SM_OK;
 }
 
@@ -311,14 +321,24 @@ static int32_t SmemShmConfigCheck(const smem_shm_config_t *config)
     SM_VALIDATE_RETURN(config->controlOperationTimeout != 0, "controlOperationTimeout is zero", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(config->controlOperationTimeout <= SMEM_SHM_TIMEOUT_MAX, "controlOperationTimeout is too large",
                        SM_INVALID_PARAM);
-    SM_VALIDATE_RETURN(config->sdmaProducerMask != 0 && (config->sdmaProducerMask & ~0x7FFFU) == 0,
-                       "invalid sdmaProducerMask: " << config->sdmaProducerMask, SM_INVALID_PARAM);
     return 0;
 }
 
 SMEM_API int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
                                smem_shm_config_t *config)
 {
+    return smem_shm_init_ex(configStoreIpPort, worldSize, rankId, deviceId, config, nullptr);
+}
+
+SMEM_API int32_t smem_shm_init_ex(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
+                                  smem_shm_config_t *config, const smem_shm_sdma_config_t *sdmaConfig)
+{
+    if (sdmaConfig != nullptr) {
+        SM_VALIDATE_RETURN(sdmaConfig->structSize >= sizeof(*sdmaConfig) &&
+                               SmemShmSdmaProducerMaskValid(sdmaConfig->producerMask),
+                           "invalid SDMA configuration, size: " << sdmaConfig->structSize, SM_INVALID_PARAM);
+    }
+    const uint16_t mask = sdmaConfig == nullptr ? 0 : sdmaConfig->producerMask;
     SM_VALIDATE_RETURN(configStoreIpPort != nullptr, "invalid param, ipport is NULL", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(SmemShmConfigCheck(config) == 0, "config is invalid", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(!(worldSize > SMEM_WORLD_SIZE_MAX || rankId >= worldSize),
@@ -328,6 +348,8 @@ SMEM_API int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize
 
     std::lock_guard<std::mutex> guard(g_smemShmMutex_);
     if (g_smemShmInited) {
+        SM_VALIDATE_RETURN(mask == g_shmSdmaMask.load(), "SHM already initialized with a different SDMA configuration",
+                           SM_INVALID_PARAM);
         SM_LOG_INFO("smem shm initialized already");
         return SM_OK;
     }
@@ -339,13 +361,14 @@ SMEM_API int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize
     }
 
     uint64_t flags = static_cast<uint64_t>(config->flags) | HYBM_FLAG_INIT_SHMEM_META;
-    ret = hybm_init(deviceId, flags);
+    ret = mask == 0 ? hybm_init(deviceId, flags) : hybm_init_sdma(deviceId, flags, mask);
     if (ret != 0) {
         SmemShmEntryManager::Instance().Destroy();
         SM_LOG_AND_SET_LAST_ERROR("init hybm failed, result: " << ret << ", flags: 0x" << std::hex << config->flags);
         return SM_ERROR;
     }
 
+    g_shmSdmaMask = mask;
     g_smemShmInited = true;
     SM_LOG_TRACE("smem_shm_init success. world_size: " << worldSize);
     return SM_OK;
@@ -360,13 +383,14 @@ SMEM_API void smem_shm_uninit(uint32_t flags)
 
     SmemShmEntryManager::Instance().Destroy();
     hybm_uninit();
+    g_shmSdmaMask = 0;
     g_smemShmInited = false;
     SM_LOG_TRACE("smem_shm_uninit finished");
 }
 
 SMEM_API uint32_t smem_shm_query_support_data_operation(void)
 {
-    return SMEMS_DATA_OP_MTE | SMEMS_DATA_OP_SDMA;
+    return g_shmSdmaMask.load() == 0 ? SMEMS_DATA_OP_MTE : (SMEMS_DATA_OP_MTE | SMEMS_DATA_OP_SDMA);
 }
 
 SMEM_API int32_t smem_shm_register_exit(smem_shm_t handle, void (*exit)(int))
@@ -411,6 +435,9 @@ SMEM_API void smem_shm_global_exit(smem_shm_t handle, int status)
 
 SMEM_API void *smem_shm_sdma_get_workspace(smem_shm_t handle)
 {
+    if (g_shmSdmaMask.load() == 0) {
+        return nullptr;
+    }
     SmemShmEntryPtr entry = nullptr;
     auto ret = SmemShmEntryManager::Instance().GetEntryByPtr(reinterpret_cast<uintptr_t>(handle), entry);
     if (ret != SM_OK || entry == nullptr) {

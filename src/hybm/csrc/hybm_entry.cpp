@@ -80,26 +80,30 @@ static void hybm_release_init_sdma()
     }
 }
 
-static Result hybm_prepare_init_sdma(uint16_t deviceId, uint64_t flags)
+static Result hybm_prepare_init_sdma(uint16_t deviceId, uint16_t producerMask)
 {
-#if defined(ASCEND_NPU)
-    if (g_sdmaInitHeld || (flags & HYBM_FLAG_INIT_SHMEM_META) == 0 ||
-        VendorApi::Api()->GetSocName() != AscendSocType::ASCEND_310P || SdmaOrchestrator::Disabled()) {
+    if (producerMask == 0) {
+        return BM_OK;
+    }
+    if (VendorApi::Api()->GetSocName() != AscendSocType::ASCEND_310P || SdmaOrchestrator::Disabled()) {
+        BM_LOG_ERROR("310P SHM SDMA unavailable, deviceId: " << deviceId);
+        return BM_INVALID_PARAM;
+    }
+    auto &orch = SdmaOrchestrator::GetInstance();
+    if (g_sdmaInitHeld) {
+        BM_VALIDATE_RETURN(orch.ProducerMask() == producerMask, "SDMA mask changed during initialization: "
+                           << producerMask, BM_INVALID_PARAM);
         return BM_OK;
     }
     auto ret = VendorApi::Api()->SetDevice(deviceId);
     BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "set SDMA init device failed, deviceId: " << deviceId);
-    ret = SdmaOrchestrator::GetInstance().Acquire(deviceId);
+    ret = orch.Acquire(deviceId, producerMask);
     BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(ret, "prepare SDMA during init failed, deviceId: " << deviceId);
     g_sdmaInitHeld = true;
-#else
-    (void)deviceId;
-    (void)flags;
-#endif
     return BM_OK;
 }
 
-HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
+static int32_t HybmInit(uint16_t deviceId, uint64_t flags, uint16_t producerMask)
 {
     std::unique_lock<std::mutex> lockGuard{initMutex};
     if (g_metaCleanupPending) {
@@ -114,7 +118,7 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
         }
         BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_load_library(), "load library failed");
         const bool hadSdmaInit = g_sdmaInitHeld;
-        BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_prepare_init_sdma(deviceId, flags), "prepare SHMEM SDMA failed");
+        BM_LOG_ERROR_RETURN_IT_IF_NOT_OK(hybm_prepare_init_sdma(deviceId, producerMask), "prepare SHMEM SDMA failed");
         if (g_baseAddr == 0) {
             auto ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
             if (ret != BM_OK) {
@@ -139,7 +143,7 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
         BM_LOG_WARN("init ptracer module not successful, result: " << ret << ", msg: " << ptracer_get_last_err_msg());
     }
 
-    ret = hybm_prepare_init_sdma(deviceId, flags);
+    ret = hybm_prepare_init_sdma(deviceId, producerMask);
     if (ret == BM_OK) {
         ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
     }
@@ -157,6 +161,18 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
     initialized = 1L;
     BM_LOG_TRACE("hybm init successfully, " << LIB_VERSION << ", deviceId: " << deviceId);
     return 0;
+}
+
+HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
+{
+    return HybmInit(deviceId, flags, 0);
+}
+
+HYBM_API int32_t hybm_init_sdma(uint16_t deviceId, uint64_t flags, uint16_t producerMask)
+{
+    BM_VALIDATE_RETURN(SmemShmSdmaProducerMaskValid(producerMask) && (flags & HYBM_FLAG_INIT_SHMEM_META),
+                       "invalid SHM SDMA mask or flags, mask: " << producerMask, BM_INVALID_PARAM);
+    return HybmInit(deviceId, flags, producerMask);
 }
 
 HYBM_API void hybm_uninit()

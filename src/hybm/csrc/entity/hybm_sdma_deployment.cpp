@@ -78,9 +78,11 @@ static std::string FindInstalledJson()
     }
     soDir.resize(pos);
     char resolved[PATH_MAX] = {0};
-    std::string cand = soDir + "/../hybm/aicpu_kernel/" + HYBM_SDMA_ORCH_DEFAULT_JSON;
-    if (realpath(cand.c_str(), resolved) != nullptr && access(resolved, R_OK) == 0) {
-        return std::string(resolved);
+    for (const auto *dir : {"/../hybm/aicpu_kernel/", "/../_kernel/hybm/", "/../aicpu_kernel/"}) {
+        const std::string candidate = soDir + dir + HYBM_SDMA_ORCH_DEFAULT_JSON;
+        if (realpath(candidate.c_str(), resolved) != nullptr && access(resolved, R_OK) == 0) {
+            return std::string(resolved);
+        }
     }
     return "";
 }

@@ -27,11 +27,12 @@ HYBM_API int32_t hybm_sdma_get_info(hybm_sdma_info_t *info) // 查询就绪信�
         BM_LOG_ERROR("sdma orch get info failed: info is null");
         return BM_INVALID_PARAM;                               // 参数非法
     }
-    auto &prep = SdmaOrchestrator::GetInstance(); // 单例引用
-    if (!prep.Ready()) {                         // 未就绪
-        BM_LOG_ERROR("sdma orch not ready (switch off or init failed)");
-        return BM_NOT_INITIALIZED;                                     // 未初始化
+    auto &orch = SdmaOrchestrator::GetInstance();
+    info->workspace = 0;
+    if (!orch.Running()) {
+        BM_LOG_ERROR("SDMA orchestrator is not running");
+        return BM_NOT_INITIALIZED;
     }
-    info->workspace = prep.GetWorkspace(); // 填工作区设备地址(非空 = 协同就绪)
+    info->workspace = orch.GetWorkspace();
     return BM_OK;                     // 查询成功
 }

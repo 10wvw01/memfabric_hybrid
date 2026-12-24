@@ -25,7 +25,7 @@
 2. 构建主库与 AICPU kernel。
 
    ```bash
-   bash script/build_and_pack_run.sh
+   MF_BUILD_310P_SDMA=ON bash script/build_and_pack_run.sh
    ```
 
 3. 通过 `npu-smi info` 确认 4 个连续设备索引空闲，并选择满足拓扑要求的设备运行。
@@ -38,6 +38,4 @@
 
 TEST_DEVICE_BASE 指定 rank0 设备，其他 rank 依次递增。
 --build-only 仅编译到 /tmp/ex09，--run-only 运行该产物。
-建池执行拓扑检查并自动部署 AICPU kernel，传输或全量校验失败时返回非零。
-
-该示例覆盖四 rank 的应用规约；基础 put/get 尺寸、分块及地址边界由 PTO sdma_direct 测试覆盖。
+初始化时部署 AICPU kernel，建池时启动编排任务，传输或全量校验失败时返回非零。

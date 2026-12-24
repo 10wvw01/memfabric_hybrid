@@ -345,14 +345,6 @@ export MEMFABRIC_VERSION_FILE="${PROJ_DIR}/output/VERSION"
 
 if [ "${XPU_TYPE}" == "NPU" ]; then
     BUILD_MODE="${BUILD_MODE}" bash "${PROJ_DIR}/script/kernel/hybm/build.sh"
-    # The standalone OPS packager refreshes output/hybm/aicpu_kernel. Restore the main-build 310P trio.
-    SDMA_ORCH_BUILD_DIR="${PROJ_DIR}/build/src/hybm/ops/hybm_kernel"
-    if [ -f "${SDMA_ORCH_BUILD_DIR}/libmf_sdma_orch.so" ]; then
-        mkdir -p "${PROJ_DIR}/output/hybm/aicpu_kernel"
-        for asset in libmf_sdma_orch.so libmf_sdma_orch.json libmf_sdma_orch_launch.json; do
-            cp "${SDMA_ORCH_BUILD_DIR}/${asset}" "${PROJ_DIR}/output/hybm/aicpu_kernel/"
-        done
-    fi
 else
     echo "========= skip build HYBM AICPU: XPU_TYPE is ${XPU_TYPE} ============"
 fi
@@ -367,14 +359,6 @@ mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib
 \cp -v "${PROJ_DIR}/output/smem/lib64/libmf_smem.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
 \cp -v "${PROJ_DIR}/output/hybm/lib64/libmf_hybm_core.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
 \cp -v "${PROJ_DIR}/output/acc_offload/lib64/libmf_acc_offload.so" "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib/"
-AICPU_WHEEL_DIR="${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/hybm/aicpu_kernel"
-rm -rf "${AICPU_WHEEL_DIR}"
-if [ "${XPU_TYPE}" = "NPU" ] && [ -f "${PROJ_DIR}/output/hybm/aicpu_kernel/libmf_sdma_orch.so" ]; then
-    mkdir -p "${AICPU_WHEEL_DIR}"
-    for asset in libmf_sdma_orch.so libmf_sdma_orch.json libmf_sdma_orch_launch.json; do
-        cp "${PROJ_DIR}/output/hybm/aicpu_kernel/${asset}" "${AICPU_WHEEL_DIR}/"
-    done
-fi
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/host
 cp -v "${PROJ_DIR}/output/smem/include/host/"*.h "${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/host/"
 mkdir -p ${PROJ_DIR}/src/smem/python/memfabric_hybrid/memfabric_hybrid/include/smem/device
@@ -403,6 +387,9 @@ WHEEL_HYBM_DIR="${WHEEL_KERNEL_DIR}/hybm"
 rm -rf "${WHEEL_KERNEL_DIR}"
 OPS_OUTPUT_DIR="${PROJ_DIR}/output/hybm/aicpu_kernel"
 OPS_ARTIFACTS=(cann-hybm-compat.tar.gz libcann_hybm_kernel.json cann_hybm_kernel_version install.sh)
+if [ "$XPU_TYPE" = NPU ] && [ "${MF_BUILD_310P_SDMA:-OFF}" = ON ]; then
+    OPS_ARTIFACTS+=(libmf_sdma_orch.so libmf_sdma_orch.json libmf_sdma_orch_launch.json)
+fi
 OPS_READY=1
 for artifact in "${OPS_ARTIFACTS[@]}"; do
     if [ ! -f "${OPS_OUTPUT_DIR}/${artifact}" ]; then
@@ -483,7 +470,6 @@ cp "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/dist/*.whl "${PROJ_DIR}/output
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/dist
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/include
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/lib
-rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/hybm
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/script
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/memfabric_hybrid/_kernel
 rm -rf "${PROJ_DIR}"/src/smem/python/memfabric_hybrid/zbal \

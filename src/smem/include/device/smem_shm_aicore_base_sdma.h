@@ -20,7 +20,7 @@
 
 #include "smem_shm_aicore_base_define.h"
 #include "smem_shm_aicore_base_meta.h"
-#include "smem_shm_sdma_layout.h"
+#include "hybm_sdma_layout.h"
 #include "smem_shm_signal_define.h"
 typedef enum smem_shm_sdma_op {
     SMEM_SHM_SDMA_OP_COPY = 0,     /* dst = src */

@@ -63,12 +63,20 @@ class SdmaOrchestrator { // 协同模式传输准备单例(所有可变状态在
 public:
     static SdmaOrchestrator &GetInstance();     /* 进程级单例入口 */
 
-    /* 显式禁用读取(env MF_SDMA_ORCH_DISABLE, 取值 "1"/"on" 为禁用);
-     * 310P+SDMA 位默认启用协同(A3 配方必败, 协同为唯一可用链路) */
     static bool Disabled() noexcept;
 
     /* 引用计数 +1; 首次进入执行传输准备(CP 流→工作区→kernel 含自动部署) */
-    Result Acquire(uint16_t devId);
+    Result Acquire(uint16_t devId, uint16_t producerMask);
+
+    uint16_t ProducerMask() const noexcept
+    {
+        return producerMask_.load();
+    }
+
+    bool Running() const noexcept
+    {
+        return running_.load();
+    }
 
     /* 段尾保留区初始化 + epoch 参数装配 + 监督线程启动(实体在段就绪后调用, 一次绑定)
      * v29 4-rank 化: ownRank/poolBaseGva 供 epoch kernel 做对端到达环路由
@@ -147,6 +155,8 @@ private:
     aclrtBinHandle binHandle_{nullptr};   /* AICPU kernel 二进制句柄 */
     aclrtFuncHandle funcHandle_{nullptr}; /* HybmSdmaOrchEpoch 函数句柄 */
     aclrtBinHandle custBinHandle_{nullptr}; /* CUST 迁移句柄(保活: 持至进程退出) */
+    std::atomic<uint16_t> producerMask_{0};
+    std::atomic<bool> running_{false};
     std::atomic<bool> ready_{false};       /* 就绪标志(原子: 无锁读与锁内写并发) */
     std::atomic<uint64_t> workspace_{0};   /* 工作区设备地址(原子: 同上) */
     std::atomic<bool> stopFlag_{false};    /* 监督线程退出标志(StopEpoch 置位) */

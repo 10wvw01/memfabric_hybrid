@@ -566,7 +566,20 @@ TEST_F(SmemShmTest, smem_shm_atomic_alloc_value_success)
 TEST_F(SmemShmTest, smem_shm_query_support_data_operation_basic)
 {
     uint32_t ops = smem_shm_query_support_data_operation();
-    EXPECT_NE(ops & SMEMS_DATA_OP_MTE, 0u);
+    EXPECT_EQ(ops, static_cast<uint32_t>(SMEMS_DATA_OP_MTE));
+}
+
+TEST_F(SmemShmTest, RejectInvalidSdmaConfigBeforeShmInit)
+{
+    smem_shm_config_t config{120, 120, 120, true, 0};
+    smem_shm_sdma_config_t sdma{sizeof(sdma), 0};
+    EXPECT_EQ(smem_shm_init_ex(UT_REG_URL_WITH_CLUSTER, 2, 0, 0, &config, &sdma), SM_INVALID_PARAM);
+    sdma.producerMask = 0x8000;
+    EXPECT_EQ(smem_shm_init_ex(UT_REG_URL_WITH_CLUSTER, 2, 0, 0, &config, &sdma), SM_INVALID_PARAM);
+    sdma.structSize = 0;
+    sdma.producerMask = 0x00FF;
+    EXPECT_EQ(smem_shm_init_ex(UT_REG_URL_WITH_CLUSTER, 2, 0, 0, &config, &sdma), SM_INVALID_PARAM);
+    EXPECT_EQ(smem_shm_query_support_data_operation(), static_cast<uint32_t>(SMEMS_DATA_OP_MTE));
 }
 
 // smem_shm_global_exit: 覆盖空句柄、非法句柄、正常广播的分支

@@ -44,6 +44,15 @@ int32_t smem_shm_config_init(smem_shm_config_t *config);
 int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
                       smem_shm_config_t *config);
 
+typedef struct {
+    uint32_t structSize;
+    uint16_t producerMask;
+} smem_shm_sdma_config_t;
+
+/** Select 310P SDMA before creating SHM metadata. NULL retains smem_shm_init behavior. */
+int32_t smem_shm_init_ex(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
+                         smem_shm_config_t *config, const smem_shm_sdma_config_t *sdmaConfig);
+
 /**
  * @brief Un-initialize shm library with destroy all things
  *

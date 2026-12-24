@@ -2,7 +2,7 @@
 #define MEMFABRIC_SMEM_SHM_SIGNAL_DEFINE_H
 
 #include <cstdint>
-#include "smem_shm_sdma_layout.h"
+#include "hybm_sdma_layout.h"
 
 typedef enum smem_shm_cmp {
     SMEM_SHM_CMP_EQ = 0,
