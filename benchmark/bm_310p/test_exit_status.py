@@ -182,7 +182,7 @@ class BenchmarkExitStatusTest(unittest.TestCase):
                 "-shared",
                 "-fPIC",
                 "-I",
-                str(Path(__file__).resolve().parents[3] / "src/smem/include/host"),
+                str(Path(__file__).resolve().parents[2] / "src/smem/include/host"),
                 "-x",
                 "c",
                 "-",

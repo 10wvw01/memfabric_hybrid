@@ -24,6 +24,7 @@ __pycache__
 *.o
 test*
 !test*.c
+!benchmark/bm_310p/test_exit_status.py
 minitest*
 !minitest*.c
 build_ut/
