@@ -754,7 +754,7 @@ TEST_F(HybmMemSegmentTest, HybmConnBasedSegment_ReserveMemorySpace)
 }
 
 // 测试 MemSegment SDMA 可达性检查
-TEST_F(HybmMemSegmentTest, Create310PFixedHostPoolUsesShmOnlyForLocalSdma)
+TEST_F(HybmMemSegmentTest, Create310PHostPoolUsesShmOnlyForLocalSdma)
 {
     using namespace ock::mf;
     MemSegmentOptions options{};
@@ -776,9 +776,17 @@ TEST_F(HybmMemSegmentTest, Create310PFixedHostPoolUsesShmOnlyForLocalSdma)
     }
     options.shmFd = 3;
     EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    EXPECT_FALSE(create()->CheckSdmaReaches(0));
+    options.rankCnt = 1;
+    EXPECT_TRUE(create()->CheckSdmaReaches(0));
+    EXPECT_FALSE(create()->CheckSdmaReaches(1));
+    options.rankCnt = 2;
     options.shmFd = -1;
     options.maxSize *= 2;
+    EXPECT_NE(std::dynamic_pointer_cast<HybmHostShmSegment>(create()), nullptr);
+    options.enable56BitsGva = true;
     EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
+    options.enable56BitsGva = false;
     options.maxSize = options.size;
     options.infoExType = HYBM_INFO_EXG_CROSS_NODE_SDMA;
     EXPECT_NE(std::dynamic_pointer_cast<HybmConnBasedSegment>(create()), nullptr);
@@ -816,14 +824,14 @@ TEST_F(HybmMemSegmentTest, DevLegacySegment_ExportSlice_UsesCache)
         std::make_shared<ock::mf::MemSlice>(1, HYBM_MEM_TYPE_DEVICE, ock::mf::MEM_PT_TYPE_SVM, 0x3000, 0x3000, 0);
     seg.slices_.emplace(slice->index_, ock::mf::MemSliceStatus(slice));
 
-    ock::mf::HbmExportInfo info{};
-    seg.exportMap_[slice->index_] = info;
+    // 序列化包含填充字节，因此应在导出前记录缓存对象本身的字节。
+    auto &cached = seg.exportMap_[slice->index_];
+    cached.gva = 0x3000;
+    std::string base;
+    ock::mf::LiteralExInfoTranslater<ock::mf::HbmExportInfo>{}.Serialize(cached, base);
 
     std::string exInfo;
     auto ret = seg.Export(slice, exInfo);
-
-    std::string base;
-    ock::mf::LiteralExInfoTranslater<ock::mf::HbmExportInfo>{}.Serialize(info, base);
     EXPECT_EQ(ret, BM_OK);
     EXPECT_EQ(base, exInfo);
 }

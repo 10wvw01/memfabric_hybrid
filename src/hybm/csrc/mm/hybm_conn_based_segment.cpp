@@ -30,6 +30,13 @@
 
 using namespace ock::mf;
 
+bool HybmConnBasedSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
+{
+    // 外部 FD 只在本进程映射，Conn 不向其他 rank 发布可访问的 HVA。
+    return socType_ == ASCEND_310P && options_.shmFd >= 0 && options_.dataOpType == HYBM_DOP_TYPE_SDMA &&
+           options_.infoExType == HYBM_INFO_EXG_IN_NODE && options_.rankCnt == 1 && options_.rankId == 0 && rankId == 0;
+}
+
 Result HybmConnBasedSegment::ValidateOptions() noexcept
 {
     if (options_.segType != HYBM_MST_DRAM || options_.maxSize == 0 || (options_.maxSize % HYBM_LARGE_PAGE_SIZE) != 0) {

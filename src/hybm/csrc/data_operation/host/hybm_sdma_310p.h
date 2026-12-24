@@ -36,11 +36,16 @@ public:
 private:
     Result OpenQueue() noexcept;
     Result CloseQueue() noexcept;
-    Result SubmitCopy(uint64_t dst, uint64_t src, size_t size) noexcept;
-    Result CopyHwts(uint64_t dst, uint64_t src, size_t size) noexcept;
+    struct HwtsBatch;
+    struct HostBatch;
+    Result SubmitCopy(HwtsBatch &batch) noexcept;
+    Result FlushHwts(HwtsBatch &batch) noexcept;
     Result WaitMarker(uint64_t expected) noexcept;
     static bool NeedsHostStaging(uint64_t host, uint64_t deviceGva) noexcept;
-    Result CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async, bool allowHwts) noexcept;
+    Result CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
+                   HwtsBatch *batch, HostBatch &host) noexcept;
+    Result CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
+                        uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept;
     Result CopyStaged(const hybm_copy_params &params, bool srcDevice, bool dstDevice, bool async) noexcept;
     Result CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept;
     Result FinishPending() noexcept;

@@ -38,7 +38,7 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     cfg.start_store = rank == 0
     bm.initialize(STORE_URL, WORLD_SIZE, dev, cfg)
 
-    # HBM 池在 310P 上选择 SDMA 后，内存管理和主机侧拷贝都使用 HAL。
+    # HBM 池在 310P 上选择 SDMA 后，HAL 管理设备池，HostDataOpSDMA 按方向选择拷贝接口。
     hbm = bm.create2(
         id=0,
         local_dram_size=0,

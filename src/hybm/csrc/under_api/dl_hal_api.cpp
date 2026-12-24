@@ -96,14 +96,15 @@ drvMemGetAttributeFunc DlHalApi::pDrvMemGetAttribute = nullptr;
 Result DlHalApi::SubmitHwts(uint32_t deviceId, uint32_t sqId, const void *commands, size_t bytes) noexcept
 {
     constexpr size_t slotSize = 64;
-    if (!HasHwtsQueue() || commands == nullptr || bytes != 2 * slotSize) {
+    if (!HasHwtsQueue() || commands == nullptr || bytes % slotSize != 0 || bytes < 2 * slotSize ||
+        bytes > HWTS_MAX_COMMANDS * slotSize) {
         BM_LOG_ERROR("Invalid HWTS submission, deviceId:" << deviceId << " sqId:" << sqId << " bytes:" << bytes);
         return BM_INVALID_PARAM;
     }
     halSqMemGetInput in{};
     in.type = DRV_NORMAL_TYPE;
     in.sqId = sqId;
-    in.cmdCount = 2;
+    in.cmdCount = static_cast<uint32_t>(bytes / slotSize);
     halSqMemGetOutput out{};
     auto ret = pHalSqMemGet(deviceId, &in, &out);
     if (ret == HWTS_NO_SLOTS) {

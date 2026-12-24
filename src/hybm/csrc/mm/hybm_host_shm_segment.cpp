@@ -18,6 +18,7 @@
 #include <sys/vfs.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -98,7 +99,7 @@ bool HybmHostShmSegment::CheckSdmaReaches(uint32_t rankId) const noexcept
 {
     // 实体在预留地址前先检查本端能力，对端则必须已完成共享映射和地址登记。
     return options_.dataOpType == HYBM_DOP_TYPE_SDMA && rankId < options_.rankCnt &&
-           (rankId == options_.rankId || mappedRemoteRanks_.count(rankId) != 0);
+           (rankId == options_.rankId || remoteMappings_.count(rankId) != 0);
 }
 
 Result HybmHostShmSegment::ValidateOptions() noexcept
@@ -107,8 +108,9 @@ Result HybmHostShmSegment::ValidateOptions() noexcept
         BM_LOG_ERROR("Validate options error type(" << options_.segType << ") size(" << options_.size);
         return BM_INVALID_PARAM;
     }
-    if (UINT64_MAX / options_.size < options_.rankCnt) {
-        BM_LOG_ERROR("Validate options error rankCnt(" << options_.rankCnt << ") size(" << options_.size);
+    if (options_.maxSize < options_.size || options_.maxSize % HYBM_LARGE_PAGE_SIZE != 0 ||
+        options_.maxSize > INT64_MAX || UINT64_MAX / options_.maxSize < options_.rankCnt) {
+        BM_LOG_ERROR("Validate options error rankCnt(" << options_.rankCnt << ") maxSize(" << options_.maxSize);
         return BM_INVALID_PARAM;
     }
     return BM_OK;
@@ -119,7 +121,8 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
     BM_ASSERT_LOG_AND_RETURN(ValidateOptions() == BM_OK, "Failed to validate options.", BM_INVALID_PARAM);
     BM_ASSERT_LOG_AND_RETURN(globalVirtualAddress_ == nullptr, "Already prepare virtual memory.", BM_NOT_INITIALIZED);
     BM_ASSERT_LOG_AND_RETURN(address != nullptr, "Invalid param, address is NULL.", BM_INVALID_PARAM);
-    uint64_t totalSize = options_.rankCnt * options_.size;
+    // 各 rank 独立扩容，按上限预留连续地址，避免扩容移动已有切片。
+    uint64_t totalSize = options_.rankCnt * options_.maxSize;
     auto gvaInfo =
         HybmVaManager::GetInstance().AllocReserveGva(options_.rankId, totalSize, totalSize, HYBM_MEM_TYPE_HOST, false);
     BM_ASSERT_LOG_AND_RETURN(gvaInfo.va[HVM_GVA] > 0, "Invalid reserved gva.", BM_ERROR);
@@ -134,7 +137,7 @@ Result HybmHostShmSegment::ReserveMemorySpace(void **address) noexcept
     }
     globalVirtualAddress_ = (uint8_t *)startAddr;
     totalVirtualSize_ = totalSize;
-    localVirtualBase_ = globalVirtualAddress_ + options_.size * options_.rankId;
+    localVirtualBase_ = globalVirtualAddress_ + options_.maxSize * options_.rankId;
     allocatedSize_ = 0UL;
     sliceCount_ = 0;
     auto ret = MapLocalShm();
@@ -159,26 +162,54 @@ Result HybmHostShmSegment::UnReserveMemorySpace() noexcept
 
 Result HybmHostShmSegment::AllocLocalMemory(uint64_t size, std::shared_ptr<MemSlice> &slice) noexcept
 {
-    if ((size % HYBM_LARGE_PAGE_SIZE) != 0UL || size + allocatedSize_ > options_.size) {
+    if (size == 0 || size % HYBM_LARGE_PAGE_SIZE != 0 || size > options_.maxSize - allocatedSize_) {
         BM_LOG_ERROR("invalid allocate memory size : " << size << ", now used " << allocatedSize_ << " of "
-                                                       << options_.size);
+                                                       << options_.maxSize);
         return BM_INVALID_PARAM;
     }
-    void *sliceAddr = localVirtualBase_ + allocatedSize_;
-    auto gva = reinterpret_cast<uint64_t>(globalVirtualAddress_ + options_.size * options_.rankId + allocatedSize_);
-    allocatedSize_ += size;
-    slice = std::make_shared<MemSlice>(sliceCount_++, HYBM_MEM_TYPE_HOST, MEM_PT_TYPE_SVM, gva,
-                                       reinterpret_cast<uint64_t>(sliceAddr), size);
+    const auto gva = reinterpret_cast<uint64_t>(localVirtualBase_ + allocatedSize_);
+    slice = std::make_shared<MemSlice>(sliceCount_++, HYBM_MEM_TYPE_HOST, MEM_PT_TYPE_SVM, gva, gva, size);
     slices_.emplace(slice->index_, slice);
-    auto ret = HybmVaManager::GetInstance().AddVaInfo(
-        {gva, 0, reinterpret_cast<uint64_t>(sliceAddr), size, HYBM_MEM_TYPE_HOST}, options_.rankId);
+    auto ret = HybmVaManager::GetInstance().AddVaInfo({gva, 0, gva, size, HYBM_MEM_TYPE_HOST}, options_.rankId);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AddVaInfo failed for slice(idx:" << slice->index_ << "), ret:" << ret);
         slices_.erase(slice->index_);
         slice = nullptr;
         return ret;
     }
-    BM_LOG_INFO("allocate slice(idx:" << slice->index_ << ", size:" << slice->size_ << " va:" << sliceAddr << ").");
+    if (allocatedSize_ + size > options_.size) {
+        ret = GrowLocalShm(allocatedSize_ + size);
+        if (ret != BM_OK) {
+            (void)ReleaseSliceMemory(slice);
+            slice.reset();
+            return ret;
+        }
+    }
+    allocatedSize_ += size;
+    BM_LOG_INFO("allocate slice(idx:" << slice->index_ << ", size:" << slice->size_ << " va:" << gva << ").");
+    return BM_OK;
+}
+
+Result HybmHostShmSegment::GrowLocalShm(uint64_t end) noexcept
+{
+    const auto offset = std::max(allocatedSize_, options_.size);
+    const auto bytes = end - offset;
+    // 先为新增页分配空间，避免 tmpfs 容量不足时首次写入触发 SIGBUS。
+    int ret = posix_fallocate(localShmFd_, offset, bytes);
+    if (ret != 0) {
+        BM_LOG_ERROR("Failed to grow shm rank:" << options_.rankId << " offset:" << offset << " bytes:" << bytes
+                                                 << " ret:" << ret);
+        return BM_ERROR;
+    }
+    auto *addr = localVirtualBase_ + offset;
+    if (mmap(addr, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, localShmFd_, offset) == MAP_FAILED) {
+        BM_LOG_ERROR("Failed to map extended shm rank:" << options_.rankId << " offset:" << offset
+                                                        << " bytes:" << bytes << " errno:" << errno);
+        if (ftruncate(localShmFd_, offset) != 0) {
+            BM_LOG_ERROR("Failed to restore shm size:" << offset << " rank:" << options_.rankId << " errno:" << errno);
+        }
+        return BM_ERROR;
+    }
     return BM_OK;
 }
 
@@ -214,6 +245,8 @@ Result HybmHostShmSegment::Export(const std::shared_ptr<MemSlice> &slice, std::s
     info.useHugetlbfs = useHugetlbfs_;
     if (options_.dataOpType == HYBM_DOP_TYPE_SDMA) {
         info.bootIdHead = bootIdHead_;
+        info.fileSlot = fileSlot_;
+        info.inode = inode_;
     }
     auto ret = LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, exInfo);
     if (ret != BM_OK) {
@@ -235,7 +268,7 @@ Result HybmHostShmSegment::Import(const std::vector<std::string> &allExInfo, voi
         }
     }
     std::unordered_set<uint32_t> rankIdSet;
-    std::vector<bool> uniqueRankFlags(deserializedInfos.size(), false);
+    std::vector<bool> keepSlice(deserializedInfos.size(), false);
     for (auto i = 0U; i < deserializedInfos.size(); i++) {
         const auto &info = deserializedInfos[i];
         if (info.magic != DRAM_SLICE_EXPORT_INFO_MAGIC || info.rankId >= options_.rankCnt ||
@@ -244,17 +277,25 @@ Result HybmHostShmSegment::Import(const std::vector<std::string> &allExInfo, voi
                                                             << " bootIdHead:" << info.bootIdHead);
             return BM_INVALID_PARAM;
         }
-        if (!rankIdSet.insert(deserializedInfos[i].rankId).second) {
+        // SDMA 各 rank 只约定相同的容量上限，同一 rank 可以发布多个切片。
+        if (options_.dataOpType == HYBM_DOP_TYPE_SDMA) {
+            if (info.size == 0 || info.mappingOffset > options_.maxSize ||
+                info.size > options_.maxSize - info.mappingOffset ||
+                info.mappingOffset % HYBM_LARGE_PAGE_SIZE != 0 || info.size % HYBM_LARGE_PAGE_SIZE != 0) {
+                BM_LOG_ERROR("Invalid imported slice rank:" << info.rankId << " offset:" << info.mappingOffset
+                                                             << " size:" << info.size << " max:" << options_.maxSize);
+                return BM_INVALID_PARAM;
+            }
+        } else if (!rankIdSet.insert(info.rankId).second) {
             BM_LOG_WARN("Duplicate rankId in import: " << deserializedInfos[i].rankId);
             continue;
         }
-        uniqueRankFlags[i] = true;
+        keepSlice[i] = true;
     }
     try {
         for (auto i = 0U; i < deserializedInfos.size(); ++i) {
-            if (uniqueRankFlags[i]) {
+            if (keepSlice[i]) {
                 imports_.push_back(deserializedInfos[i]);
-                importedHugetlbfsFlags_[deserializedInfos[i].rankId] = deserializedInfos[i].useHugetlbfs;
             }
         }
     } catch (...) {
@@ -267,15 +308,19 @@ Result HybmHostShmSegment::Mmap() noexcept
 {
     std::vector<uint32_t> added;
     for (const auto &im : imports_) {
-        if (im.rankId == options_.rankId || mappedRemoteRanks_.count(im.rankId) != 0) {
+        if (im.rankId == options_.rankId) {
             continue;
         }
-        auto ret = MapImportedShm(im.rankId);
+        const auto end = options_.dataOpType == HYBM_DOP_TYPE_SDMA ? im.mappingOffset + im.size : options_.size;
+        const bool first = remoteMappings_.count(im.rankId) == 0;
+        auto ret = MapImportedShm(im, end);
         if (ret != BM_OK) {
             (void)RemoveImported(added);
             return ret;
         }
-        added.push_back(im.rankId);
+        if (first) {
+            added.push_back(im.rankId);
+        }
     }
     imports_.clear();
     return BM_OK;
@@ -284,13 +329,13 @@ Result HybmHostShmSegment::Mmap() noexcept
 Result HybmHostShmSegment::Unmap() noexcept
 {
     auto ret = BM_OK;
-    for (auto rankId : mappedRemoteRanks_) {
-        if (RemapRemoteAsReserved(rankId) != BM_OK) {
+    for (const auto &entry : remoteMappings_) {
+        if (RemapRemoteAsReserved(entry.first) != BM_OK) {
             ret = BM_ERROR;
         }
+        close(entry.second.fd);
     }
-    CloseImportedShmFds();
-    mappedRemoteRanks_.clear();
+    remoteMappings_.clear();
     return ret;
 }
 
@@ -315,16 +360,15 @@ bool HybmHostShmSegment::MemoryInRange(const void *begin, uint64_t size) const n
 
 bool HybmHostShmSegment::IsLocalRange(const void *begin, uint64_t size) const noexcept
 {
-    return !(begin < localVirtualBase_ ||
-             reinterpret_cast<const uint8_t *>(begin) + size > localVirtualBase_ + options_.size);
+    const auto mappedSize = std::max(options_.size, allocatedSize_);
+    return size <= mappedSize && begin >= localVirtualBase_ &&
+           reinterpret_cast<const uint8_t *>(begin) <= localVirtualBase_ + (mappedSize - size);
 }
 
 void HybmHostShmSegment::FreeMemory() noexcept
 {
     (void)Unmap();
     if (localShmFd_ >= 0) {
-        close(localShmFd_);
-        localShmFd_ = -1;
         auto shmPath = GetShmFilePath(options_.rankId);
         if (unlink(shmPath.c_str()) != 0) {
             if (errno != ENOENT) {
@@ -335,6 +379,8 @@ void HybmHostShmSegment::FreeMemory() noexcept
                 }
             }
         }
+        close(localShmFd_);
+        localShmFd_ = -1;
     }
     localVirtualBase_ = nullptr;
     if (globalVirtualAddress_ != nullptr) {
@@ -348,19 +394,15 @@ Result HybmHostShmSegment::RemoveImported(const std::vector<uint32_t> &ranks) no
 {
     auto ret = BM_OK;
     for (auto rankId : ranks) {
-        if (mappedRemoteRanks_.count(rankId) == 0) {
+        if (remoteMappings_.count(rankId) == 0) {
             continue;
         }
         if (RemapRemoteAsReserved(rankId) != BM_OK) {
             ret = BM_ERROR;
             continue;
         }
-        auto fdPos = importedShmFds_.find(rankId);
-        if (fdPos != importedShmFds_.end()) {
-            close(fdPos->second);
-            importedShmFds_.erase(fdPos);
-        }
-        mappedRemoteRanks_.erase(rankId);
+        close(remoteMappings_.at(rankId).fd);
+        remoteMappings_.erase(rankId);
     }
     return ret;
 }
@@ -400,13 +442,63 @@ bool HybmHostShmSegment::TryHugetlbfsAvailable() noexcept
 
 std::string HybmHostShmSegment::GetShmFilePath(uint32_t rankId) const noexcept
 {
-    return GetShmFilePath(rankId, useHugetlbfs_);
+    return GetShmFilePath(rankId, useHugetlbfs_, fileSlot_);
 }
 
-std::string HybmHostShmSegment::GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept
+std::string HybmHostShmSegment::GetShmFilePath(uint32_t rankId, bool useHugetlbfs,
+                                                uint32_t slot) const noexcept
 {
     const char *baseDir = useHugetlbfs ? HOST_SHM_HUGEPAGE_DIR : HOST_SHM_FALLBACK_DIR;
+    if (options_.dataOpType == HYBM_DOP_TYPE_SDMA) {
+        return std::string(baseDir) + "/memfabric_hybrid_sdma_" + std::to_string(entityId_) + "_" +
+               std::to_string(rankId) + "_" + std::to_string(slot);
+    }
     return std::string(baseDir) + "/memfabric_hybrid_" + std::to_string(rankId);
+}
+
+Result HybmHostShmSegment::OpenLocalShm() noexcept
+{
+    // 不同任务可复用同一 entityId 和 rank。用文件锁分配空闲文件，向对端发布编号和 inode。
+    const bool sdma = options_.dataOpType == HYBM_DOP_TYPE_SDMA;
+    fileSlot_ = 0;
+    for (;;) {
+        const auto path = GetShmFilePath(options_.rankId);
+        const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+        if (fd < 0) {
+            BM_LOG_ERROR("Failed to open local shm file " << path << " errno:" << errno);
+            return BM_ERROR;
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            const int err = errno;
+            close(fd);
+            if (sdma && err == EWOULDBLOCK && fileSlot_ < UINT32_MAX) {
+                ++fileSlot_;
+                continue;
+            }
+            BM_LOG_ERROR("Failed to lock local shm file " << path << " errno:" << err);
+            return BM_ERROR;
+        }
+        struct stat st {};
+        // 前一个持有者可能在 open 与加锁之间删除了文件。拒绝硬链接及其他用户的文件。
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink > 1) {
+            BM_LOG_ERROR("Invalid local shm file " << path << " errno:" << errno);
+            close(fd);
+            return BM_ERROR;
+        }
+        // 不能截断旧进程仍映射的文件。移除旧路径后重新创建，让新池获得独立 inode。
+        if (st.st_nlink == 0 || st.st_size != 0) {
+            if (st.st_nlink != 0 && unlink(path.c_str()) != 0) {
+                BM_LOG_ERROR("Failed to unlink stale shm file " << path << " errno:" << errno);
+                close(fd);
+                return BM_ERROR;
+            }
+            close(fd);
+            continue;
+        }
+        inode_ = st.st_ino;
+        localShmFd_ = fd;
+        return BM_OK;
+    }
 }
 
 Result HybmHostShmSegment::MapLocalShm() noexcept
@@ -429,61 +521,16 @@ Result HybmHostShmSegment::MapLocalShm() noexcept
             return BM_INVALID_PARAM;
         }
     }
-    auto shmPath = GetShmFilePath(options_.rankId);
-    BM_LOG_INFO("MapLocalShm start: rankId=" << options_.rankId << " size=" << options_.size
-                                             << " useHugetlbfs=" << useHugetlbfs_ << " shmPath=" << shmPath);
-    auto openAndLockLocalShm = [&shmPath]() noexcept -> int {
-        int shmFd = open(shmPath.c_str(), O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
-        if (shmFd < 0) {
-            return -1;
-        }
-        if (flock(shmFd, LOCK_EX | LOCK_NB) != 0) {
-            auto lockErr = errno;
-            close(shmFd);
-            errno = lockErr;
-            return -1;
-        }
-        return shmFd;
-    };
-
-    localShmFd_ = openAndLockLocalShm();
-    if (localShmFd_ < 0 && errno == EEXIST) {
-        BM_LOG_INFO("Local shm file already exists, trying cleanup: " << shmPath);
-        int staleShmFd = open(shmPath.c_str(), O_RDWR);
-        if (staleShmFd < 0) {
-            BM_LOG_ERROR("Failed to open existing shm file " << shmPath << " error:" << errno << " "
-                                                             << SafeStrError(errno));
-            return BM_ERROR;
-        }
-        if (flock(staleShmFd, LOCK_EX | LOCK_NB) != 0) {
-            auto lockErr = errno;
-            close(staleShmFd);
-            BM_LOG_ERROR("Local shm file is already in use " << shmPath << " error:" << lockErr << " "
-                                                             << SafeStrError(lockErr));
-            return BM_ERROR;
-        }
-        if (unlink(shmPath.c_str()) != 0) {
-            auto unlinkErr = errno;
-            close(staleShmFd);
-            BM_LOG_ERROR("Failed to cleanup stale shm file " << shmPath << " error:" << unlinkErr << " "
-                                                             << SafeStrError(unlinkErr));
-            return BM_ERROR;
-        }
-        close(staleShmFd);
-        localShmFd_ = openAndLockLocalShm();
-    }
-    if (localShmFd_ < 0) {
-        BM_LOG_ERROR("Failed to open local shm file " << shmPath << " size:" << options_.size << " error:" << errno
-                                                      << " " << SafeStrError(errno));
+    if (OpenLocalShm() != BM_OK) {
         return BM_ERROR;
     }
-    BM_LOG_INFO("Local shm file opened and locked: " << shmPath << " fd=" << localShmFd_);
+    auto shmPath = GetShmFilePath(options_.rankId);
     if (ftruncate(localShmFd_, static_cast<off_t>(options_.size)) != 0) {
         BM_LOG_ERROR("Failed to truncate local shm file " << shmPath << " size:" << options_.size << " error:" << errno
                                                           << " " << SafeStrError(errno));
+        (void)unlink(shmPath.c_str());
         close(localShmFd_);
         localShmFd_ = -1;
-        (void)unlink(shmPath.c_str());
         return BM_ERROR;
     }
     BM_LOG_INFO("Local shm file truncated: " << shmPath << " size=" << options_.size);
@@ -493,9 +540,9 @@ Result HybmHostShmSegment::MapLocalShm() noexcept
         BM_LOG_ERROR("Failed to mmap local shm file " << shmPath << " addr:" << localVirtualBase_
                                                       << " size:" << options_.size << " ret:" << mapped
                                                       << " error:" << errno << " " << SafeStrError(errno));
+        (void)unlink(shmPath.c_str());
         close(localShmFd_);
         localShmFd_ = -1;
-        (void)unlink(shmPath.c_str());
         return BM_ERROR;
     }
     BM_LOG_INFO("MapLocalShm success: rankId=" << options_.rankId << " addr=" << localVirtualBase_
@@ -504,21 +551,13 @@ Result HybmHostShmSegment::MapLocalShm() noexcept
     return BM_OK;
 }
 
-Result HybmHostShmSegment::MapImportedShm(uint32_t rankId) noexcept
+Result HybmHostShmSegment::OpenImportedShm(const ShmExportInfo &info, int &fd) noexcept
 {
-    if (mappedRemoteRanks_.count(rankId) > 0) {
-        return BM_OK;
-    }
-    bool remoteUseHugetlbfs = useHugetlbfs_;
-    auto flagIt = importedHugetlbfsFlags_.find(rankId);
-    if (flagIt != importedHugetlbfsFlags_.end()) {
-        remoteUseHugetlbfs = flagIt->second;
-    }
-    auto shmPath = GetShmFilePath(rankId, remoteUseHugetlbfs);
-    int fd = -1;
+    const auto rankId = info.rankId;
+    const auto shmPath = GetShmFilePath(rankId, info.useHugetlbfs, info.fileSlot);
     constexpr uint32_t extendedRetryTimes = 100U;
     for (uint32_t attempt = 0U; attempt < extendedRetryTimes; ++attempt) {
-        fd = open(shmPath.c_str(), O_RDWR, S_IRUSR | S_IWUSR);
+        fd = open(shmPath.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
         if (fd >= 0) {
             break;
         }
@@ -536,60 +575,88 @@ Result HybmHostShmSegment::MapImportedShm(uint32_t rankId) noexcept
                      << SafeStrError(errno));
         return BM_ERROR;
     }
-    struct stat fileStat {};
-    if (fstat(fd, &fileStat) != 0 || static_cast<uint64_t>(fileStat.st_size) != options_.size) {
-        BM_LOG_ERROR("Imported shm file size mismatch "
-                     << shmPath << " rank:" << rankId << " expected:" << options_.size << " got:" << fileStat.st_size);
-        close(fd);
+    return BM_OK;
+}
+
+Result HybmHostShmSegment::MapImportedShm(const ShmExportInfo &info, uint64_t end) noexcept
+{
+    const auto rankId = info.rankId;
+    auto it = remoteMappings_.find(rankId);
+    const bool first = it == remoteMappings_.end();
+    const uint64_t offset = first ? 0 : it->second.ends.back();
+    if (!first && it->second.inode != info.inode) {
+        BM_LOG_ERROR("Imported shm changed while mapped, rank:" << rankId);
+        return BM_INVALID_PARAM;
+    }
+    if (end <= offset) {
+        return BM_OK;
+    }
+    int fd = first ? -1 : it->second.fd;
+    if (first && OpenImportedShm(info, fd) != BM_OK) {
         return BM_ERROR;
     }
-    auto *remoteBase = globalVirtualAddress_ + options_.size * rankId;
-    void *mapped = mmap(remoteBase, options_.size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, fd, 0);
-    if (mapped == MAP_FAILED || mapped != remoteBase) {
-        BM_LOG_ERROR("Failed to mmap imported shm file " << shmPath << " rank:" << rankId << " addr:" << remoteBase
-                                                         << " size:" << options_.size << " ret:" << mapped
-                                                         << " error:" << errno << " " << SafeStrError(errno));
-        close(fd);
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || (options_.dataOpType == HYBM_DOP_TYPE_SDMA && st.st_ino != info.inode) ||
+        st.st_size < static_cast<off_t>(end) ||
+        st.st_size > static_cast<off_t>(options_.maxSize)) {
+        BM_LOG_ERROR("Invalid imported shm rank:" << rankId << " end:" << end << " size:" << st.st_size
+                                                   << " errno:" << errno);
+        if (first) {
+            close(fd);
+        }
         return BM_ERROR;
     }
-    const auto gva = reinterpret_cast<uint64_t>(remoteBase);
+    auto *base = globalVirtualAddress_ + options_.maxSize * rankId + offset;
+    const auto size = end - offset;
+    if (mmap(base, size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, fd, offset) == MAP_FAILED) {
+        BM_LOG_ERROR("Failed to map imported shm rank:" << rankId << " offset:" << offset << " size:" << size
+                                                         << " errno:" << errno);
+        if (first) {
+            close(fd);
+        }
+        return BM_ERROR;
+    }
+    const auto gva = reinterpret_cast<uint64_t>(base);
     auto ret = HybmVaManager::GetInstance().AddVaInfoFromExternal(
-        {gva, 0, gva, options_.size, HYBM_MEM_TYPE_HOST}, options_.rankId, rankId);
+        {gva, 0, gva, size, HYBM_MEM_TYPE_HOST}, options_.rankId, rankId);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AddVaInfoFromExternal failed for rank " << rankId << " ret:" << ret);
-        close(fd);
-        // 登记失败时保留已有的 VA 记录，仅撤销本次映射。
-        (void)RemapRemoteAsReserved(rankId);
+        (void)RestoreReservation(base, size);
+        if (first) {
+            close(fd);
+        }
         return ret;
     }
-    importedShmFds_[rankId] = fd;
-    mappedRemoteRanks_.insert(rankId);
+    auto &mapping = remoteMappings_[rankId];
+    mapping.fd = fd;
+    mapping.inode = info.inode;
+    mapping.ends.push_back(end);
+    return BM_OK;
+}
+
+Result HybmHostShmSegment::RestoreReservation(uint8_t *base, uint64_t size) noexcept
+{
+    if (mmap(base, size, PROT_NONE, MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE | MAP_PRIVATE, -1, 0) == MAP_FAILED) {
+        BM_LOG_ERROR("Failed to restore reserved address:" << static_cast<void *>(base) << " size:" << size
+                                                           << " errno:" << errno);
+        return BM_ERROR;
+    }
     return BM_OK;
 }
 
 Result HybmHostShmSegment::RemapRemoteAsReserved(uint32_t rankId) noexcept
 {
-    auto *remoteBase = globalVirtualAddress_ + options_.size * rankId;
-    if (mappedRemoteRanks_.count(rankId) != 0) {
-        HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(remoteBase));
-    }
-    void *reserved =
-        mmap(remoteBase, options_.size, PROT_NONE, MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE | MAP_PRIVATE, -1, 0);
-    if (reserved == MAP_FAILED || reserved != remoteBase) {
-        BM_LOG_ERROR("Failed to remap remote rank as reserved rank:"
-                     << rankId << " addr:" << remoteBase << " size:" << options_.size << " ret:" << reserved
-                     << " error:" << errno << " " << SafeStrError(errno));
+    auto *base = globalVirtualAddress_ + options_.maxSize * rankId;
+    const auto &ends = remoteMappings_.at(rankId).ends;
+    if (RestoreReservation(base, ends.back()) != BM_OK) {
         return BM_ERROR;
     }
-    return BM_OK;
-}
-
-void HybmHostShmSegment::CloseImportedShmFds() noexcept
-{
-    for (auto &item : importedShmFds_) {
-        close(item.second);
+    uint64_t offset = 0;
+    for (auto end : ends) {
+        HybmVaManager::GetInstance().RemoveOneVaInfo(reinterpret_cast<uint64_t>(base + offset));
+        offset = end;
     }
-    importedShmFds_.clear();
+    return BM_OK;
 }
 
 } // namespace mf

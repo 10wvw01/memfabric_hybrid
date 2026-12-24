@@ -18,13 +18,14 @@
 #include "hybm.h"
 #include "hybm_common_include.h"
 #define private public
+#include "dl_acl_api.h"
 #include "dl_hal_api.h"
 #include "dl_rt_api.h"
 #include "hybm_data_op_sdma.h"
 #include "hybm_entity_default.h"
 #undef private
 
-#include "dl_acl_api.h"
+#include "hybm_stream_manager.h"
 #include "hybm_compose_data_op.h"
 #include "hybm_data_op.h"
 #include "hybm_data_op_factory.h"
@@ -53,6 +54,13 @@ protected:
     {
         GlobalMockObject::reset();
         ASSERT_EQ(hybm_init(DEVICE_ID, 0U), BM_OK);
+        copy_ = DlAclApi::pAclrtMemcpy;
+        asyncCopy_ = DlAclApi::pAclrtMemcpyAsync;
+        sync_ = DlAclApi::pAclrtSynchronizeStream;
+        DlAclApi::pAclrtMemcpy = [](void *dst, size_t, const void *src, size_t size, uint32_t) {
+            std::memcpy(dst, src, size);
+            return 0;
+        };
         submit_ = DlHalApi::pHalMemCpyAsync;
         wait_ = DlHalApi::pHalMemCpyAsyncWaitFinish;
         streamSync_ = DlRtApi::pRtStreamSynchronize;
@@ -67,6 +75,10 @@ protected:
 
     void TearDown() override
     {
+        if (op_.sdma310p_->markers_ == markers_) {
+            op_.sdma310p_->markers_ = nullptr;
+            op_.sdma310p_->stream_ = nullptr;
+        }
         op_.UnInitialize();
         auto &mgr = HybmVaManager::GetInstance();
         for (auto gva : {DEVICE_GVA, HOST_GVA}) {
@@ -74,6 +86,9 @@ protected:
                 mgr.RemoveOneVaInfo(gva);
             }
         }
+        DlAclApi::pAclrtMemcpy = copy_;
+        DlAclApi::pAclrtMemcpyAsync = asyncCopy_;
+        DlAclApi::pAclrtSynchronizeStream = sync_;
         DlHalApi::pHalSqMemGet = get_;
         DlHalApi::pHalSqMsgSend = send_;
         DlHalApi::pHalMemCpyAsync = submit_;
@@ -84,6 +99,33 @@ protected:
         hybm_uninit();
     }
 
+    void InstallHwtsQueue()
+    {
+        submissions_.clear();
+        markers_[8] = 1;
+        op_.sdma310p_->stream_ = markers_;
+        op_.sdma310p_->markers_ = markers_;
+        DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *in, halSqMemGetOutput *out) {
+            out->cmdCount = in->cmdCount;
+            out->cmdPtr = commands_;
+            return 0;
+        };
+        DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *send) {
+            EXPECT_EQ(send->reportCount, 0U);
+            submissions_.push_back(send->cmdCount);
+            for (uint32_t i = 0; i < send->cmdCount * 8; i += 8) {
+                EXPECT_EQ(commands_[i] >> 48, 5U);
+                EXPECT_EQ((commands_[i + 5] >> 16) & 0xff, 2U);
+                std::memcpy(reinterpret_cast<void *>(commands_[i + 3]), reinterpret_cast<void *>(commands_[i + 2]),
+                            commands_[i + 4]);
+            }
+            return 0;
+        };
+    }
+
+    inline static uint64_t commands_[DlHalApi::HWTS_MAX_COMMANDS * 8]{};
+    inline static std::vector<uint32_t> submissions_;
+    uint64_t markers_[24]{};
     HostDataOpSDMA op_;
     ExtOptions async_{};
     HalSqMemGetFunc get_{};
@@ -91,6 +133,9 @@ protected:
     HalMemCpyAsyncFunc submit_{};
     HalMemCpyAsyncWaitFinishFunc wait_{};
     RtStreamSynchronizeFunc streamSync_{};
+    aclrtMemcpyFunc copy_{};
+    aclrtMemcpyAsyncFunc asyncCopy_{};
+    aclrtSynchronizeStreamFunc sync_{};
 };
 
 TEST_F(HybmDataOpHalMemcpyTest, FactorySelectsSdmaFor310P)
@@ -117,49 +162,105 @@ TEST_F(HybmDataOpHalMemcpyTest, HwtsCopiesMappedDataAndAlternatesMarker)
     const auto dva = reinterpret_cast<uint64_t>(data);
     auto &mgr = HybmVaManager::GetInstance();
     ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
-    static uint64_t commands[16];
-    uint64_t markers[24]{};
-    markers[8] = 1;
-    auto &backend = *op_.sdma310p_;
-    backend.stream_ = markers;
-    backend.markers_ = markers;
-    DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *in, halSqMemGetOutput *out) {
-        EXPECT_EQ(in->cmdCount, 2U);
-        out->cmdCount = in->cmdCount;
-        out->cmdPtr = commands;
-        return 0;
-    };
-    DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *send) {
-        EXPECT_EQ(send->reportCount, 0U);
-        EXPECT_EQ(send->cmdCount, 2U);
-        for (auto i : {0, 8}) {
-            EXPECT_EQ(commands[i] >> 48, 5U);
-            EXPECT_EQ((commands[i + 5] >> 16) & 0xff, 2U);
-            std::memcpy(reinterpret_cast<void *>(commands[i + 3]), reinterpret_cast<void *>(commands[i + 2]),
-                        commands[i + 4]);
-        }
-        return 0;
-    };
+    InstallHwtsQueue();
     hybm_copy_params params{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(DEVICE_GVA + 8), 8};
     for (uint64_t i : {1U, 0U}) {
         ++data[0];
         ASSERT_EQ(op_.DataCopy(params, D2D, {}), BM_OK);
         EXPECT_EQ(data[1], data[0]);
-        EXPECT_EQ(markers[16], i);
+        EXPECT_EQ(markers_[16], i);
     }
+    uint64_t local = 42;
+    void *src = &local;
+    void *dst = reinterpret_cast<void *>(DEVICE_GVA + 8);
+    const uint64_t size = sizeof(local);
+    hybm_batch_copy_params put{&src, &dst, &size, 1};
+    hybm_batch_copy_params get{&dst, &src, &size, 1};
+    ASSERT_EQ(op_.BatchDataCopy(put, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
+    EXPECT_EQ(data[1], local);
+    EXPECT_EQ(markers_[16], 1U);
+    ++data[1];
+    ASSERT_EQ(op_.BatchDataCopy(get, HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE, {}), BM_OK);
+    EXPECT_EQ(local, data[1]);
+    EXPECT_EQ(markers_[16], 0U);
     // 发送阶段的相同错误码不能触发换流重试。
     DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *) { return DlHalApi::HWTS_NO_SLOTS; };
     ++data[0];
     EXPECT_EQ(op_.DataCopy(params, D2D, {}), BM_ERROR);
     EXPECT_NE(data[1], data[0]);
     EXPECT_EQ(op_.DataCopy(params, D2D, {}), BM_ERROR);
-    backend.markers_ = nullptr;
-    backend.stream_ = nullptr;
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2, 2, 2, 2}));
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsBatchSplitsAtCapacityAndPreservesDependencies)
+{
+    InstallHwtsQueue();
+    constexpr uint32_t count = DlHalApi::HWTS_MAX_COMMANDS + 3;
+    uint64_t data[count + 1]{73};
+    const auto dva = reinterpret_cast<uint64_t>(data);
+    auto &mgr = HybmVaManager::GetInstance();
+    ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
+    void *src[count], *dst[count];
+    uint64_t sizes[count];
+    for (uint32_t i = 0; i < count; ++i) {
+        src[i] = reinterpret_cast<void *>(DEVICE_GVA + i * sizeof(uint64_t));
+        dst[i] = reinterpret_cast<void *>(DEVICE_GVA + (i + 1) * sizeof(uint64_t));
+        sizes[i] = sizeof(uint64_t);
+    }
+    hybm_batch_copy_params batch{src, dst, sizes, count};
+    ASSERT_EQ(op_.BatchDataCopy(batch, D2D, {}), BM_OK);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{DlHalApi::HWTS_MAX_COMMANDS, 5}));
+    EXPECT_EQ(data[count], data[0]);
+    EXPECT_EQ(markers_[16], 0U);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsFlushesBeforeStagingAndInvalidItem)
+{
+    InstallHwtsQueue();
+    uint64_t data[]{42, 0, 0, 0, 0};
+    const auto dva = reinterpret_cast<uint64_t>(data);
+    auto &mgr = HybmVaManager::GetInstance();
+    ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
+    auto gva = [](uint64_t i) { return reinterpret_cast<void *>(DEVICE_GVA + i * sizeof(uint64_t)); };
+    // 第二项用未登记的设备地址走中转，拉取第一项的结果。无效项之后的数据不得提交。
+    void *src[]{gva(0), gva(1), gva(2), nullptr, gva(0)};
+    void *dst[]{gva(1), &data[2], gva(3), gva(4), gva(4)};
+    const uint64_t sizes[]{8, 8, 8, 8, 8};
+    hybm_batch_copy_params batch{src, dst, sizes, 5};
+    EXPECT_EQ(op_.BatchDataCopy(batch, D2D, {}), BM_INVALID_PARAM);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2, 2}));
+    EXPECT_EQ(data[3], data[0]);
+    EXPECT_EQ(data[4], 0U);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsWaitFailureBlocksReplay)
+{
+    InstallHwtsQueue();
+    uint64_t data[]{17, 0, 0};
+    const auto dva = reinterpret_cast<uint64_t>(data);
+    auto &mgr = HybmVaManager::GetInstance();
+    ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
+    void *src[]{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(DEVICE_GVA + 8)};
+    void *dst[]{src[1], reinterpret_cast<void *>(DEVICE_GVA + 16)};
+    const uint64_t sizes[]{8, 8};
+    hybm_batch_copy_params batch{src, dst, sizes, 2};
+    // 同时模拟提交和等待，避免跳过桩函数对异步句柄的释放。
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *fd) {
+        *fd = 0;
+        return BM_OK;
+    };
+    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t) { return COPY_ERROR; };
+    EXPECT_NE(op_.BatchDataCopy(batch, D2D, {}), BM_OK);
+    EXPECT_EQ(op_.BatchDataCopy(batch, D2D, {}), BM_ERROR);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{3}));
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, HwtsRejectsPartialReservation)
 {
     uint64_t commands[16]{};
+    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, 64), BM_INVALID_PARAM);
+    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, 129), BM_INVALID_PARAM);
+    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, (DlHalApi::HWTS_MAX_COMMANDS + 1) * 64), BM_INVALID_PARAM);
     DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *, halSqMemGetOutput *out) {
         out->cmdCount = 1;
         return 0;
@@ -211,7 +312,7 @@ TEST_F(HybmDataOpHalMemcpyTest, RejectsInvalidInputsAndMissingSymbols)
     EXPECT_EQ(op_.BatchDataCopy(empty, D2D, {}), BM_INVALID_PARAM);
     DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
     EXPECT_EQ(op_.DataCopy(params, H2D, async_), BM_UNDER_API_UNLOAD);
-    EXPECT_EQ(op_.DataCopy(params, D2H, {}), BM_UNDER_API_UNLOAD);
+    EXPECT_EQ(op_.DataCopy(params, D2H, async_), BM_UNDER_API_UNLOAD);
     EXPECT_EQ(op_.Wait(0), BM_OK);
     op_.UnInitialize();
     EXPECT_EQ(op_.DataCopy(params, H2D, {}), BM_NOT_INITIALIZED);
@@ -222,9 +323,8 @@ TEST_F(HybmDataOpHalMemcpyTest, RejectsInvalidInputsAndMissingSymbols)
     EXPECT_EQ(dst, 0UL);
 }
 
-TEST_F(HybmDataOpHalMemcpyTest, AllDirectionsCopyDataWithoutAcl)
+TEST_F(HybmDataOpHalMemcpyTest, AllDirectionsCopyData)
 {
-    MOCKER(DlAclApi::AclrtMemcpy).expects(never());
     MOCKER(DlAclApi::AclrtMemcpyAsync).expects(never());
     uint64_t src = 1UL;
     for (uint32_t i = 0U; i < HYBM_DATA_COPY_DIRECTION_AUTO; ++i) {
@@ -392,21 +492,62 @@ TEST_F(HybmDataOpHalMemcpyTest, SubmissionAndWaitErrorsDoNotReplayCopy)
     EXPECT_EQ(dst, src);
 }
 
-TEST_F(HybmDataOpHalMemcpyTest, SyncCopyReportsHalErrorsBeforeReturning)
+TEST_F(HybmDataOpHalMemcpyTest, HostBatchesUseOneStreamWait)
 {
-    uint64_t src = 1UL;
-    uint64_t dst = 0UL;
-    hybm_copy_params params{&src, &dst, sizeof(src)};
-    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
-    EXPECT_EQ(op_.DataCopy(params, H2D, {}), COPY_ERROR);
-    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *fd) {
-        *fd = 0UL;
-        return BM_OK;
+    uint64_t waits = 0;
+    void *stream = &waits;
+    MOCKER(&HybmStreamManager::GetThreadAclStream).stubs().will(returnValue(stream));
+    DlAclApi::pAclrtSynchronizeStream = [](void *st) {
+        ++*static_cast<uint64_t *>(st);
+        return 0;
     };
-    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t) { return COPY_ERROR; };
-    EXPECT_EQ(op_.DataCopy(params, D2H, {}), COPY_ERROR);
-    EXPECT_EQ(op_.Wait(0), BM_OK);
+    DlAclApi::pAclrtMemcpyAsync = [](void *dst, size_t, const void *src, size_t size, uint32_t kind, void *) {
+        EXPECT_EQ(kind, *static_cast<const uint64_t *>(src));
+        std::memcpy(dst, src, size);
+        return 0;
+    };
+    uint64_t value = 0, first = 0, last = 0;
+    void *sources[]{&value, &first};
+    void *destinations[]{&first, &last};
+    const uint64_t sizes[]{sizeof(value), sizeof(value)};
+    hybm_batch_copy_params batch{sources, destinations, sizes, 2U};
+    for (auto dir : {H2D, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE,
+                     D2H, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST}) {
+        value = (dir == H2D || dir == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE || dir == HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE)
+                    ? ACL_MEMCPY_HOST_TO_DEVICE : ACL_MEMCPY_DEVICE_TO_HOST;
+        first = last = waits = 0;
+        ASSERT_EQ(op_.BatchDataCopy(batch, dir, {}), BM_OK);
+        EXPECT_EQ(last, value);
+        EXPECT_EQ(waits, 1UL);
+    }
+    sources[1] = nullptr;
+    EXPECT_EQ(op_.BatchDataCopy(batch, D2H, {}), BM_INVALID_PARAM);
+    EXPECT_EQ(waits, 2UL);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HostBatchWaitFailureDoesNotReplay)
+{
+    uint64_t value = 0, dst = 0;
+    void *stream = &value;
+    MOCKER(&HybmStreamManager::GetThreadAclStream).stubs().will(returnValue(stream));
+    DlAclApi::pAclrtMemcpyAsync = [](void *, size_t, const void *, size_t, uint32_t, void *st) {
+        return ++*static_cast<uint64_t *>(st) == 1 ? 0 : COPY_ERROR;
+    };
+    DlAclApi::pAclrtSynchronizeStream = [](void *) { return COPY_ERROR; };
+    void *sources[]{&value, &value};
+    void *destinations[]{&dst, &dst};
+    const uint64_t sizes[]{sizeof(value), sizeof(value)};
+    hybm_batch_copy_params batch{sources, destinations, sizes, 2U};
+    EXPECT_EQ(op_.BatchDataCopy(batch, H2D, {}), COPY_ERROR);
+    EXPECT_EQ(value, 2UL);
     EXPECT_EQ(dst, 0UL);
+    value = 0;
+    DlAclApi::pAclrtSynchronizeStream = [](void *) { return 0; };
+    ASSERT_EQ(op_.BatchDataCopy(batch, H2D, {}), BM_OK);
+    EXPECT_EQ(dst, 2UL);
+    DlAclApi::pAclrtMemcpy = [](void *, size_t, const void *, size_t, uint32_t) { return COPY_ERROR; };
+    hybm_copy_params params{&value, &dst, sizeof(value)};
+    EXPECT_EQ(op_.DataCopy(params, D2H, {}), COPY_ERROR);
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, FailedBatchStopsAtFirstError)

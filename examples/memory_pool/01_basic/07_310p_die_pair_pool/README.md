@@ -4,7 +4,7 @@
 
 Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank BM 内存池：
 - **HBM 池**：每 rank 贡献 32MB LPDDR 设备内存，走 310P **HAL VMM** 链路
-  （HAL 物理内存分配、64 位共享句柄导入和映射，主机通过 HAL 搬运数据）
+  （HAL 物理内存分配、64 位共享句柄导入和映射，主机通过 HostDataOpSDMA 搬运数据）
 - **DRAM 池**：每 rank 贡献 32MB host 内存，走 **HOST_SHM**（同节点共享内存，纯 POSIX 链路）
 
 双池为两个独立 entity（HOST_SHM 要求纯 DRAM 池且禁与其他 opType 混用）。
@@ -80,7 +80,7 @@ export LD_LIBRARY_PATH=$CANN/aarch64-linux/lib64:/usr/local/Ascend/driver/lib64/
 - **Q：为何 HBM 池 data_op_type 仍传 SDMA？**
   310P 和其他 NPU 共用 `HostDataOpSDMA`。本例中同卡双 die 的同步 G2G 由 Host 通过
   `halSqMemGet` 和 `halSqMsgSend` 提交 HWTS 数据搬运和完成标记。缺少队列接口时沿用 HAL 分块中转。
-  H2G、G2H 继续使用 HAL 拷贝接口。
+  H2G、G2H 同卡同步直拷使用 ACL，异步句柄使用 HAL。
 - **Q：join 后为什么还要同步一次才开始拷贝？**
   A：join 为动态成员语义——先 join 的 rank 在组内只有一个成员时立即返回，
   peer 的内存在其 join 完成后才完成 import/映射（对称池地址按算术即时可见，但映射就绪需对端 join）。

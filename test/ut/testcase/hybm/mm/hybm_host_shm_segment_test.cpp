@@ -185,7 +185,9 @@ TEST_F(HybmHostShmSegmentTest, Import_ReturnsInvalidParamWhenMagicIsInvalid)
 
 TEST_F(HybmHostShmSegmentTest, Import_DeduplicatesDuplicateRanksIntoImports)
 {
-    HybmHostShmSegment segment(MakeOptions(), 0);
+    auto options = MakeOptions();
+    options.dataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    HybmHostShmSegment segment(options, 0);
 
     ShmExportInfo first{};
     first.rankId = 0U;
@@ -221,8 +223,8 @@ TEST_F(HybmHostShmSegmentTest, Import_DeduplicatesDuplicateRanksIntoImports)
     EXPECT_EQ(segment.imports_[0].sliceIndex, 1U);
     EXPECT_EQ(segment.imports_[1].rankId, 2U);
     EXPECT_EQ(segment.imports_[1].sliceIndex, 3U);
-    EXPECT_EQ(segment.importedHugetlbfsFlags_.at(0U), false);
-    EXPECT_EQ(segment.importedHugetlbfsFlags_.at(2U), true);
+    EXPECT_EQ(segment.imports_[0].useHugetlbfs, false);
+    EXPECT_EQ(segment.imports_[1].useHugetlbfs, true);
 }
 
 TEST_F(HybmHostShmSegmentTest, ReleaseSliceMemory_CoversNullUnknownAndValid)
@@ -291,6 +293,24 @@ TEST_F(HybmHostShmSegmentTest, RejectsInvalidRankAndRemoteMachineBeforeMapping)
     EXPECT_TRUE(segment.imports_.empty());
 }
 
+TEST_F(HybmHostShmSegmentTest, SdmaIsolatesJobsAndEntitiesWithIdenticalRanks)
+{
+    auto options = MakeOptions();
+    const int id = getpid();
+    HybmHostShmSegment first(options, id);
+    HybmHostShmSegment second(options, id);
+    HybmHostShmSegment other(options, id + 1);
+    ASSERT_EQ(first.OpenLocalShm(), BM_OK);
+    ASSERT_EQ(second.OpenLocalShm(), BM_OK);
+    ASSERT_EQ(other.OpenLocalShm(), BM_OK);
+    EXPECT_NE(first.fileSlot_, second.fileSlot_);
+    EXPECT_NE(first.inode_, second.inode_);
+    EXPECT_NE(first.inode_, other.inode_);
+    options.dataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    HybmHostShmSegment host(options, id);
+    EXPECT_NE(host.GetShmFilePath(1), first.GetShmFilePath(1));
+}
+
 TEST_F(HybmHostShmSegmentTest, SdmaTracksRemoteHvaOnlyWhileMapped)
 {
     // 使用独占文件，避免触碰同机业务进程的 rank 0 和 1。
@@ -298,9 +318,7 @@ TEST_F(HybmHostShmSegmentTest, SdmaTracksRemoteHvaOnlyWhileMapped)
     const auto size = HYBM_LARGE_PAGE_SIZE;
     HybmHostShmSegment owner(MakeOptions(size, peer + 1, peer), 0);
     owner.useHugetlbfs_ = false;
-    auto path = owner.GetShmFilePath(peer);
-    owner.localShmFd_ = open(path.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
-    ASSERT_GE(owner.localShmFd_, 0);
+    ASSERT_EQ(owner.OpenLocalShm(), BM_OK);
     ASSERT_EQ(ftruncate(owner.localShmFd_, size), 0);
     HybmHostShmSegment segment(MakeOptions(size, peer + 1, 0), 0);
     const auto total = size * (peer + 1UL);
@@ -308,11 +326,17 @@ TEST_F(HybmHostShmSegmentTest, SdmaTracksRemoteHvaOnlyWhileMapped)
     ASSERT_NE(base, MAP_FAILED);
     segment.globalVirtualAddress_ = static_cast<uint8_t *>(base);
     segment.totalVirtualSize_ = total;
-    segment.importedHugetlbfsFlags_[peer] = false;
+    ShmExportInfo source{};
+    source.rankId = peer;
+    source.fileSlot = owner.fileSlot_;
+    source.inode = owner.inode_;
     const auto gva = reinterpret_cast<uint64_t>(base) + size * peer;
     auto &mgr = HybmVaManager::GetInstance();
-    ASSERT_EQ(segment.MapImportedShm(peer), BM_OK);
+    ASSERT_EQ(segment.MapImportedShm(source, size), BM_OK);
     ASSERT_TRUE(segment.CheckSdmaReaches(peer));
+    ++source.inode;
+    EXPECT_EQ(segment.MapImportedShm(source, size), BM_INVALID_PARAM);
+    --source.inode;
     auto [info, found] = mgr.FindAllocByVa(gva + 16);
     ASSERT_TRUE(found);
     EXPECT_EQ(info.base.va[HVM_HVA], gva);
@@ -320,7 +344,85 @@ TEST_F(HybmHostShmSegmentTest, SdmaTracksRemoteHvaOnlyWhileMapped)
     ASSERT_EQ(segment.RemoveImported({peer}), BM_OK);
     EXPECT_FALSE(segment.CheckSdmaReaches(peer));
     EXPECT_FALSE(mgr.FindAllocByVa(gva, HVM_HVA).second);
-    ASSERT_EQ(segment.MapImportedShm(peer), BM_OK);
+    ASSERT_EQ(segment.MapImportedShm(source, size), BM_OK);
     ASSERT_EQ(segment.Unmap(), BM_OK);
     EXPECT_FALSE(mgr.FindAllocByVa(gva).second);
+}
+
+TEST_F(HybmHostShmSegmentTest, SdmaGrowsWithoutMovingExistingSlices)
+{
+    const uint32_t peer = 100 + getpid() % 1000;
+    const auto size = HYBM_LARGE_PAGE_SIZE;
+    auto options = MakeOptions(size, peer + 1, peer);
+    options.maxSize = 3 * size;
+    HybmHostShmSegment owner(options, 0);
+    options.rankId = 0;
+    options.size = options.maxSize;
+    HybmHostShmSegment reader(options, 0);
+    const auto total = options.maxSize * options.rankCnt;
+    for (auto *segment : {&owner, &reader}) {
+        auto base = mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        ASSERT_NE(base, MAP_FAILED);
+        segment->globalVirtualAddress_ = static_cast<uint8_t *>(base);
+        segment->totalVirtualSize_ = total;
+    }
+    owner.localVirtualBase_ = owner.globalVirtualAddress_ + peer * options.maxSize;
+    ASSERT_EQ(owner.OpenLocalShm(), BM_OK);
+    ASSERT_EQ(ftruncate(owner.localShmFd_, size), 0);
+    ASSERT_EQ(mmap(owner.localVirtualBase_, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, owner.localShmFd_, 0),
+              owner.localVirtualBase_);
+    auto *remote = reader.globalVirtualAddress_ + peer * options.maxSize;
+    std::vector<MemSlicePtr> slices(3);
+    for (size_t i = 0; i < slices.size(); ++i) {
+        ASSERT_EQ(owner.AllocLocalMemory(size, slices[i]), BM_OK);
+        ASSERT_EQ(slices[i]->gva_, reinterpret_cast<uint64_t>(owner.localVirtualBase_ + i * size));
+        owner.localVirtualBase_[i * size] = i + 1;
+        std::string info;
+        ASSERT_EQ(owner.Export(slices[i], info), BM_OK);
+        ASSERT_EQ(reader.Import({info, info}, nullptr), BM_OK);
+        ASSERT_EQ(reader.Mmap(), BM_OK);
+        EXPECT_EQ(remote[i * size], i + 1);
+        EXPECT_EQ(remote[0], 1);
+        EXPECT_EQ(reader.remoteMappings_.at(peer).ends.size(), i + 1);
+        EXPECT_TRUE(HybmVaManager::GetInstance().FindAllocByVa(reinterpret_cast<uint64_t>(remote + i * size)).second);
+    }
+    MemSlicePtr extra;
+    EXPECT_EQ(owner.AllocLocalMemory(size, extra), BM_INVALID_PARAM);
+    EXPECT_EQ(reader.RemoveImported({peer}), BM_OK);
+    for (const auto &slice : slices) {
+        EXPECT_EQ(owner.ReleaseSliceMemory(slice), BM_OK);
+    }
+    EXPECT_FALSE(HybmVaManager::GetInstance().FindAllocByVa(reinterpret_cast<uint64_t>(remote + 2 * size)).second);
+}
+
+TEST_F(HybmHostShmSegmentTest, SdmaRejectsInvalidGrowthBeforeMapping)
+{
+    const auto size = HYBM_LARGE_PAGE_SIZE;
+    auto options = MakeOptions(size, 2, 0);
+    options.maxSize = size * 2;
+    HybmHostShmSegment segment(options, 0);
+    ShmExportInfo info{};
+    info.rankId = 1;
+    info.bootIdHead = segment.bootIdHead_;
+    info.size = size;
+    for (uint64_t offset : {1UL, options.maxSize, UINT64_MAX}) {
+        info.mappingOffset = offset;
+        std::string exported;
+        ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, exported), BM_OK);
+        EXPECT_EQ(segment.Import({exported}, nullptr), BM_INVALID_PARAM);
+    }
+    EXPECT_TRUE(segment.imports_.empty());
+    EXPECT_FALSE(segment.CheckSdmaReaches(1));
+
+    std::vector<uint8_t> window(options.maxSize * options.rankCnt);
+    SetManualMemoryWindow(segment, window);
+    segment.allocatedSize_ = size;
+    MemSlicePtr slice;
+    // 文件描述符无效时，扩容不能消耗剩余容量或留下可访问的地址记录。
+    EXPECT_EQ(segment.AllocLocalMemory(size, slice), BM_ERROR);
+    EXPECT_EQ(segment.allocatedSize_, size);
+    EXPECT_EQ(slice, nullptr);
+    auto addr = reinterpret_cast<uint64_t>(window.data() + size);
+    EXPECT_FALSE(HybmVaManager::GetInstance().FindAllocByVa(addr).second);
+    ResetManualMemoryWindow(segment);
 }

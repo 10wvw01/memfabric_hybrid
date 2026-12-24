@@ -288,6 +288,8 @@ public:
     }
     // 只有尚未提交且连续槽位不足时才返回此值，调用者可更换空闲流。
     static constexpr int HWTS_NO_SLOTS = 15; // DRV_ERROR_OUT_OF_CMD_SLOT
+    // 限制每次预留的连续槽位数，最后一个槽位存放完成标记。
+    static constexpr uint32_t HWTS_MAX_COMMANDS = 16;
     static Result SubmitHwts(uint32_t deviceId, uint32_t sqId, const void *commands, size_t bytes) noexcept;
 
     static inline int HalSqTaskSend(uint32_t devId, struct halTaskSendInfo *info)

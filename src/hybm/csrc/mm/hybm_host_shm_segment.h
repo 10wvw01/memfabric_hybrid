@@ -36,7 +36,9 @@ struct ShmExportInfo {
     MemSegInfoExchangeType exchangeType{};
     bool useHugetlbfs{false};
     uint32_t bootIdHead{0}; // 310P SDMA 在打开本机共享文件前校验对端主机。
-    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 60]{};
+    uint32_t fileSlot{0};
+    uint64_t inode{0};
+    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 72]{};
 };
 
 static_assert(sizeof(ShmExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE, "ShmExportInfo must match UNIFIED_EXCHANGE_SEG_INFO_SIZE");
@@ -71,11 +73,14 @@ public:
 private:
     void FreeMemory() noexcept;
     std::string GetShmFilePath(uint32_t rankId) const noexcept;
-    std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept;
+    std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs, uint32_t slot) const noexcept;
+    Result OpenLocalShm() noexcept;
     Result MapLocalShm() noexcept;
-    Result MapImportedShm(uint32_t rankId) noexcept;
+    Result GrowLocalShm(uint64_t end) noexcept;
+    Result OpenImportedShm(const ShmExportInfo &info, int &fd) noexcept;
+    Result MapImportedShm(const ShmExportInfo &info, uint64_t end) noexcept;
+    Result RestoreReservation(uint8_t *base, uint64_t size) noexcept;
     Result RemapRemoteAsReserved(uint32_t rankId) noexcept;
-    void CloseImportedShmFds() noexcept;
     bool TryHugetlbfsAvailable() noexcept;
 
 private:
@@ -89,9 +94,15 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::unordered_set<uint32_t> mappedRemoteRanks_;
-    std::unordered_map<uint32_t, int> importedShmFds_;
-    std::unordered_map<uint32_t, bool> importedHugetlbfsFlags_;
+    struct RemoteMapping {
+        int fd{-1};
+        uint64_t inode{0};
+        // 每次追加映射都会单独登记 HVA，撤销时需要逐段删除。
+        std::vector<uint64_t> ends;
+    };
+    std::unordered_map<uint32_t, RemoteMapping> remoteMappings_;
+    uint32_t fileSlot_{0};
+    uint64_t inode_{0};
     int localShmFd_{-1};
     bool useHugetlbfs_{false};
 };

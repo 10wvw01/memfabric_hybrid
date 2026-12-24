@@ -95,10 +95,12 @@ MemSegmentPtr MemSegment::Create(const MemSegmentOptions &options, int entityId)
             }
             break;
         case HYBM_MST_DRAM: {
-            // HostShm 按每个 rank 的固定大小映射整段，不接管外部 fd 或通信连接。
+            // 同机 SDMA 使用共享文件扩容，56 位 GVA 需要独立的本地地址映射。
             const bool localSdma = socType_ == ASCEND_310P && options.dataOpType == HYBM_DOP_TYPE_SDMA &&
                                    options.shared && options.infoExType == HYBM_INFO_EXG_IN_NODE &&
-                                   options.shmFd < 0 && options.size != 0 && options.size == options.maxSize;
+                                   options.shmFd < 0 && options.size != 0 &&
+                                   (options.size == options.maxSize ||
+                                    (options.size < options.maxSize && !options.enable56BitsGva));
             if ((options.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0 || localSdma) {
                 tmpSeg = std::make_shared<HybmHostShmSegment>(options, entityId);
             } else if ((HybmGetGvaVersion() == HYBM_GVA_V4 &&

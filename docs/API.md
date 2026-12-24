@@ -409,16 +409,19 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 
 ### 4. 拷贝/批量拷贝数据对象
 
-在 310P 上使用 SDMA 时，同卡设备池之间的单次同步 G2G 可通过 HWTS 直接搬运。
-要求两端地址均已登记并完整映射、无外部流、标志为 0、长度不超过 `UINT32_MAX`，且驱动提供队列接口。
-其余设备拷贝使用 `halMemCpyAsync`，同步调用在返回前用 `halMemCpyAsyncWaitFinish` 等待完成。
+在 310P 上使用 SDMA 时，同卡设备间的同步 L2G、G2L、G2G（含批量）可通过 HWTS 直接搬运。
+要求全局地址已登记并完整映射、本地地址位于当前设备、无外部流、标志为 0、单项长度不超过 `UINT32_MAX`，且驱动提供队列接口。
+同步批量直发会按原顺序分组，每组等待一次完成标记，成功返回时所有项均已完成。
+Host 与设备同步互拷时，单项走 ACL Memcpy，多项走同流异步提交和批末等待。
+需要跨卡中转的 pinned Host 地址走 HAL 分块拷贝，中转前先等待已提交的任务。
+Host 间走 ACL Host-to-Host，地址重叠时用 `memmove`。具体条件见[310P 使用指南](310p/使用指南.md)。
 只设置 `ASYNC_COPY_FLAG` 时，
 应在 `smem_bm_wait` 成功返回后读取结果或复用缓冲区。同一算子按顺序提交，
 下一次拷贝会先等待前一次完成。批量拷贝可在最后一项完成前返回。
 未走 HWTS 的设备间拷贝分块经过主机内存，只有最后一块写入设备时可延后等待。
 
 如果设置 `SMEM_BM_FLAG_USE_EXTERNAL_STREAM` 并传入非空流，BM 会先等待该流已提交的任务完成，
-再执行同步 HAL 拷贝。即使同时指定 `ASYNC_COPY_FLAG`，调用线程也会等待拷贝完成。
+再执行同步拷贝。即使同时指定 `ASYNC_COPY_FLAG`，调用线程也会等待拷贝完成。
 
 #### smem_bm_copy
 
@@ -1084,8 +1087,8 @@ int32_t smem_trans_batch_write(smem_trans_t handle, const void *localAddrs[], co
 
 ### 5. 异步读/写提交
 
-在 310P 上使用 SDMA 并传入外部流时，HAL 拷贝句柄无法加入该流。
-TRANS 会先等待流中已提交的任务完成，再执行 HAL 拷贝。
+在 310P 上使用 SDMA 并传入外部流时，拷贝不会加入该流。
+TRANS 会先等待流中已提交的任务完成，再执行同步拷贝。
 这种情况下，提交接口会阻塞调用线程，成功返回时数据已就绪。
 
 #### smem_trans_read_submit
