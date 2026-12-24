@@ -33,7 +33,7 @@ rank0等待接收通知。两个rank逐轮通过MPI同步进度。
 
    ```bash
    bash script/build_and_pack_run.sh
-   bash test/integration/310p_sdma_stability/run.sh --build-only
+   bash test/integration/aicpu_sdma/sdma_stability/run.sh --build-only
    ```
 
 3. 清除设备可见性映射，显式指定所选设备运行。
@@ -41,14 +41,14 @@ rank0等待接收通知。两个rank逐轮通过MPI同步进度。
    ```bash
    unset ASCEND_RT_VISIBLE_DEVICES
    TEST_DEVICE_BASE=0 STRESS_ROUNDS=30000 \
-     bash test/integration/310p_sdma_stability/run.sh --run-only
+     bash test/integration/aicpu_sdma/sdma_stability/run.sh --run-only
    ```
 
 4. 按下节检查数据、设备同步和进程退出状态。
 
 STRESS_ROUNDS 使用正整数，默认 30000；两个 rank 分别使用 TEST_DEVICE_BASE 及其下一索引。
 AICPU kernel 启动配置使用当前构建目录中的 `libmf_sdma_orch_launch.json`。
-测试程序位于 `/tmp/mf_310p_sdma_stability`，应顺序运行，避免并发覆盖产物。
+测试程序位于 `/tmp/mf_sdma_stability`，应顺序运行，避免并发覆盖产物。
 
 ## 判断结果
 
@@ -67,9 +67,9 @@ AICPU kernel 启动配置使用当前构建目录中的 `libmf_sdma_orch_launch.
 
 ```bash
 unset ASCEND_RT_VISIBLE_DEVICES
-python3 test/integration/310p_sdma_stability/test_exit_status.py \
+python3 test/integration/aicpu_sdma/sdma_stability/test_exit_status.py \
   --device-base 2 \
-  --binary /tmp/mf_310p_sdma_stability \
+  --binary /tmp/mf_sdma_stability \
   --kernel-dir build/src/hybm/ops/hybm_kernel
 ```
 

@@ -27,7 +27,7 @@ AICPU epoch 可配置为较短时间，持续传输跨越 kernel 重启。
 
    ```bash
    EX09_DEVICE_BASE=4 EX09_TOTAL_GENS=10000 EX09_CHUNKS=4 \
-     bash test/integration/310p_mail_loss_repro/run.sh
+     bash test/integration/aicpu_sdma/mail_loss_repro/run.sh
    ```
 
 4. 检查各 rank 的终态轮数、收发数及脚本退出码，再按下节执行退出码检查。
@@ -64,7 +64,7 @@ Host 诊断可读取请求游标和 AICPU 日志；设备传输使用公开 put/
 2. 执行错误退出检查，指定独立日志目录。
 
    ```bash
-   python3 test/integration/310p_mail_loss_repro/test_exit_status.py \
+   python3 test/integration/aicpu_sdma/mail_loss_repro/test_exit_status.py \
      --device-base 4 --binary /tmp/mf_mail_loss_repro \
      --kernel-dir build/src/hybm/ops/hybm_kernel \
      --log-dir /workspace/my-logs-dir/mail-exit

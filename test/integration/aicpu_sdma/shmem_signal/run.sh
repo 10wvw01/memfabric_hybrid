@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-ROOT="$(cd ../../.. && pwd)"
+ROOT="$(cd ../../../.. && pwd)"
 : "${ASCEND_HOME_PATH:?Load CANN environment first}"
 if [[ -n "${MPI_HOME:-}" ]]; then
  MPI_INC="$MPI_HOME/include"; MPI_LIB="$MPI_HOME/lib"; MPI_RUN="$MPI_HOME/bin/mpirun"

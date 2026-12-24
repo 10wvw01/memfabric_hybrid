@@ -13,7 +13,7 @@ set -euo pipefail
 
 # 构建路径。
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"     # 仓库根(test/integration/<本目录> 上溯三级)
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"     # 仓库根(test/integration/aicpu_sdma/<本目录> 上溯四级)
 KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"
 EX_SRC="$SCRIPT_DIR/mail_loss_repro.asc"
 EX_BIN="/tmp/mf_mail_loss_repro"

@@ -32,13 +32,13 @@ Host 负责建池、启动前控制区初始化及同步、启动 kernel、读�
 3. 运行默认测试；设备编号可通过 `DEVICE0`、`DEVICE1` 调整。
 
    ```bash
-   DEVICE0=2 DEVICE1=3 bash test/integration/310p_kernel_get/run.sh
+   DEVICE0=2 DEVICE1=3 bash test/integration/aicpu_sdma/kernel_get/run.sh
    ```
 
 4. 增加轮数和数据量，并检查两个 rank 的校验输出及脚本退出码。
 
    ```bash
-   DEVICE0=2 DEVICE1=3 ROUNDS=1000 BYTES=1048576 bash test/integration/310p_kernel_get/run.sh
+   DEVICE0=2 DEVICE1=3 ROUNDS=1000 BYTES=1048576 bash test/integration/aicpu_sdma/kernel_get/run.sh
    ```
 
 需要同一张 310P 卡的两个空闲 die，双 rank 建池会校验该拓扑要求。

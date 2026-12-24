@@ -28,7 +28,7 @@ Host/AICPU参数增加生产者掩码后为88字节，协议标识为0x5D0A000A�
 Host库、AICPU内核与设备头文件使用同一次构建产物。加载CANN环境后构建：
 
 ```bash
-cmake -S test/integration/310p_shmem_vector -B build-vector-queues \
+cmake -S test/integration/aicpu_sdma/shmem_vector -B build-vector-queues \
   -DCMAKE_BUILD_TYPE=Release -DMEMFABRIC_PREFIX="$MEMFABRIC_HYBRID_HOME_PATH"
 cmake --build build-vector-queues -j4
 export MF_SDMA_ORCH_DIR="$MEMFABRIC_HYBRID_HOME_PATH/hybm/aicpu_kernel"
