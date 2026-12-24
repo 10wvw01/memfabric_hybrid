@@ -127,46 +127,34 @@ int main(int argc, char *argv[])
     cfg.startConfigStoreServer = (g_rank == 0);
     Step("smem_bm_init", smem_bm_init(STORE_URL, 2, static_cast<uint16_t>(g_rank), &cfg));
 
-    /* ---- HBM 池(SDMA 位 -> 310P HAL VMM 链路) ---- */
-    smem_bm_create_option_t hbmOpt{};
-    hbmOpt.maxHbmSize = HBM_POOL_SIZE;
-    hbmOpt.localHBMSize = HBM_POOL_SIZE;
-    hbmOpt.dataOpType = SMEMB_DATA_OP_SDMA;
-    smem_bm_t hbm = smem_bm_create2(0, &hbmOpt);
-    if (hbm == nullptr) {
-        printf("[r%d FAIL] smem_bm_create2(HBM)\n", g_rank);
+    // 同一 rank 只入组一次，通过内存类型选择同一实体的 HBM 或 DRAM 段。
+    smem_bm_create_option_t opt{};
+    opt.maxHbmSize = HBM_POOL_SIZE;
+    opt.localHBMSize = HBM_POOL_SIZE;
+    opt.maxDramSize = DRAM_POOL_SIZE;
+    opt.localDRAMSize = DRAM_POOL_SIZE;
+    opt.dataOpType = SMEMB_DATA_OP_SDMA;
+    smem_bm_t pool = smem_bm_create2(0, &opt);
+    if (pool == nullptr) {
+        printf("[r%d FAIL] smem_bm_create2(HBM+DRAM)\n", g_rank);
         return 1;
     }
-    Step("smem_bm_create2(HBM)", 0);
-    Step("smem_bm_join(HBM)", smem_bm_join(hbm, 0));
+    Step("smem_bm_join(HBM+DRAM)", smem_bm_join(pool, 0));
 
-    /* ---- DRAM 池(HOST_SHM) ---- */
-    smem_bm_create_option_t dramOpt{};
-    dramOpt.maxDramSize = DRAM_POOL_SIZE;
-    dramOpt.localDRAMSize = DRAM_POOL_SIZE;
-    dramOpt.dataOpType = SMEMB_DATA_OP_HOST_SHM;
-    smem_bm_t dram = smem_bm_create2(1, &dramOpt);
-    if (dram == nullptr) {
-        printf("[r%d FAIL] smem_bm_create2(DRAM)\n", g_rank);
-        return 1;
-    }
-    Step("smem_bm_create2(DRAM)", 0);
-    Step("smem_bm_join(DRAM)", smem_bm_join(dram, 0));
-
-    /* 双方双池 join 完成后再开始拷贝(join 为动态成员语义, 先 join 者需等后 join 者) */
+    // 先入组的 rank 需要等待对端加入，才能访问两个段的对端映射。
     WriteDone("joined");
     WaitPeerDone("joined");
 
-    void *ownHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(g_rank));
-    void *peerHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(1 - g_rank));
+    void *ownHbm = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(g_rank));
+    void *peerHbm = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(1 - g_rank));
     printf("[r%d INFO] HBM own=%p peer=%p\n", g_rank, ownHbm, peerHbm);
     if (ownHbm == nullptr || peerHbm == nullptr) {
         printf("[r%d FAIL] HBM gva null\n", g_rank);
         return 1;
     }
 
-    void *peerDram = smem_bm_ptr_by_mem_type(dram, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(1 - g_rank));
-    void *ownDram = smem_bm_ptr_by_mem_type(dram, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(g_rank));
+    void *peerDram = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(1 - g_rank));
+    void *ownDram = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(g_rank));
     printf("[r%d INFO] DRAM own=%p peer=%p\n", g_rank, ownDram, peerDram);
     if (ownDram == nullptr || peerDram == nullptr) {
         printf("[r%d FAIL] DRAM gva null\n", g_rank);
@@ -183,13 +171,13 @@ int main(int argc, char *argv[])
     p.dest = peerHbm;
     p.dataSize = TEST_LEN;
     p.stream = nullptr;
-    Step("H2G write peer HBM", smem_bm_copy(hbm, &p, SMEMB_COPY_H2G, 0));
+    Step("H2G write peer HBM", smem_bm_copy(pool, &p, SMEMB_COPY_H2G, 0));
     WriteDone("hbmA");
     WaitPeerDone("hbmA");
     /* 对端已写我的 HBM, 从 own GVA 读回校验 */
     p.src = ownHbm;
     p.dest = hostSrc;
-    Step("G2H read own HBM", smem_bm_copy(hbm, &p, SMEMB_COPY_G2H, 0));
+    Step("G2H read own HBM", smem_bm_copy(pool, &p, SMEMB_COPY_G2H, 0));
     uint64_t mm = 0;
     for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); i++) {
         if (hostSrc[i] != TAG_HBM + (uint64_t)(1 - g_rank) * 0x10000ULL + i) {
@@ -208,17 +196,17 @@ int main(int argc, char *argv[])
     }
     p.src = hostSrc;
     p.dest = ownHbm; /* pattern 写 own 前段 */
-    Step("H2G write own HBM", smem_bm_copy(hbm, &p, SMEMB_COPY_H2G, 0));
+    Step("H2G write own HBM", smem_bm_copy(pool, &p, SMEMB_COPY_H2G, 0));
     WriteDone("hbmB");
     WaitPeerDone("hbmB");
 
     void *g2gDst = static_cast<char *>(ownHbm) + TEST_LEN; /* own 后段作 G2G 目的 */
     p.src = peerHbm;
     p.dest = g2gDst;
-    Step("G2G peer->own(tail)", smem_bm_copy(hbm, &p, SMEMB_COPY_G2G, 0));
+    Step("G2G peer->own(tail)", smem_bm_copy(pool, &p, SMEMB_COPY_G2G, 0));
     p.src = g2gDst;
     p.dest = hostSrc;
-    Step("G2H read own tail", smem_bm_copy(hbm, &p, SMEMB_COPY_G2H, 0));
+    Step("G2H read own tail", smem_bm_copy(pool, &p, SMEMB_COPY_G2H, 0));
     mm = 0;
     for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); i++) {
         if (hostSrc[i] != TAG_HBM + 0x555500000000ULL + (uint64_t)(1 - g_rank) * 0x10000ULL + i) {
@@ -237,12 +225,12 @@ int main(int argc, char *argv[])
     }
     p.src = hostSrc;
     p.dest = peerDram;
-    Step("H2GH write peer DRAM", smem_bm_copy(dram, &p, SMEMB_COPY_H2GH, 0));
+    Step("H2GH write peer DRAM", smem_bm_copy(pool, &p, SMEMB_COPY_H2GH, 0));
     WriteDone("dramC");
     WaitPeerDone("dramC");
     p.src = ownDram;
     p.dest = hostSrc;
-    Step("GH2H read own DRAM", smem_bm_copy(dram, &p, SMEMB_COPY_GH2H, 0));
+    Step("GH2H read own DRAM", smem_bm_copy(pool, &p, SMEMB_COPY_GH2H, 0));
     mm = 0;
     for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); i++) {
         if (hostSrc[i] != TAG_DRAM + (uint64_t)(1 - g_rank) * 0x10000ULL + i) {
@@ -259,10 +247,7 @@ int main(int argc, char *argv[])
     // 两个 rank 都完成读回后再释放共享映射。
     WriteDone("verified");
     WaitPeerDone("verified");
-    smem_bm_destroy(dram);
-    Step("smem_bm_destroy(DRAM)", 0);
-    smem_bm_destroy(hbm);
-    Step("smem_bm_destroy(HBM)", 0);
+    smem_bm_destroy(pool);
     smem_bm_uninit(0);
     Step("smem_bm_uninit", 0);
     printf("=== P5 r%d DONE ===\n", g_rank);

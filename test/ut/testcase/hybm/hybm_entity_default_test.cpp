@@ -1846,3 +1846,40 @@ TEST_F(HybmEntityDefaultTest, SetThreadDeviceRestoresMissingContext)
     DlAclApi::pAclrtGetCurrentContext = oldGetContext;
     DlAclApi::pAclrtSetDevice = oldSetDevice;
 }
+
+TEST_F(HybmEntityDefaultTest, DualPoolUsesHostShmOnlyForFixedLocal310PBm)
+{
+    using namespace ock::mf;
+    hybm_options options{};
+    options.scene = HYBM_SCENE_DEFAULT;
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = HYBM_DOP_TYPE_SDMA;
+    options.memType = static_cast<hybm_mem_type>(HYBM_MEM_TYPE_DEVICE | HYBM_MEM_TYPE_HOST);
+    options.maxHBMSize = options.deviceVASpace = 32UL << 20;
+    options.maxDRAMSize = options.hostVASpace = 32UL << 20;
+    MOCKER_CPP(&DlAclApi::GetAscendSocType, AscendSocType(*)())
+        .stubs()
+        .will(returnValue(ASCEND_910B))
+        .then(returnValue(ASCEND_910C))
+        .then(returnValue(ASCEND_310P));
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(options));
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(options));
+    EXPECT_TRUE(MemEntityDefault::UseHostShmForDualPool(options));
+    auto invalid = options;
+    invalid.rankCount = 2;
+    invalid.enable56BitsGva = true;
+    MemEntityDefault entity(0);
+    EXPECT_EQ(entity.Initialize(&invalid), BM_INVALID_PARAM);
+    invalid = options;
+    invalid.hostVASpace /= 2;
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(invalid));
+    invalid = options;
+    invalid.maxHBMSize = invalid.deviceVASpace = 0;
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(invalid));
+    invalid = options;
+    invalid.flags = HYBM_FLAG_CREATE_WITH_SHM;
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(invalid));
+    invalid = options;
+    invalid.scene = HYBM_SCENE_TRANS;
+    EXPECT_FALSE(MemEntityDefault::UseHostShmForDualPool(invalid));
+}

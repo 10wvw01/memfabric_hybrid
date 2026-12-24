@@ -320,11 +320,12 @@ class BmDataOpType(Enum):
 
 #### BigMemory类
 
-310P BM 的共享 DRAM 使用 `BmDataOpType.HOST_SHM`，本地和最大 DRAM 容量相同，HBM 容量为零。
-使用 `BmDataOpType.SDMA` 创建设备池时，本地和最大 DRAM 容量均须为零。
-两类池各自创建和 Join。仅在本地 NPU 与全局 DRAM 之间拷贝时，创建共享 DRAM 池即可。
+310P 同机 BM 仅创建 DRAM 池时使用 `BmDataOpType.HOST_SHM`。创建设备池或双池时使用 `BmDataOpType.SDMA`。
+一次创建时同时指定非零的 HBM、DRAM 容量，即可用同一句柄 Join 一次，按内存类型查询两段地址。
+双池的 HBM 由 SDMA 算子访问，DRAM 由 HOST_SHM 算子访问。各 rank 的 DRAM 初始容量与最大容量须相同，
+双池不支持 56 位 GVA、外部 DRAM fd、DRAM 扩容及自定义标签路由。
 
-310P 使用 `BmDataOpType.SDMA` 时，`copy_data` 和 `copy_data_batch` 共用同一个搬运算子。
+310P 的 `copy_data` 和 `copy_data_batch` 都按全局端的内存类型选择算子。
 Host 与设备直接互拷时，同步单项使用 ACL Memcpy，同步批量在同一流提交并在批末等待。
 未传入外部流的异步拷贝需要调用 `wait()` 后再复用缓冲区。启用外部流时，
 接口会先等待流中已有任务结束，再完成拷贝并返回。同卡设备间的同步 L2G、G2L、G2G（含批量）满足[直发条件](310p/使用指南.md)时通过 HWTS 搬运，其他设备间拷贝使用主机内存中转。

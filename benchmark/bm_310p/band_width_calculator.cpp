@@ -139,7 +139,6 @@ std::string CopyType2Str(CopyType type)
 
 const char *PoolNameOfDirection(CopyType type)
 {
-    // 被访问的池决定执行实体: DEVICE 池 -> HBM 实体(SDMA op 位), HOST 池 -> DRAM 实体(HOST_SHM)
     switch (type) {
         case CopyType::DEVICE_TO_HOST:
         case CopyType::HOST_TO_REMOTE_HOST:
@@ -392,47 +391,29 @@ void BandWidthCalculator::FinalizeAll(uint32_t deviceId, BarrierUtil *&barrier, 
 
 int32_t BandWidthCalculator::CreateAndJoinPools(uint32_t rankId)
 {
-    // HBM 池: SDMA op 位 -> 310P HAL VMM 段 + aclrtMemcpy 算子(DRAM 参数必须为 0)
-    hbmHandle_ = smem_bm_create(0, 0, SMEMB_DATA_OP_SDMA, 0, cmdParam_.hbmPoolSize, 0);
-    CHECK_RET_ERR((hbmHandle_ == nullptr), "smem_bm_create(HBM) failed, rank:" << rankId
-                                                                          << " hbmPoolSize:" << cmdParam_.hbmPoolSize);
-    auto ret = smem_bm_join(hbmHandle_, 0);
-    CHECK_RET_ERR(ret, "smem_bm_join(HBM) failed, ret:" << ret << " rank:" << rankId);
-
-    // DRAM 池: HOST_SHM, 禁止与 HBM 同实体(smem_bm 层强校验), 必须独立 entity
-    dramHandle_ = smem_bm_create(1, 0, SMEMB_DATA_OP_HOST_SHM, cmdParam_.dramPoolSize, 0, 0);
-    CHECK_RET_ERR((dramHandle_ == nullptr), "smem_bm_create(DRAM) failed, rank:" << rankId
-                                                                           << " dramPoolSize:" << cmdParam_.dramPoolSize);
-    ret = smem_bm_join(dramHandle_, 0);
-    CHECK_RET_ERR(ret, "smem_bm_join(DRAM) failed, ret:" << ret << " rank:" << rankId);
+    pool_ = smem_bm_create(0, 0, SMEMB_DATA_OP_SDMA, cmdParam_.dramPoolSize, cmdParam_.hbmPoolSize, 0);
+    CHECK_RET_ERR(pool_ == nullptr, "smem_bm_create failed, rank:" << rankId << " hbm:" << cmdParam_.hbmPoolSize
+                                                                  << " dram:" << cmdParam_.dramPoolSize);
+    auto ret = smem_bm_join(pool_, 0);
+    CHECK_RET_ERR(ret, "smem_bm_join failed, ret:" << ret << " rank:" << rankId);
     LOG_INFO("smem_bm_join(HBM+DRAM) ok, rank:" << rankId);
     return 0;
 }
 
 void BandWidthCalculator::DestroyPools()
 {
-    // 逆序销毁: DRAM 后建先毁(对齐 07 示例)
-    if (dramHandle_ != nullptr) {
-        smem_bm_destroy(dramHandle_);
-        dramHandle_ = nullptr;
+    if (pool_ != nullptr) {
+        smem_bm_destroy(pool_);
+        pool_ = nullptr;
     }
-    if (hbmHandle_ != nullptr) {
-        smem_bm_destroy(hbmHandle_);
-        hbmHandle_ = nullptr;
-    }
-}
-
-smem_bm_t BandWidthCalculator::HandleForRmt(smem_bm_mem_type rmtMemType) const
-{
-    return (rmtMemType == SMEM_MEM_TYPE_DEVICE) ? hbmHandle_ : dramHandle_;
 }
 
 int32_t BandWidthCalculator::PrepareLocalMem(uint32_t rankId)
 {
     const uint64_t len = cmdParam_.batchSize * cmdParam_.copySize;
-    void *deviceGva = smem_bm_ptr_by_mem_type(hbmHandle_, SMEM_MEM_TYPE_DEVICE, rankId);
+    void *deviceGva = smem_bm_ptr_by_mem_type(pool_, SMEM_MEM_TYPE_DEVICE, rankId);
     CHECK_RET_ERR(deviceGva == nullptr, "get local device pool address failed, rank:" << rankId);
-    auto ret = smem_bm_gva_to_va(hbmHandle_, deviceGva, SMEM_MEM_TYPE_LOCAL_DEVICE, &localHbm_);
+    auto ret = smem_bm_gva_to_va(pool_, deviceGva, SMEM_MEM_TYPE_LOCAL_DEVICE, &localHbm_);
     CHECK_RET_ERR(ret != 0 || localHbm_ == nullptr, "map local device pool failed, rank:" << rankId << " ret:" << ret);
     ret = aclrtMallocHost(&localDram_, len);
     CHECK_RET_ERR(ret != 0 || localDram_ == nullptr, "allocate pinned host buffer failed, ret:" << ret);
@@ -767,7 +748,7 @@ void BandWidthCalculator::BatchCopyGet(smem_bm_mem_type localMemType, smem_bm_me
 
 void BandWidthCalculator::H2D(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, rankId, HandleForRmt(SMEM_MEM_TYPE_DEVICE),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, rankId, pool_,
                  CopyType::HOST_TO_DEVICE, results[static_cast<int32_t>(CopyType::HOST_TO_DEVICE)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after H2D, ret:" << ret << " rank:" << rankId);
@@ -775,7 +756,7 @@ void BandWidthCalculator::H2D(BarrierUtil *barrier, uint32_t rankId, uint32_t re
 
 void BandWidthCalculator::D2H(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, rankId, HandleForRmt(SMEM_MEM_TYPE_HOST),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, rankId, pool_,
                  CopyType::DEVICE_TO_HOST, results[static_cast<int32_t>(CopyType::DEVICE_TO_HOST)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after D2H, ret:" << ret << " rank:" << rankId);
@@ -783,7 +764,7 @@ void BandWidthCalculator::D2H(BarrierUtil *barrier, uint32_t rankId, uint32_t re
 
 void BandWidthCalculator::H2RD(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_DEVICE),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, remoteRankId, pool_,
                  CopyType::HOST_TO_REMOTE_DEVICE, results[static_cast<int32_t>(CopyType::HOST_TO_REMOTE_DEVICE)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after H2RD, ret:" << ret << " rank:" << rankId);
@@ -791,7 +772,7 @@ void BandWidthCalculator::H2RD(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::H2RH(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_HOST, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_HOST),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_HOST, remoteRankId, pool_,
                  CopyType::HOST_TO_REMOTE_HOST, results[static_cast<int32_t>(CopyType::HOST_TO_REMOTE_HOST)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after H2RH, ret:" << ret << " rank:" << rankId);
@@ -799,7 +780,7 @@ void BandWidthCalculator::H2RH(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::D2RD(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_DEVICE, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_DEVICE),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_DEVICE, remoteRankId, pool_,
                  CopyType::DEVICE_TO_REMOTE_DEVICE, results[static_cast<int32_t>(CopyType::DEVICE_TO_REMOTE_DEVICE)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after D2RD, ret:" << ret << " rank:" << rankId);
@@ -807,7 +788,7 @@ void BandWidthCalculator::D2RD(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::D2RH(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_HOST),
+    BatchCopyPut(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, remoteRankId, pool_,
                  CopyType::DEVICE_TO_REMOTE_HOST, results[static_cast<int32_t>(CopyType::DEVICE_TO_REMOTE_HOST)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after D2RH, ret:" << ret << " rank:" << rankId);
@@ -815,7 +796,7 @@ void BandWidthCalculator::D2RH(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::RH2D(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_HOST),
+    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_HOST, remoteRankId, pool_,
                  CopyType::REMOTE_HOST_TO_DEVICE, results[static_cast<int32_t>(CopyType::REMOTE_HOST_TO_DEVICE)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after RH2D, ret:" << ret << " rank:" << rankId);
@@ -823,7 +804,7 @@ void BandWidthCalculator::RH2D(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::RH2H(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_HOST, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_HOST),
+    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_HOST, remoteRankId, pool_,
                  CopyType::REMOTE_HOST_TO_HOST, results[static_cast<int32_t>(CopyType::REMOTE_HOST_TO_HOST)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after RH2H, ret:" << ret << " rank:" << rankId);
@@ -831,7 +812,7 @@ void BandWidthCalculator::RH2H(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::RD2D(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_DEVICE, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_DEVICE),
+    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_DEVICE, SMEM_MEM_TYPE_DEVICE, remoteRankId, pool_,
                  CopyType::REMOTE_DEVICE_TO_DEVICE, results[static_cast<int32_t>(CopyType::REMOTE_DEVICE_TO_DEVICE)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after RD2D, ret:" << ret << " rank:" << rankId);
@@ -839,7 +820,7 @@ void BandWidthCalculator::RD2D(BarrierUtil *barrier, uint32_t rankId, uint32_t r
 
 void BandWidthCalculator::RD2H(BarrierUtil *barrier, uint32_t rankId, uint32_t remoteRankId, BwTestResult *results)
 {
-    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, remoteRankId, HandleForRmt(SMEM_MEM_TYPE_DEVICE),
+    BatchCopyGet(SMEM_MEM_TYPE_LOCAL_HOST, SMEM_MEM_TYPE_DEVICE, remoteRankId, pool_,
                  CopyType::REMOTE_DEVICE_TO_HOST, results[static_cast<int32_t>(CopyType::REMOTE_DEVICE_TO_HOST)]);
     auto ret = barrier->Barrier();
     CHECK_RET_VOID(ret, "barrier failed after RD2H, ret:" << ret << " rank:" << rankId);

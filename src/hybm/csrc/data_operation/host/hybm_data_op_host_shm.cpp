@@ -38,7 +38,7 @@ void HostDataOpHostShm::UnInitialize() noexcept
     inited_ = false;
 }
 
-bool HostDataOpHostShm::IsSupportedDirection(hybm_data_copy_direction direction) const noexcept
+bool HostDataOpHostShm::IsSupportedDirection(hybm_data_copy_direction direction) noexcept
 {
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:

@@ -3,26 +3,24 @@
 ## 场景
 
 Atlas 300I Duo（Ascend310P3）上，两个 rank 分别使用同一张卡的两个 die。
-每个 rank 同时持有两个独立的 BM 实体，共用一次 BM 初始化。
+每个 rank 调用一次 `create2`，同时指定非零的 HBM 和 DRAM 容量，得到一个 BM 句柄。
+该句柄只需 Join 一次，两个内存段共享同一组成员。
 
-| 实体 ID | 每个 rank 的容量 | 数据操作 | 内存段 | 搬运算子 |
-|---|---|---|---|---|
-| 0 | 32 MiB HBM | `SDMA` | `HybmVmmBasedSegment` | `HostDataOpSDMA` |
-| 1 | 32 MiB DRAM | `HOST_SHM` | `HybmHostShmSegment` | `HostDataOpHostShm` |
-
-310P 的 SDMA 池仅管理设备内存。HOST_SHM 只接受固定容量的纯 DRAM 池，
-不能与 SDMA 组合。两种内存不能共用一个 SDMA 句柄。
+| 每个 rank 的容量 | 查询地址时的类型 | 内存段 | 搬运算子 |
+|---|---|---|---|
+| 32 MiB HBM | `DEVICE` | `HybmVmmBasedSegment` | `HostDataOpSDMA` |
+| 32 MiB DRAM | `HOST` | `HybmHostShmSegment` | `HostDataOpHostShm` |
 
 ## 调用顺序
 
 1. 两个 rank 使用相同的配置存储地址，分别初始化 BM。
-2. 各自先创建并 Join 实体 0，再创建并 Join 实体 1。每个实体只 Join 一次。
-3. 等两个 rank 都完成入组，再用各自的句柄查询本端和对端地址，执行下表中的校验。
-4. 等两端都完成读回，依次销毁 DRAM 和 HBM 实体，最后反初始化 BM。
+2. 每个 rank 为实体 0 设置 `SDMA` 和两种内存的初始、最大容量，创建实体并 Join。
+3. 等双方都入组后，在同一句柄上分别查询本端和对端的 DEVICE、HOST 地址，执行下表中的校验。
+4. 等两端都完成读回，每个 rank 销毁一次句柄，最后反初始化 BM。
 
-此示例依赖同一 rank 能同时加入两个实体。当前分支可能打印
-`already watched for rank state`。对于限制同一 rank 重复入组的版本（如 release/1.5），
-请将两个池拆成独立的测试进程组，分别初始化和退出。
+310P 在实体内部按全局端的内存类型选择搬运算子。DRAM 使用同机共享映射，
+要求初始容量等于最大容量，各 rank 容量相同。不支持 56 位 GVA、外部 DRAM fd、DRAM 扩容或自定义标签路由。
+保留默认的 56 位 GVA 关闭设置。调用者无需组合协议位。只创建 DRAM 池时使用 `HOST_SHM`。
 
 ## 必要条件
 

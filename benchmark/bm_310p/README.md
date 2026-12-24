@@ -1,7 +1,7 @@
 # 310P 单节点 BM SDMA 带宽测试
 
 按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
-设备池使用 SDMA 数据操作，通过 HAL 管理内存，主机侧按地址类型选择搬运接口。Host 池使用独立的 HOST_SHM 实体。
+设备池使用 SDMA 数据操作，通过 HAL 管理内存，主机侧按地址类型选择搬运接口。同一实体的 Host 段由 HOST_SHM 访问，每个 rank 只 Join 一次。
 程序支持单节点的两种设备拓扑：
 
 - TP2：一张 Duo 卡上的两个不同 die。
@@ -41,7 +41,7 @@ output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 1000 \
 |---|---|---|
 | Host 缓冲区（pinned） | `aclrtMallocHost` 独立分配 | 本地 Host 端点；另有独立的 pinned 校验读回缓冲区 |
 | Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；TP4 跨卡 pinned Host 拷贝使用普通 Host 中转 |
-| Host 内存池 | `smem_bm_create` 创建 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
+| Host 内存池 | 同一 BM 句柄的 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
 | Device 缓冲区 | 设备池 GVA 经 `smem_bm_gva_to_va` 转换的本地映射 | 本地 Device 端点，与设备池属于同一分配对象 |
 | Device 内存池 | `smem_bm_create` 创建，310P HAL 分配设备 DDR | 提供本机和对端设备池地址 |
 
@@ -117,7 +117,7 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | 计时 | 预热 10 次，逐次计时后累加 | 相同 |
 | all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
 | 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
-| 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
+| 建池后端 | 单实体 SDMA Host/Device 池 | 单实体，设备段走 SDMA，Host 段走 HOST_SHM |
 | pinned 对端设备访问 | 由目标硬件后端执行 | 同卡同步拷贝走 ACL，TP4 跨卡经普通 Host 中转 |
 
 直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。

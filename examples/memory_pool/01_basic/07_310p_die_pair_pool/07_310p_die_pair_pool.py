@@ -7,7 +7,7 @@
 - 仅适用于 Atlas 300I Duo(Ascend310P3), HBM 池走 310P 专用 HAL VMM 链路
   (HAL 物理内存与 64 位共享句柄、本端导入和映射，同卡同步 G2G 在驱动支持时通过 HWTS 直发)
 - world_size=2 固定映射 dev0/dev1(同一张卡的两个 die)
-- 双池: HBM 池(SDMA op 位) + DRAM 池(HOST_SHM), 两个独立 entity
+- 一个 BM 实体同时管理 HBM 和固定容量 DRAM，每个 rank 只 Join 一次
 """
 
 import multiprocessing as mp
@@ -38,42 +38,27 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     cfg.start_store = rank == 0
     bm.initialize(STORE_URL, WORLD_SIZE, dev, cfg)
 
-    # HBM 池在 310P 上选择 SDMA 后，HAL 管理设备池，HostDataOpSDMA 按方向选择拷贝接口。
-    hbm = bm.create2(
+    pool = bm.create2(
         id=0,
-        local_dram_size=0,
-        max_dram_size=0,
+        local_dram_size=DRAM_POOL_SIZE,
+        max_dram_size=DRAM_POOL_SIZE,
         local_hbm_size=HBM_POOL_SIZE,
         max_hbm_size=HBM_POOL_SIZE,
         data_op_type=bm.BmDataOpType.SDMA,
     )
-    if hbm.join() != 0:
-        raise RuntimeError(f"rank {rank} HBM join failed")
-
-    # HOST_SHM 只允许固定容量的纯 DRAM 池，使用独立的实体 ID。
-    dram = bm.create2(
-        id=1,
-        local_dram_size=DRAM_POOL_SIZE,
-        max_dram_size=DRAM_POOL_SIZE,
-        local_hbm_size=0,
-        max_hbm_size=0,
-        data_op_type=bm.BmDataOpType.HOST_SHM,
-    )
-    if dram.join() != 0:
-        raise RuntimeError(f"rank {rank} DRAM join failed")
-
-    # 两个 rank 都完成双池 Join 后，对端映射才可用。
+    if pool.join() != 0:
+        raise RuntimeError("HBM + DRAM join failed")
+    # 两个 rank 都完成 Join 后，对端映射才可用。
     joined.wait(timeout=JOIN_TIMEOUT)
-    own_hbm = hbm.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
-    peer_hbm = hbm.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
-    _phase_check(hbm, own_hbm, peer_hbm, TAG_HBM, rank, written, "HBM")
-    own_dram = dram.peer_rank_ptr(rank, bm.BmMemType.HOST)
-    peer_dram = dram.peer_rank_ptr(1 - rank, bm.BmMemType.HOST)
-    _phase_check(dram, own_dram, peer_dram, TAG_DRAM, rank, written, "DRAM")
+    own_hbm = pool.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
+    peer_hbm = pool.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
+    _phase_check(pool, own_hbm, peer_hbm, TAG_HBM, rank, written, "HBM")
+    own_dram = pool.peer_rank_ptr(rank, bm.BmMemType.HOST)
+    peer_dram = pool.peer_rank_ptr(1 - rank, bm.BmMemType.HOST)
+    _phase_check(pool, own_dram, peer_dram, TAG_DRAM, rank, written, "DRAM")
 
     written.wait(timeout=JOIN_TIMEOUT)  # 两端读回后再释放映射。
-    dram.destroy()
-    hbm.destroy()
+    pool.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
     print(f"[rank{rank}] 07_310p_die_pair_pool phases ok")

@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 #include "hybm_logger.h"
+#include "hybm_data_op_host_shm.h"
 #include "hybm_data_op_factory.h"
 #include "hybm_compose_data_op.h"
 
@@ -115,7 +116,7 @@ void HostComposeDataOp::UnInitialize() noexcept
 Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
-    auto availableOps = GetPrioritedDataOperators(options);
+    auto availableOps = GetPrioritedDataOperators(options, direction);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy from rank " << options.srcRankId << " to rank " << options.destRankId
                                             << " no data operator available");
@@ -146,7 +147,8 @@ Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_dire
 Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
-    if (AllSupportSdma(options)) {
+    const bool hostShm = IsLocalDualPool(options_) && HostDataOpHostShm::IsSupportedDirection(direction);
+    if (!hostShm && AllSupportSdma(options)) {
         return sdmaDataOperator_->BatchDataCopy(params, direction, options);
     }
 
@@ -171,7 +173,7 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
         copyOptions.destRankId = p2pInfo.second;
         copyOptions.stream = options.stream;
         copyOptions.flags = options.flags;
-        auto availableOps = GetPrioritedDataOperators(copyOptions);
+        auto availableOps = GetPrioritedDataOperators(copyOptions, direction);
         if (availableOps.empty()) {
             BM_LOG_ERROR("batch data copy from rank " << options.srcRankId << " to rank " << options.destRankId
                                                       << " no data operator available");
@@ -195,7 +197,7 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
 Result HostComposeDataOp::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
-    auto availableOps = GetPrioritedDataOperators(options);
+    auto availableOps = GetPrioritedDataOperators(options, direction);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy async from rank " << options.srcRankId << " to rank " << options.destRankId
                                                   << " no data operator available");
@@ -255,10 +257,15 @@ bool HostComposeDataOp::AllSupportSdma(const ExtOptions &options) noexcept
     return true;
 }
 
-HostComposeDataOp::DataOperators HostComposeDataOp::GetPrioritedDataOperators(const ExtOptions &options) noexcept
+HostComposeDataOp::DataOperators HostComposeDataOp::GetPrioritedDataOperators(
+    const ExtOptions &options, hybm_data_copy_direction direction) noexcept
 {
     HostComposeDataOp::DataOperators dataOperators;
     auto opTypes = entityTagInfo_->GetRank2RankOpType(options.srcRankId, options.destRankId);
+    // 双池中同一对 rank 支持两种算子，按全局端的内存类型选择，禁止跨池回退。
+    if (IsLocalDualPool(options_)) {
+        opTypes &= HostDataOpHostShm::IsSupportedDirection(direction) ? HYBM_DOP_TYPE_HOST_SHM : HYBM_DOP_TYPE_SDMA;
+    }
     if (sdmaDataOperator_ != nullptr && (opTypes & static_cast<uint32_t>(HYBM_DOP_TYPE_SDMA)) != 0U) {
         dataOperators.emplace_back(HYBM_DOP_TYPE_SDMA, sdmaDataOperator_);
     }

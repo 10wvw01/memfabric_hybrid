@@ -845,3 +845,39 @@ TEST_F(HybmComposeDataOpTest, dwait_no_sdma_failed)
     ASSERT_EQ(1UL, devRdmaDataOpMock->uninitializeCount);
     ASSERT_EQ(1UL, hostRdmaDataOpMock->uninitializeCount);
 }
+
+TEST_F(HybmComposeDataOpTest, DualPoolRoutesSingleAndBatchByGlobalMemoryType)
+{
+    using namespace ock::mf;
+    hybm_options options{};
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_SHM);
+    auto tag = std::make_shared<HybmEntityTagInfo>();
+    ASSERT_EQ(tag->AddRankTag(0, "local"), BM_OK);
+    ASSERT_EQ(tag->AddRankTag(1, "local"), BM_OK);
+    ASSERT_EQ(tag->AddTagOpInfo("local:DEVICE_SDMA:local,local:HOST_SHM:local"), BM_OK);
+    MOCKER(DataOperatorFactory::CreateSdmaDataOperator).stubs().will(invoke(CreateSdmaDataOperator));
+    MOCKER(DataOperatorFactory::CreateHostShmDataOperator).stubs().will(
+        returnValue(std::static_pointer_cast<DataOperator>(hostRdmaDataOpMock)));
+    HostComposeDataOp op(options, nullptr, tag);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    ExtOptions ext{};
+    ext.destRankId = 1;
+    ext.groupMap[{0, 1}] = {0};
+    hybm_copy_params one{};
+    void *src = nullptr;
+    void *dst = nullptr;
+    size_t length = 8;
+    hybm_batch_copy_params batch{&src, &dst, &length, 1};
+    EXPECT_EQ(op.DataCopy(one, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, ext), BM_OK);
+    EXPECT_EQ(op.BatchDataCopy(batch, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(hostRdmaDataOpMock->dataCopyCount, 1UL);
+    EXPECT_EQ(hostRdmaDataOpMock->batchDataCopyCount, 1UL);
+    EXPECT_EQ(sdmaDataOpMock->dataCopyCount, 0UL);
+    EXPECT_EQ(sdmaDataOpMock->batchDataCopyCount, 0UL);
+    EXPECT_EQ(op.DataCopy(one, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(op.BatchDataCopy(batch, HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(sdmaDataOpMock->dataCopyCount, 1UL);
+    EXPECT_EQ(sdmaDataOpMock->batchDataCopyCount, 1UL);
+    op.UnInitialize();
+}
