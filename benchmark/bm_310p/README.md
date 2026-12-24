@@ -120,4 +120,4 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | 建池后端 | 单实体 SDMA Host/Device 池 | 单实体，设备段走 SDMA，Host 段走 HOST_SHM |
 | pinned 对端设备访问 | 由目标硬件后端执行 | 同卡和跨卡同步拷贝直接调用 ACL |
 
-直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。
+直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/bm_host_direct/README.md)。
