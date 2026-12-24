@@ -909,7 +909,7 @@ Result SdmaOrchestrator::LaunchEpoch(void *stream)
     }
     aclrtLaunchKernelAttr attr{};
     attr.id = aclrtLaunchKernelAttrId::ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT;
-    /* 0=永不超时: 每轮时长由 kernel 读报时计数自限, 不经 attr; 任何有限 attr 值到达即把
+    /* 0=永不超时: 每轮时长由 kernel 单调时钟限制, 不经 attr; 任何有限 attr 值到达即把
      * 任务标记为 507017 超时(host 侧语义)导致监督线程的 sync 提前返回; attr 不可省略
      * (numAttrs=0 被 runtime 拒绝 107000, 缺省值为默认超时 ≈6.4s 同样误杀) */
     attr.value.timeout = HYBM_SDMA_ORCH_LAUNCH_TIMEOUT_NEVER_S;
@@ -932,42 +932,33 @@ void SdmaOrchestrator::SupervisorLoop()
         BM_LOG_ERROR("supervisor set device failed, devId: " << devId_);
         return; // 放弃重拉(数据面将停在背压/超时, 日志可见)
     }
-    const uint64_t hbAddr = workspace_.load() + HYBM_SDMA_ORCH_WS_HEARTBEAT_OFF;
-    const uint64_t wsBase = workspace_.load();
-    uint32_t errors = 0; // 连续失败计数(成功即清零)
-    uint64_t heartbeat = 0;
-    auto tEpoch = std::chrono::steady_clock::now(); /* 首轮起点(耗时观测) */
+    // 设备按单调时钟自行到期。专用流每次只有一轮任务，完成后再读结果并下发下一轮。
+    uint32_t errors = 0;
+    auto tEpoch = std::chrono::steady_clock::now();
     while (!stopFlag_.load()) {
-        /* 心跳: 每 100ms 以同步 H2D 写递增计数(同步调用返回即完成——
-         * 不给任何全设备同步留 pending 任务, 这是心跳方案的关键约束) */
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / HYBM_SDMA_ORCH_HEARTBEAT_HZ));
+        const auto ret = DlAclApi::AclrtSynchronizeStream(epochStream_);
         if (stopFlag_.load()) {
-            break;
+            return;
         }
-        heartbeat++;
-        if (DlAclApi::AclrtMemcpy(reinterpret_cast<void *>(hbAddr), sizeof(uint64_t), &heartbeat,
-                                  sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE) != BM_OK) {
-            BM_LOG_ERROR("write heartbeat failed, hbAddr: 0x" << std::hex << hbAddr << " devId: " << devId_);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("epoch stream sync failed, ret: " << ret << " sqId: " << sqId_);
+            return; // 无法确认上一轮已退出，禁止启动第二个消费者
         }
-        /* 轮询结果区: exitReason 离开 RUNNING 即当前轮已退出(v11 起 kernel 入口
-         * 写 RUNNING+刷出, 终值=退出路径; 同步 D2H 读, 不留 pending 任务) */
-        HybmSdmaOrchResult r = {};
-        if (DlAclApi::AclrtMemcpy(&r, sizeof(r), reinterpret_cast<void *>(wsBase), sizeof(r),
+        HybmSdmaOrchResult r{};
+        if (DlAclApi::AclrtMemcpy(&r, sizeof(r), reinterpret_cast<void *>(epochParam_.resultAddr), sizeof(r),
                                   ACL_MEMCPY_DEVICE_TO_HOST) != BM_OK) {
-            BM_LOG_ERROR("poll result failed, devId: " << devId_);
+            BM_LOG_ERROR("read epoch result failed, devId: " << devId_);
             if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
-                BM_LOG_ERROR("poll failed " << HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR
-                             << " times consecutively, supervisor exit, sqId: " << sqId_);
                 return;
             }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
         }
-        if (r.exitReason == HYBM_SDMA_ORCH_EXIT_RUNNING) {
-            continue; // 当前轮仍在跑
-        }
-        /* 当前轮已退出: 耗时观测(≈预算=心跳生效; 持续远超说明异常, 影响同步等待上界) */
         const auto epochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - tEpoch).count();
+        if (r.exitReason == HYBM_SDMA_ORCH_EXIT_STOP) {
+            return;
+        }
         if (r.exitReason == HYBM_SDMA_ORCH_EXIT_ERROR) {
             BM_LOG_ERROR("epoch exited with error, mainRet: " << r.mainRet << " consumed: " << r.consumed
                          << " durationMs: " << epochMs << " sqId: " << sqId_);
@@ -976,6 +967,9 @@ void SdmaOrchestrator::SupervisorLoop()
                              << " times consecutively, supervisor exit, sqId: " << sqId_);
                 return; // epochStream_ 留存, StopEpoch 兜底销毁
             }
+        } else if (r.exitReason != HYBM_SDMA_ORCH_EXIT_DEADLINE) {
+            BM_LOG_ERROR("invalid completed epoch state: " << r.exitReason << " sqId: " << sqId_);
+            return;
         } else if (epochMs > static_cast<int64_t>(epochParam_.epochBudgetS) * 1500) {
             BM_LOG_WARN("epoch overran budget, durationMs: " << epochMs << " budgetS: "
                         << epochParam_.epochBudgetS << " exitReason: " << r.exitReason
@@ -984,27 +978,26 @@ void SdmaOrchestrator::SupervisorLoop()
         } else {
             errors = 0;
         }
-        if (stopFlag_.load()) { // 重拉前复查(与 StopEpoch 写停止标志的竞态收口)
-            break;
+        if (!RelaunchEpoch()) {
+            return;
         }
-        /* 心跳清零 + 重拉(环+游标语义, 间隙零丢失) */
-        heartbeat = 0;
-        const uint64_t zero = 0;
-        (void)DlAclApi::AclrtMemcpy(reinterpret_cast<void *>(hbAddr), sizeof(uint64_t), &zero,
-                                    sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE);
-        if (LaunchEpoch(epochStream_) != BM_OK) {
-            BM_LOG_ERROR("epoch relaunch failed, sqId: " << sqId_);
-            if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
-                BM_LOG_ERROR("epoch relaunch failed " << HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR
-                             << " times consecutively, supervisor exit, sqId: " << sqId_);
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            continue;
-        }
-        tEpoch = std::chrono::steady_clock::now(); // 新一轮起点
-        errors = 0;
+        tEpoch = std::chrono::steady_clock::now();
     }
+}
+
+bool SdmaOrchestrator::RelaunchEpoch()
+{
+    for (uint32_t attempt = 0; !stopFlag_.load(); ++attempt) {
+        if (LaunchEpoch(epochStream_) == BM_OK) {
+            return true;
+        }
+        if (attempt >= HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
+            BM_LOG_ERROR("epoch relaunch retries exhausted, sqId: " << sqId_);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return false;
 }
 
 void SdmaOrchestrator::DestroyEpochResources()

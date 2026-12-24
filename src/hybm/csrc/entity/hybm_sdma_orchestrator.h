@@ -21,7 +21,7 @@
  *
  * 执行模型(按时长分轮运行, 2026-10-12 定案): 每轮时长默认 15s
  * (MF_SDMA_ORCH_EPOCH_BUDGET_S 可调, 4294967295=永不退出的诊断模式), kernel 到点
- * 自退后监督线程重新拉起新一轮(环+游标语义零丢失, 换轮间隙约 100ms)。
+ * 自退后监督线程重新拉起新一轮(沿用请求环和消费游标)。
  * 为什么不一次下发跑到停止: host 侧全设备同步(torch_npu 分配显存时内部触发)会等
  * 所有流的全部任务, 流标志与独立上下文均无法豁免(CP_PROCESS_USE 流拒收本进程
  * 任务下发 507000), 永不退出的 kernel 必阻塞它(serve 实测死因 507017)。
@@ -54,9 +54,8 @@ constexpr uint64_t HYBM_SDMA_ORCH_WS_STOP_OFF = 128;      /* 停止标志 8B(工
  * 0 = 永不超时(attr 值经 ConvertTimeoutToInner(0)=MAX_UINT64; 缺省 attr 则为默认
  * 超时 ≈6.4s 会误杀长时任务——507017, 故 attr 不可省略且必须显式置 0)。
  * 任何有限 attr 值都会在到达时把任务标记为超时(507017, host 侧语义, 设备侧不杀)
- * 导致监督线程的 sync 提前返回、不等 kernel 退出。每轮时长由主机报时驱动
- * (kernel 读递增计数, 见 hybm_sdma_contract.h), 不经 attr。设备故障(kernel 卡在
- * HAL 调用)时 sync 不返回、销毁挂起——已接受的取舍 */
+ * 导致监督线程的 sync 提前返回、不等 kernel 退出。每轮时长由设备单调时钟控制。
+ * 若设备故障导致 kernel 卡在 HAL 调用，流同步和销毁仍可能阻塞。 */
 constexpr uint32_t HYBM_SDMA_ORCH_LAUNCH_TIMEOUT_NEVER_S = 0;
 
 class SdmaOrchestrator { // 协同模式传输准备单例(所有可变状态在 mutex_ 内维护)
@@ -122,7 +121,8 @@ private:
     Result CopyToSearchPath(const std::string &deviceSoName, uint64_t soSize); /* 提交设备内复制 */
     Result ValidateProducerMask(uint32_t producerMask) const;
     Result LaunchEpoch(void *stream);     /* 单轮下发到指定流(首轮 ConfigureOrch 内联, 后续由监督线程) */
-    void SupervisorLoop();                 /* 监督线程: 每 100ms 写报时计数+读结果区, 发现当前轮退出即重新拉起 */
+    void SupervisorLoop();                 /* 监督线程: 等待专用流完成，读取结果并换轮 */
+    bool RelaunchEpoch();
     void DestroyEpochResources();          /* epoch 流 teardown(先同步确认退出再销毁; 幂等) */
     void Cleanup();                        /* 逆序清理(锁内, 归零时) */
 
@@ -151,7 +151,7 @@ private:
     uint64_t overflowAddr_{0}; // 借用 CP 流所属 Context 的溢出地址，旧版 Runtime 使用工作区
     std::atomic<uint64_t> workspace_{0};   /* 工作区设备地址(原子: 同上) */
     std::atomic<bool> stopFlag_{false};    /* 监督线程退出标志(StopEpoch 置位) */
-    std::thread supervisor_;               /* 监督线程(分轮模式启动: 写报时计数/读结果区/换轮; 永不退出诊断模式不启动) */
+    std::thread supervisor_;               /* 监督线程(分轮模式启动: 等待本轮结束并换轮; 永不退出诊断模式不启动) */
 };
 } // namespace mf
 } // namespace ock

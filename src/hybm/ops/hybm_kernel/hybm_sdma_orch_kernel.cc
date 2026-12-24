@@ -37,12 +37,8 @@
 
 /* hybm_sdma_orch_kernel.cc — epoch 消费 kernel(310P 设备发起 SDMA)
  *
- * 执行模型(v11 起 launch json 为 KFCKernel/type 5, 按时长分轮 + 主机报时):
- * 设备侧系统监控对 type 5 任务不计时(28s 强制结束约束解除); 但该执行环境下
- * cntvct_el0/cntfrq_el0 均不可用(v7 时代 type 2 正常, type 5 两 die 全失效,
- * 2026-10-12 实测), 每轮时长改由主机报时驱动: 监督线程每 100ms 往工作区
- * HEARTBEAT_OFF 写递增计数, kernel 主循环读之, 到 budgetS×10 跳即自退;
- * 主机报时停止更新时，由设备单调时钟限制每轮时长。Host发现退出后重新拉起新一轮。
+ * 有限轮次使用 CLOCK_MONOTONIC 判断到期，兼容旧版 Host 发送的心跳。
+ * Host 在专用流完成后读取结果，再提交下一轮。
  * 为什么不一次下发跑到停止: host 侧全设备同步(AclrtSynchronizeDevice, torch_npu 分配
  * 显存时内部触发)等所有流的全部任务且无豁免——永不退出的 kernel 必阻塞它(serve 实测死因 507017)。
  *
@@ -342,7 +338,7 @@ int32_t cp1LiveQuery(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx)
 }
 
 // 主机报时槽: 工作区 HEARTBEAT_OFF(resultAddr 即工作区基址, RESULT_OFF=0)。
-// type 5 下 cntvct_el0/cntfrq_el0 均不可用(见文件头), 时限由 host 每 100ms 一跳驱动。
+// 旧版 Host 每 100ms 更新一次，当前 Host 将该槽保持为零。
 inline uint64_t LoadHeartbeat(const volatile ock::mf::HybmSdmaOrchResult *result)
 {
     const uint64_t hbAddr =
@@ -767,7 +763,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(voi
     result->magic = HYBM_SDMA_ORCH_RESULT_MAGIC;
     result->mainRet = 0;
     result->consumed = 0;
-    result->exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING; // 运行中(host 轮询判据: 变为终值即退出)
+    result->exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING; // 供 Host 确认首轮启动
     finishResult(result);                             // 入口状态刷出(host 立即可见 RUNNING)
     SqContext ctx = {};
     ctx.result = result;

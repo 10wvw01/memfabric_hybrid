@@ -129,7 +129,7 @@ add_custom_command( # 复制 CUST json 到构建目录(deployer 迁移链用)
 )
 
 # launch json 使用固定名称，加载时替换 kernelSo。
-# v9: opKernelLib 切 KFCKernel(type 5)——设备侧系统监控不给该类型计时(v11: 每轮时长由主机报时驱动)
+# v9: opKernelLib 切 KFCKernel(type 5)——设备侧系统监控不给该类型计时
 # (ExecuteHWTSKFCEventTask 无 SetTaskStartTime), 28s 击杀约束解除;
 # CANN 自带 HcclKernelEntrance 同为 KFCKernel(opp/built-in/.../config/ccl_kernel.json)
 file(WRITE "${SDMA_ORCH_JSON_LAUNCH_OUT}" # 配置期生成 launch json(内容见下, 勿在串内加注释)

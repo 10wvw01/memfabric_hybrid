@@ -698,6 +698,50 @@ TEST(SdmaScanConfigTest, PassesActualWorldAndRankToEpochParameters)
     }
 }
 
+TEST(SdmaOrchestratorTest, RelaunchAfterStreamCompletion)
+{
+    SdmaOrchestrator orch;
+    orch.epochStream_ = &orch;
+    orch.funcHandle_ = &orch;
+    HybmSdmaOrchResult result{};
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_DEADLINE;
+    orch.epochParam_.resultAddr = reinterpret_cast<uint64_t>(&result);
+    MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(exactly(2)).with(eq(orch.epochStream_))
+        .will(returnValue(BM_OK)).then(returnValue(BM_ERROR));
+    MOCKER(DlAclApi::AclrtMemcpy).expects(once()).will(invoke(
+        +[](void *dst, size_t, const void *src, size_t count, uint32_t kind) {
+            EXPECT_EQ(kind, ACL_MEMCPY_DEVICE_TO_HOST);
+            EXPECT_EQ(count, sizeof(HybmSdmaOrchResult));
+            *static_cast<HybmSdmaOrchResult *>(dst) = *static_cast<const HybmSdmaOrchResult *>(src);
+            return BM_OK;
+        }));
+    MOCKER(DlAclApi::AclrtKernelArgsInit).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtKernelArgsAppend).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtKernelArgsFinalize).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtLaunchKernelWithConfig).expects(once()).will(returnValue(BM_OK));
+    orch.SupervisorLoop();
+    orch.epochStream_ = nullptr;
+    orch.funcHandle_ = nullptr;
+    GlobalMockObject::verify();
+}
+
+TEST(SdmaOrchestratorTest, StopDuringStreamWaitPreventsRelaunch)
+{
+    SdmaOrchestrator orch;
+    orch.epochStream_ = &orch;
+    MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(invoke(+[](void *stream) {
+        static_cast<SdmaOrchestrator *>(stream)->stopFlag_ = true;
+        return BM_OK;
+    }));
+    MOCKER(DlAclApi::AclrtMemcpy).expects(never());
+    MOCKER(DlAclApi::AclrtKernelArgsInit).expects(never());
+    orch.SupervisorLoop();
+    orch.epochStream_ = nullptr;
+    GlobalMockObject::verify();
+}
+
 TEST(SdmaProducerConfigTest, DefaultAvoidsOptionalDeviceQuery)
 {
     SdmaOrchestrator prep;
