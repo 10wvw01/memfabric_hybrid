@@ -110,42 +110,6 @@ static void PrepareWorkDir(void)
     exit(1);
 }
 
-static int CopyCheck(smem_bm_t h, void *dst, const void *src, size_t len, smem_bm_copy_type_t t, uint64_t tag,
-                     const char *label)
-{
-    smem_copy_params_t p;
-    p.src = src;
-    p.dest = dst;
-    p.dataSize = len;
-    p.stream = nullptr;
-    auto ret = smem_bm_copy(h, &p, t, 0);
-    if (ret != 0) {
-        printf("[r%d FAIL] copy(%s) ret=%d\n", g_rank, label, ret);
-        return -1;
-    }
-    uint64_t *buf = static_cast<uint64_t *>(malloc(len));
-    p.src = dst;
-    p.dest = buf;
-    p.dataSize = len;
-    p.stream = nullptr;
-    ret = smem_bm_copy(h, &p, SMEMB_COPY_G2H, 0);
-    if (ret != 0) {
-        printf("[r%d FAIL] copy back(%s) ret=%d\n", g_rank, label, ret);
-        free(buf);
-        return -1;
-    }
-    uint64_t mismatch = 0;
-    for (uint64_t i = 0; i < len / sizeof(uint64_t); i++) {
-        if (buf[i] != tag + (uint64_t)g_rank * 0x10000ULL + i) {
-            mismatch++;
-        }
-    }
-    free(buf);
-    printf("[r%d %s] %-36s mismatch=%llu\n", g_rank, mismatch == 0 ? "OK" : "FAIL", label,
-           (unsigned long long)mismatch);
-    return mismatch == 0 ? 0 : -1;
-}
-
 int main(int argc, char *argv[])
 {
     if (argc != 2 || (strcmp(argv[1], "0") != 0 && strcmp(argv[1], "1") != 0)) {
@@ -161,8 +125,6 @@ int main(int argc, char *argv[])
     cfg.autoRanking = false;
     cfg.rankId = static_cast<uint32_t>(g_rank);
     cfg.startConfigStoreServer = (g_rank == 0);
-    char buf[256];
-    (void)snprintf(buf, sizeof(buf), "smem_bm_init");
     Step("smem_bm_init", smem_bm_init(STORE_URL, 2, static_cast<uint16_t>(g_rank), &cfg));
 
     /* ---- HBM 池(SDMA 位 -> 310P HAL VMM 链路) ---- */
@@ -178,14 +140,6 @@ int main(int argc, char *argv[])
     Step("smem_bm_create2(HBM)", 0);
     Step("smem_bm_join(HBM)", smem_bm_join(hbm, 0));
 
-    void *ownHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(g_rank));
-    void *peerHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(1 - g_rank));
-    printf("[r%d INFO] HBM own=%p peer=%p\n", g_rank, ownHbm, peerHbm);
-    if (ownHbm == nullptr || peerHbm == nullptr) {
-        printf("[r%d FAIL] HBM gva null\n", g_rank);
-        return 1;
-    }
-
     /* ---- DRAM 池(HOST_SHM) ---- */
     smem_bm_create_option_t dramOpt{};
     dramOpt.maxDramSize = DRAM_POOL_SIZE;
@@ -198,6 +152,19 @@ int main(int argc, char *argv[])
     }
     Step("smem_bm_create2(DRAM)", 0);
     Step("smem_bm_join(DRAM)", smem_bm_join(dram, 0));
+
+    /* 双方双池 join 完成后再开始拷贝(join 为动态成员语义, 先 join 者需等后 join 者) */
+    WriteDone("joined");
+    WaitPeerDone("joined");
+
+    void *ownHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(g_rank));
+    void *peerHbm = smem_bm_ptr_by_mem_type(hbm, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(1 - g_rank));
+    printf("[r%d INFO] HBM own=%p peer=%p\n", g_rank, ownHbm, peerHbm);
+    if (ownHbm == nullptr || peerHbm == nullptr) {
+        printf("[r%d FAIL] HBM gva null\n", g_rank);
+        return 1;
+    }
+
     void *peerDram = smem_bm_ptr_by_mem_type(dram, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(1 - g_rank));
     void *ownDram = smem_bm_ptr_by_mem_type(dram, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(g_rank));
     printf("[r%d INFO] DRAM own=%p peer=%p\n", g_rank, ownDram, peerDram);
@@ -205,10 +172,6 @@ int main(int argc, char *argv[])
         printf("[r%d FAIL] DRAM gva null\n", g_rank);
         return 1;
     }
-
-    /* 双方双池 join 完成后再开始拷贝(join 为动态成员语义, 先 join 者需等后 join 者) */
-    WriteDone("joined");
-    WaitPeerDone("joined");
 
     /* ---- 校验 Phase A: HBM 池 H2G 写 peer -> 对端 G2H 读回校验 ---- */
     uint64_t *hostSrc = static_cast<uint64_t *>(malloc(TEST_LEN));
@@ -279,7 +242,7 @@ int main(int argc, char *argv[])
     WaitPeerDone("dramC");
     p.src = ownDram;
     p.dest = hostSrc;
-    Step("GH2H read own DRAM", smem_bm_copy(dram, &p, SMEMB_COPY_G2H, 0));
+    Step("GH2H read own DRAM", smem_bm_copy(dram, &p, SMEMB_COPY_GH2H, 0));
     mm = 0;
     for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); i++) {
         if (hostSrc[i] != TAG_DRAM + (uint64_t)(1 - g_rank) * 0x10000ULL + i) {
@@ -293,7 +256,9 @@ int main(int argc, char *argv[])
     }
     free(hostSrc);
 
-    /* ---- 销毁 ---- */
+    // 两个 rank 都完成读回后再释放共享映射。
+    WriteDone("verified");
+    WaitPeerDone("verified");
     smem_bm_destroy(dram);
     Step("smem_bm_destroy(DRAM)", 0);
     smem_bm_destroy(hbm);
