@@ -10,7 +10,8 @@ test/integration/
 ├── etcd_backend/         # Etcd 后端测试工具
 ├── config_store/         # 配置存储与集群发现测试
 ├── 310p_sdma_stability/  # 310P SDMA 长稳压测（跨换轮收发 + 全设备同步探针）
-└── 310p_mail_loss_repro/ # 310P 批量传输完成、缓冲区复用与 epoch 重启测试
+├── 310p_mail_loss_repro/ # 310P 批量传输完成、缓冲区复用与 epoch 重启测试
+└── 310p3_trans_test/     # 310P3 TRANS 模式同步/异步双向读写与失败退出验证
 ```
 
 ## 组件列表
@@ -26,6 +27,7 @@ test/integration/
 | 310p_aicpu_deploy | AICPU 自动部署、失败后重新启动与设备文件清理 | [310p_aicpu_deploy](./310p_aicpu_deploy/README.md) |
 | 310p_package_install | 安装包及 wheel 的 Python SHMEM 通信验证 | [310p_package_install](./310p_package_install/README.md) |
 | 310p_kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [310p_kernel_get](./310p_kernel_get/README.md) |
+| 310p3_trans_test | 310P3 TRANS 模式注册、同步/异步双向读写、注销及单 rank 失败退出回归 | [310p3_trans_test](./310p3_trans_test/README.md) |
 
 ## 运行步骤
 
