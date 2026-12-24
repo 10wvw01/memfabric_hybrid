@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 : "${ASCEND_HOME_PATH:?Load CANN set_env.sh first}"
 LOG_DIR="${LOG_DIR:-/workspace/my-logs-dir/aicpu-retry/$(date +%Y%m%d-%H%M%S-%N)}"
 mkdir -p "$LOG_DIR"
@@ -12,12 +12,12 @@ read -r -a mpi_compile <<< "$("${MPI_CXX:-mpicxx}" --showme:compile)"
 read -r -a mpi_link <<< "$("${MPI_CXX:-mpicxx}" --showme:link)"
 cd "$LOG_DIR"
 bisheng --npu-arch=dav-2002 -O2 -std=c++17 -DOMPI_SKIP_MPICXX -x asc \
- "$ROOT/test/integration/310p_aicpu_deploy/retry.asc" -x none -o "$LOG_DIR/retry" \
+ "$ROOT/test/integration/aicpu_sdma/aicpu_deploy/retry.asc" -x none -o "$LOG_DIR/retry" \
  "${mpi_compile[@]}" "${mpi_link[@]}" -I"$ASCEND_HOME_PATH/include" \
  -I"$ROOT/src/smem/include/host" -I"$ROOT/src/smem/include/device" \
  -L"$ROOT/build/src/smem/csrc" -lmf_smem -L"$ROOT/build/src/hybm/csrc" -lmf_hybm_core \
  -L"$ASCEND_HOME_PATH/lib64" -lascendcl -lruntime -ldl -pthread
-cc -shared -fPIC "$ROOT/test/integration/310p_aicpu_deploy/retry_inject.c" -o "$LOG_DIR/channel-fail.so" -ldl
+cc -shared -fPIC "$ROOT/test/integration/aicpu_sdma/aicpu_deploy/retry_inject.c" -o "$LOG_DIR/channel-fail.so" -ldl
 mpi_run=("${MPI_RUN:-mpirun}")
 if [[ "$(id -u)" == 0 ]]; then mpi_run+=(--allow-run-as-root); fi
 export RETRY_BINARY="$LOG_DIR/retry" RETRY_KERNEL_DIR="$KERNEL_DIR"

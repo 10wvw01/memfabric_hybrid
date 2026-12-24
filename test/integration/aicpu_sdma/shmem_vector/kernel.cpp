@@ -11,17 +11,16 @@ __aicore__ inline void Maintain(__gm__ void *ptr)
     AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE>(gm);
 }
 
-__aicore__ inline bool RejectDisabled(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own,
-                                     __gm__ uint8_t *peer, __gm__ uint64_t *flag)
+__aicore__ inline bool RejectDisabled(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own, __gm__ uint8_t *peer,
+                                      __gm__ uint64_t *flag)
 {
-    return !smem_shm_sdma_put_nbi_at(ctx, own, peer, 64) &&
-           !smem_shm_sdma_get_nbi_at(ctx, peer, own, 64) &&
+    return !smem_shm_sdma_put_nbi_at(ctx, own, peer, 64) && !smem_shm_sdma_get_nbi_at(ctx, peer, own, 64) &&
            !smem_shm_sdma_put_signal_nbi_at(ctx, own, peer, 64, flag, 1) &&
            !smem_shm_sdma_signal_set_nbi_at(ctx, flag, 1) && !smem_shm_sdma_quiet_at(ctx);
 }
 
-__aicore__ inline bool Transfer(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own,
-                              __gm__ uint8_t *peer, __gm__ uint64_t *flag, uint32_t rounds)
+__aicore__ inline bool Transfer(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own, __gm__ uint8_t *peer,
+                                __gm__ uint64_t *flag, uint32_t rounds)
 {
     for (uint32_t i = 1; i <= rounds; ++i) {
         Maintain(own);
@@ -60,7 +59,7 @@ extern "C" __global__ __aicore__ void vectorQueues(GM_ADDR base, GM_ADDR status,
     bool ok = ctx.producerMask == mask;
     if (ctx.rank == 0) {
         ok = ok && ((mask & (1U << ctx.block)) ? Transfer(ctx, own, peer, flag, rounds)
-                                                   : RejectDisabled(ctx, own, peer, flag));
+                                               : RejectDisabled(ctx, own, peer, flag));
         row[5] = 3;
         Maintain(row);
         auto invalid = ctx;

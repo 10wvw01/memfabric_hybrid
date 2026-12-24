@@ -41,4 +41,4 @@ TEST_DEVICE_BASE 指定起始设备，两个 rank 使用连续设备索引，运
 AICPU kernel 在建池时自动部署，脚本使用本仓库构建的 launch json。
 
 全量数据校验、浮点累加校验或设备操作失败时返回非零。
-长时间重复启动、设备同步及退出码检查保留在 test/integration/310p_sdma_stability。
+长时间重复启动、设备同步及退出码检查保留在 test/integration/aicpu_sdma/sdma_stability。

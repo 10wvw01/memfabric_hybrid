@@ -3,7 +3,7 @@
 #
 # 用法：
 #   TEST_DEVICE_BASE=0 bash run.sh  # 编译后使用设备0/1运行
-#   bash run.sh --build-only       # 仅编译，输出 /tmp/mf_310p_sdma_stability
+#   bash run.sh --build-only       # 仅编译，输出 /tmp/mf_sdma_stability
 #   TEST_DEVICE_BASE=0 bash run.sh --run-only  # 使用已有程序运行
 #
 # STRESS_ROUNDS指定收发轮数，默认30000。
@@ -14,10 +14,10 @@ set -euo pipefail
 
 # ---------- 构建路径 ----------
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)" # test/integration/<本目录> 上溯三级即仓库根
+ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)" # test/integration/aicpu_sdma/<本目录> 上溯四级即仓库根
 KERNEL_DIR="$ROOT/build/src/hybm/ops/hybm_kernel"
-EX_SRC="$SCRIPT_DIR/310p_sdma_stability.asc"
-EX_BIN="/tmp/mf_310p_sdma_stability"
+EX_SRC="$SCRIPT_DIR/sdma_stability.asc"
+EX_BIN="/tmp/mf_sdma_stability"
 BUILD_ONLY=0
 RUN_ONLY=0
 

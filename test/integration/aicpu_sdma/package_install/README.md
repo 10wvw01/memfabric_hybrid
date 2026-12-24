@@ -36,7 +36,7 @@
 3. 执行两种安装路径的通信测试。
 
    ```bash
-   DEVICE_BASE=2 bash test/integration/310p_package_install/run.sh
+   DEVICE_BASE=2 bash test/integration/aicpu_sdma/package_install/run.sh
    ```
 
 4. 检查安装、导入路径、双 rank 数据校验及部署日志，确认脚本退出码为零。
