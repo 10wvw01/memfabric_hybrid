@@ -77,8 +77,8 @@ mpirun --allow-run-as-root -np 2 ./310p3_trans_test tcp://127.0.0.1:24000
 在已加载CANN和本次构建库的环境中，可以验证错误退出：
 
 ```bash
-python3 examples/310p3/310p3_trans_test/test_failure_exit.py \
-  --binary examples/310p3/310p3_trans_test/310p3_trans_test
+python3 test/integration/310p3_trans_test/test_failure_exit.py \
+  --binary test/integration/310p3_trans_test/310p3_trans_test
 ```
 
 脚本固定使用设备0/1，执行真实注册及16MiB读写，并通过临时预加载库注入错误。
