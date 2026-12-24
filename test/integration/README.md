@@ -10,6 +10,8 @@ test/integration/
 ├── etcd_backend/         # Etcd 后端测试工具
 ├── config_store/         # 配置存储与集群发现测试
 ├── aicpu_sdma/           # 310P AICPU SDMA 相关用例（7 个，见组内 README）
+├── bm_host_direct/       # 310P Host 与对端设备内存直接拷贝（ACL 直连与 BM 接口对比）
+├── bm_pool_fallback/     # 310P BM 设备内存分配回退验证
 └── 310p3_trans_test/     # 310P3 TRANS 模式同步/异步双向读写与失败退出验证
 ```
 
@@ -23,6 +25,7 @@ test/integration/
 | sdma_stability | 310P 设备发起 SDMA 长稳压测（换轮零丢失 + serve 死因防回归） | [sdma_stability](./aicpu_sdma/sdma_stability/README.md) |
 | mail_loss_repro | 310P 批量传输完成、缓冲区复用、epoch 重启及错误退出检查 | [mail_loss_repro](./aicpu_sdma/mail_loss_repro/README.md) |
 | bm_pool_fallback | 310P BM 同卡与跨卡设备内存回退、四rank混合分配及主机DRAM回归 | [bm_pool_fallback](./bm_pool_fallback/README.md) |
+| bm_host_direct | 310P Host（pinned/pageable）与对端设备池直接拷贝，对比 ACL 直连与 BM 接口 | [bm_host_direct](./bm_host_direct/README.md) |
 | aicpu_deploy | AICPU 自动部署、失败后重新启动与设备文件清理 | [aicpu_deploy](./aicpu_sdma/aicpu_deploy/README.md) |
 | package_install | 安装包及 wheel 的 Python SHMEM 通信验证 | [package_install](./aicpu_sdma/package_install/README.md) |
 | kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [kernel_get](./aicpu_sdma/kernel_get/README.md) |

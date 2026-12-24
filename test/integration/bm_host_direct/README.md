@@ -26,15 +26,15 @@ H2RD 校验 peer 写入本 rank 设备池的数据，RD2H 校验本 rank 从 pee
 
 ```bash
 bash script/build_and_pack_run.sh --build_python OFF --build_test ON
-cmake -S test/integration/310p_host_direct -B build/host-direct -DMF_OUTPUT="$PWD/output"
-cmake --build build/host-direct -j4
+cmake -S test/integration/bm_host_direct -B build/bm-host-direct -DMF_OUTPUT="$PWD/output"
+cmake --build build/bm-host-direct -j4
 export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$ASCEND_HOME_PATH/lib64:$LD_LIBRARY_PATH"
-python3 test/integration/310p_host_direct/run.py \
-    --binary build/host-direct/host_direct --devices 6 7 \
-    --log-dir /workspace/my-logs-dir/memfabric_hybrid/host-direct-tp2
-python3 test/integration/310p_host_direct/run.py \
-    --binary build/host-direct/host_direct --devices 4 5 6 7 \
-    --log-dir /workspace/my-logs-dir/memfabric_hybrid/host-direct-tp4
+python3 test/integration/bm_host_direct/run.py \
+    --binary build/bm-host-direct/host_direct --devices 6 7 \
+    --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-host-direct-tp2
+python3 test/integration/bm_host_direct/run.py \
+    --binary build/bm-host-direct/host_direct --devices 4 5 6 7 \
+    --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-host-direct-tp4
 ```
 
 默认使用 2 MiB、16 MiB，每种组合执行两轮。
@@ -50,8 +50,8 @@ python3 test/integration/310p_host_direct/run.py \
 ```bash
 cmake -S test/integration/bm_pool_fallback -B build/pool-fallback -DMF_OUTPUT="$PWD/output"
 cmake --build build/pool-fallback -j4
-python3 test/integration/310p_host_direct/run.py \
-    --binary build/host-direct/host_direct --devices 6 7 \
+python3 test/integration/bm_host_direct/run.py \
+    --binary build/bm-host-direct/host_direct --devices 6 7 \
     --injector build/pool-fallback/libp2p_oom_injector.so \
-    --log-dir /workspace/my-logs-dir/memfabric_hybrid/host-direct-tp2-ddr
+    --log-dir /workspace/my-logs-dir/memfabric_hybrid/bm-host-direct-tp2-ddr
 ```
