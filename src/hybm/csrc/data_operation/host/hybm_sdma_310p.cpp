@@ -53,17 +53,13 @@ struct HwtsMemcpy {
 };
 static_assert(sizeof(HwtsMemcpy) == 64 && offsetof(HwtsMemcpy, src) == 16 && offsetof(HwtsMemcpy, direction) == 42);
 
-struct AddressTypes {
-    uint32_t src;
-    uint32_t dst;
-};
-
-constexpr AddressTypes ADDRESS_TYPES[] = {
-    {HVM_HVA, HVM_HVA}, {HVM_HVA, HVM_DVA}, {HVM_DVA, HVM_HVA}, {HVM_DVA, HVM_DVA}, // LH/LD 到 GH/GD
-    {HVM_HVA, HVM_HVA}, {HVM_HVA, HVM_DVA}, {HVM_HVA, HVM_HVA}, {HVM_HVA, HVM_DVA}, // GH 到 GH/GD/LH/LD
-    {HVM_DVA, HVM_HVA}, {HVM_DVA, HVM_DVA}, {HVM_DVA, HVM_HVA}, {HVM_DVA, HVM_DVA}, // GD 到 GH/GD/LH/LD
-};
-static_assert(sizeof(ADDRESS_TYPES) / sizeof(AddressTypes) == HYBM_DATA_COPY_DIRECTION_AUTO);
+// 310P 的全局 Host 池由 HOST_SHM 管理，SDMA 只接受以设备池为全局端的拷贝。
+bool IsSupportedDirection(hybm_data_copy_direction direction) noexcept
+{
+    return direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ||
+           direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE ||
+           direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
+}
 
 // HAL 和地址管理器使用 64 位地址。C++17 下只复制指针本身的位表示，不访问指向的设备内存。
 template<typename T>
@@ -221,12 +217,12 @@ Result Sdma310P::Wait() noexcept
 
 void Sdma310P::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
 {
-    if (static_cast<uint32_t>(direction) >= HYBM_DATA_COPY_DIRECTION_AUTO) {
+    if (!IsSupportedDirection(direction)) {
         BM_LOG_ERROR("Invalid copy direction:" << direction << " rankId:" << rankId_);
         return;
     }
-    src = ResolveAddress(AddressOf(src), ADDRESS_TYPES[direction].src, 1);
-    dst = ResolveAddress(AddressOf(dst), ADDRESS_TYPES[direction].dst, 1);
+    src = ResolveAddress(AddressOf(src), direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE ? HVM_HVA : HVM_DVA, 1);
+    dst = ResolveAddress(AddressOf(dst), direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA, 1);
 }
 
 Result Sdma310P::OpenQueue() noexcept
@@ -396,8 +392,10 @@ Result Sdma310P::CopyOne(hybm_copy_params params, hybm_data_copy_direction direc
     bool dstSameCard = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE;
     const auto srcGva = AddressOf(params.src);
     const auto dstGva = AddressOf(params.dest);
-    params.src = ResolveAddress(srcGva, ADDRESS_TYPES[direction].src, params.dataSize, &srcSameCard);
-    params.dest = ResolveAddress(dstGva, ADDRESS_TYPES[direction].dst, params.dataSize, &dstSameCard);
+    const auto srcType = direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE ? HVM_HVA : HVM_DVA;
+    params.src = ResolveAddress(srcGva, srcType, params.dataSize, &srcSameCard);
+    const auto destType = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA;
+    params.dest = ResolveAddress(dstGva, destType, params.dataSize, &dstSameCard);
     const bool valid = params.src != nullptr && params.dest != nullptr && params.dataSize != 0;
     const bool direct = batch != nullptr && valid && srcSameCard && dstSameCard && params.dataSize <= UINT32_MAX;
     // 跨卡中转、无效项和分组边界前先完成前面的命令，保持原有的执行顺序和失败语义。
@@ -427,17 +425,10 @@ Result Sdma310P::CopyOne(hybm_copy_params params, hybm_data_copy_direction direc
 Result Sdma310P::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_direction direction, bool async,
                               uint64_t srcGva, uint64_t dstGva, HostBatch &host) noexcept
 {
-    const bool srcDevice = ADDRESS_TYPES[direction].src == HVM_DVA;
-    const bool dstDevice = ADDRESS_TYPES[direction].dst == HVM_DVA;
+    const bool srcDevice = direction != HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
+    const bool dstDevice = direction != HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
     const auto src = AddressOf(params.src);
     const auto dst = AddressOf(params.dest);
-    if (!srcDevice && !dstDevice) {
-        if (std::max(src, dst) - std::min(src, dst) < params.dataSize) {
-            std::memmove(params.dest, params.src, params.dataSize);
-            return BM_OK;
-        }
-        return host.Copy(params, ACL_MEMCPY_HOST_TO_HOST);
-    }
     if ((srcDevice && dstDevice) || (srcDevice && NeedsHostStaging(dst, srcGva)) ||
         (dstDevice && NeedsHostStaging(src, dstGva))) {
         auto ret = host.Flush();
@@ -451,7 +442,7 @@ Result Sdma310P::CopyIndirect(const hybm_copy_params &params, hybm_data_copy_dir
 
 Result Sdma310P::PrepareCopy(hybm_data_copy_direction direction, const ExtOptions &options) const noexcept
 {
-    if (static_cast<uint32_t>(direction) >= HYBM_DATA_COPY_DIRECTION_AUTO) {
+    if (!IsSupportedDirection(direction)) {
         BM_LOG_ERROR("Invalid 310P SDMA copy direction:" << direction << " rankId:" << rankId_);
         return BM_INVALID_PARAM;
     }
@@ -489,11 +480,11 @@ Result Sdma310P::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_di
     std::lock_guard<std::mutex> guard(mutex_);
     BM_ASSERT_LOG_AND_RETURN(inited_, "310P SDMA not initialized, rankId:" << rankId_, BM_NOT_INITIALIZED);
     const bool async = options.stream == nullptr && (options.flags & ASYNC_COPY_FLAG) != 0;
-    const auto &types = ADDRESS_TYPES[direction];
-    const bool hwts = options.stream == nullptr && options.flags == 0 && types.src == HVM_DVA &&
-                      types.dst == HVM_DVA && DlHalApi::HasHwtsQueue();
+    const bool hostCopy =
+        direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE || direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
+    const bool hwts = !hostCopy && options.stream == nullptr && options.flags == 0 && DlHalApi::HasHwtsQueue();
     HostBatch host;
-    if (!async && types.src != types.dst && params.batchSize > 1) {
+    if (!async && hostCopy && params.batchSize > 1) {
         host.stream = HybmStreamManager::GetThreadAclStream();
     }
     HwtsBatch batch;

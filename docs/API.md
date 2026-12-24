@@ -409,12 +409,16 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 
 ### 4. 拷贝/批量拷贝数据对象
 
+310P BM 的共享 DRAM 选择 `SMEMB_DATA_OP_HOST_SHM`，固定容量且 HBM 容量为零。
+设备池选择 `SMEMB_DATA_OP_SDMA`，初始和最大 DRAM 容量均为零。两种池需要分别创建和 Join。
+本地 Host 缓冲区仍可通过 H2G、G2H 访问 SDMA 设备池。
+
 在 310P 上使用 SDMA 时，同卡设备间的同步 L2G、G2L、G2G（含批量）可通过 HWTS 直接搬运。
 要求全局地址已登记并完整映射、本地地址位于当前设备、无外部流、标志为 0、单项长度不超过 `UINT32_MAX`，且驱动提供队列接口。
 同步批量直发会按原顺序分组，每组等待一次完成标记，成功返回时所有项均已完成。
 Host 与设备同步互拷时，单项走 ACL Memcpy，多项走同流异步提交和批末等待。
 需要跨卡中转的 pinned Host 地址走 HAL 分块拷贝，中转前先等待已提交的任务。
-Host 间走 ACL Host-to-Host，地址重叠时用 `memmove`。具体条件见[310P 使用指南](310p/使用指南.md)。
+Host 池通过 HOST_SHM 支持 H2GH、GH2H、L2GH、GH2L 和全局 Host 间的拷贝。具体条件见[310P 使用指南](310p/使用指南.md)。
 只设置 `ASYNC_COPY_FLAG` 时，
 应在 `smem_bm_wait` 成功返回后读取结果或复用缓冲区。同一算子按顺序提交，
 下一次拷贝会先等待前一次完成。批量拷贝可在最后一项完成前返回。

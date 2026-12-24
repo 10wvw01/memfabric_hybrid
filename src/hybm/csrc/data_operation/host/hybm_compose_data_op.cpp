@@ -228,10 +228,10 @@ Result HostComposeDataOp::QuantCopy(hybm_quant_copy_params &params) noexcept
 
 Result HostComposeDataOp::Wait(int32_t waitId) noexcept
 {
-    /*
-     * Note: Currently, only SDMA supports asynchronous operations; we only perform the wait for the SDMA Data Operator.
-     * Subsequent consideration involves using the 3 bits in the wait ID to indicate which data operator is being used.
-     */
+    // HOST_SHM 在拷贝返回前已同步完成，无需创建 SDMA 算子。
+    if (options_.bmDataOpType == HYBM_DOP_TYPE_HOST_SHM && hostRdmaDataOperator_ != nullptr) {
+        return hostRdmaDataOperator_->Wait(waitId);
+    }
     if (sdmaDataOperator_ == nullptr) {
         BM_LOG_ERROR("SDMA data operator not exist.");
         return BM_ERROR;

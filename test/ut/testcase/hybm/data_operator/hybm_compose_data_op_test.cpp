@@ -744,6 +744,17 @@ TEST_F(HybmComposeDataOpTest, data_copy_async_all_sdma_failed_dev_rdma_success)
     ASSERT_EQ(1UL, sdmaDataOpMock->uninitializeCount);
 }
 
+TEST_F(HybmComposeDataOpTest, HostShmWaitCompletesWithoutSdma)
+{
+    hybm_options options{};
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    ock::mf::HostComposeDataOp dataOp(options, nullptr, nullptr);
+    ASSERT_EQ(dataOp.Initialize(), BM_OK);
+    EXPECT_EQ(dataOp.Wait(0), BM_OK);
+    dataOp.UnInitialize();
+}
+
 TEST_F(HybmComposeDataOpTest, dwait_sdma_success)
 {
     hybm_options options{};

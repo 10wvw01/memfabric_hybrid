@@ -39,7 +39,6 @@ constexpr uint32_t PEER_RANK = 1U;
 constexpr int32_t DEVICE_ID = 0;
 constexpr int32_t ENTITY_ID = 1;
 constexpr uint64_t DEVICE_GVA = 0x50000000UL;
-constexpr uint64_t HOST_GVA = 0x60000000UL;
 constexpr size_t PAGE_BYTES = 4096UL;
 constexpr size_t COPY_BYTES = 64UL;
 constexpr int32_t COPY_ERROR = 42;
@@ -81,10 +80,8 @@ protected:
         }
         op_.UnInitialize();
         auto &mgr = HybmVaManager::GetInstance();
-        for (auto gva : {DEVICE_GVA, HOST_GVA}) {
-            if (mgr.QueryAddr(gva).inAllocGva) {
-                mgr.RemoveOneVaInfo(gva);
-            }
+        if (mgr.QueryAddr(DEVICE_GVA).inAllocGva) {
+            mgr.RemoveOneVaInfo(DEVICE_GVA);
         }
         DlAclApi::pAclrtMemcpy = copy_;
         DlAclApi::pAclrtMemcpyAsync = asyncCopy_;
@@ -323,41 +320,42 @@ TEST_F(HybmDataOpHalMemcpyTest, RejectsInvalidInputsAndMissingSymbols)
     EXPECT_EQ(dst, 0UL);
 }
 
-TEST_F(HybmDataOpHalMemcpyTest, AllDirectionsCopyData)
+TEST_F(HybmDataOpHalMemcpyTest, AcceptsOnlyDevicePoolDirections)
 {
     MOCKER(DlAclApi::AclrtMemcpyAsync).expects(never());
     uint64_t src = 1UL;
     for (uint32_t i = 0U; i < HYBM_DATA_COPY_DIRECTION_AUTO; ++i) {
         uint64_t dst = 0UL;
         hybm_copy_params params{&src, &dst, sizeof(src)};
-        ASSERT_EQ(op_.DataCopy(params, static_cast<hybm_data_copy_direction>(i), {}), BM_OK) << i;
-        EXPECT_EQ(dst, src) << i;
+        auto dir = static_cast<hybm_data_copy_direction>(i);
+        const bool supported = dir == H2D || dir == D2H || dir == D2D ||
+                               dir == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE || dir == HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE;
+        EXPECT_EQ(op_.DataCopy(params, dir, {}), supported ? BM_OK : BM_INVALID_PARAM) << i;
+        EXPECT_EQ(dst, supported ? src : 0UL) << i;
     }
 }
 
-TEST_F(HybmDataOpHalMemcpyTest, TranslatesHostAndDeviceGvaWithOffset)
+TEST_F(HybmDataOpHalMemcpyTest, TranslatesDeviceGvaWithOffset)
 {
     uint64_t host[]{0UL, 1UL};
     uint64_t device[]{0UL, 0UL};
     auto &mgr = HybmVaManager::GetInstance();
-    const auto hva = reinterpret_cast<uint64_t>(host);
     const auto dva = reinterpret_cast<uint64_t>(device);
-    ASSERT_EQ(mgr.AddVaInfo({{HOST_GVA, 0, hva, sizeof(host), HYBM_MEM_TYPE_HOST}, LOCAL_RANK}), BM_OK);
     ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(device), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK, PEER_RANK}),
               BM_OK);
-    auto src = reinterpret_cast<void *>(HOST_GVA + sizeof(host[0]));
+    void *src = host + 1;
     auto dst = reinterpret_cast<void *>(DEVICE_GVA + sizeof(device[0]));
     hybm_copy_params params{src, dst, sizeof(host[0])};
-    ASSERT_EQ(op_.DataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE, {}), BM_OK);
+    ASSERT_EQ(op_.DataCopy(params, H2D, {}), BM_OK);
     EXPECT_EQ(device[0], 0UL);
     EXPECT_EQ(device[1], host[1]);
     EXPECT_EQ(params.src, src);
     EXPECT_EQ(params.dest, dst);
-    op_.TransformVa(src, dst, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE);
+    op_.TransformVa(src, dst, H2D);
     EXPECT_EQ(src, host + 1);
     EXPECT_EQ(dst, device + 1);
     params.dataSize += 1UL;
-    EXPECT_EQ(op_.DataCopy(params, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE, {}), BM_INVALID_PARAM);
+    EXPECT_EQ(op_.DataCopy(params, H2D, {}), BM_INVALID_PARAM);
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, EntityWaitsBeforeReleasingAddresses)
@@ -511,10 +509,8 @@ TEST_F(HybmDataOpHalMemcpyTest, HostBatchesUseOneStreamWait)
     void *destinations[]{&first, &last};
     const uint64_t sizes[]{sizeof(value), sizeof(value)};
     hybm_batch_copy_params batch{sources, destinations, sizes, 2U};
-    for (auto dir : {H2D, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE,
-                     D2H, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST}) {
-        value = (dir == H2D || dir == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE || dir == HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE)
-                    ? ACL_MEMCPY_HOST_TO_DEVICE : ACL_MEMCPY_DEVICE_TO_HOST;
+    for (auto dir : {H2D, D2H}) {
+        value = dir == H2D ? ACL_MEMCPY_HOST_TO_DEVICE : ACL_MEMCPY_DEVICE_TO_HOST;
         first = last = waits = 0;
         ASSERT_EQ(op_.BatchDataCopy(batch, dir, {}), BM_OK);
         EXPECT_EQ(last, value);

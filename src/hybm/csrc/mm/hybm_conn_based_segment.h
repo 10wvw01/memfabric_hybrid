@@ -42,7 +42,6 @@ public:
         FreeMemory();
     }
 
-    bool CheckSdmaReaches(uint32_t rankId) const noexcept override;
     Result ValidateOptions() noexcept override;
     Result ReserveMemorySpace(void **address) noexcept override;
     Result UnReserveMemorySpace() noexcept override;

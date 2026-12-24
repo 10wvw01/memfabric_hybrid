@@ -94,14 +94,9 @@ MemSegmentPtr MemSegment::Create(const MemSegmentOptions &options, int entityId)
                 tmpSeg = std::make_shared<HybmDevLegacySegment>(options, entityId);
             }
             break;
-        case HYBM_MST_DRAM: {
-            // 同机 SDMA 使用共享文件扩容，56 位 GVA 需要独立的本地地址映射。
-            const bool localSdma = socType_ == ASCEND_310P && options.dataOpType == HYBM_DOP_TYPE_SDMA &&
-                                   options.shared && options.infoExType == HYBM_INFO_EXG_IN_NODE &&
-                                   options.shmFd < 0 && options.size != 0 &&
-                                   (options.size == options.maxSize ||
-                                    (options.size < options.maxSize && !options.enable56BitsGva));
-            if ((options.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0 || localSdma) {
+        case HYBM_MST_DRAM:
+            // When host shared memory op type is set, use dedicated host shm segment.
+            if ((options.dataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0) {
                 tmpSeg = std::make_shared<HybmHostShmSegment>(options, entityId);
             } else if ((HybmGetGvaVersion() == HYBM_GVA_V4 &&
                         (socType_ == AscendSocType::ASCEND_910C || socType_ == AscendSocType::ASCEND_950) &&
@@ -111,7 +106,6 @@ MemSegmentPtr MemSegment::Create(const MemSegmentOptions &options, int entityId)
                 tmpSeg = std::make_shared<HybmConnBasedSegment>(options, entityId);
             }
             break;
-        }
         case HYBM_MST_HBM_USER:
             tmpSeg = std::make_shared<HybmDevUserLegacySegment>(options, entityId);
             break;

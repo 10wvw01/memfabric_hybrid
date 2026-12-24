@@ -35,10 +35,7 @@ struct ShmExportInfo {
     MemSegType memSegType{};
     MemSegInfoExchangeType exchangeType{};
     bool useHugetlbfs{false};
-    uint32_t bootIdHead{0}; // 310P SDMA 在打开本机共享文件前校验对端主机。
-    uint32_t fileSlot{0};
-    uint64_t inode{0};
-    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 72]{};
+    char padding_[UNIFIED_EXCHANGE_SEG_INFO_SIZE - 56]{};
 };
 
 static_assert(sizeof(ShmExportInfo) == UNIFIED_EXCHANGE_SEG_INFO_SIZE, "ShmExportInfo must match UNIFIED_EXCHANGE_SEG_INFO_SIZE");
@@ -48,7 +45,6 @@ public:
     explicit HybmHostShmSegment(const MemSegmentOptions &options, int eid) : MemSegment{options, eid} {}
     ~HybmHostShmSegment() override;
 
-    bool CheckSdmaReaches(uint32_t rankId) const noexcept override;
     Result ValidateOptions() noexcept override;
     Result ReserveMemorySpace(void **address) noexcept override;
     Result UnReserveMemorySpace() noexcept override;
@@ -73,14 +69,11 @@ public:
 private:
     void FreeMemory() noexcept;
     std::string GetShmFilePath(uint32_t rankId) const noexcept;
-    std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs, uint32_t slot) const noexcept;
-    Result OpenLocalShm() noexcept;
+    std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept;
     Result MapLocalShm() noexcept;
-    Result GrowLocalShm(uint64_t end) noexcept;
-    Result OpenImportedShm(const ShmExportInfo &info, int &fd) noexcept;
-    Result MapImportedShm(const ShmExportInfo &info, uint64_t end) noexcept;
-    Result RestoreReservation(uint8_t *base, uint64_t size) noexcept;
+    Result MapImportedShm(uint32_t rankId) noexcept;
     Result RemapRemoteAsReserved(uint32_t rankId) noexcept;
+    void CloseImportedShmFds() noexcept;
     bool TryHugetlbfsAvailable() noexcept;
 
 private:
@@ -94,15 +87,9 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    struct RemoteMapping {
-        int fd{-1};
-        uint64_t inode{0};
-        // 每次追加映射都会单独登记 HVA，撤销时需要逐段删除。
-        std::vector<uint64_t> ends;
-    };
-    std::unordered_map<uint32_t, RemoteMapping> remoteMappings_;
-    uint32_t fileSlot_{0};
-    uint64_t inode_{0};
+    std::unordered_set<uint32_t> mappedRemoteRanks_;
+    std::unordered_map<uint32_t, int> importedShmFds_;
+    std::unordered_map<uint32_t, bool> importedHugetlbfsFlags_;
     int localShmFd_{-1};
     bool useHugetlbfs_{false};
 };
