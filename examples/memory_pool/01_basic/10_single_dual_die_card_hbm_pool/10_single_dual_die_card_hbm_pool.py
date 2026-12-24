@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Copyright: (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""单张双 die 卡（dev0/dev1）2-rank HBM 池：device 侧发起的跨 rank 读写闭环。
+"""单张双 die 卡（dev0/dev1）2-rank HBM 池：host 侧与 device 侧发起的跨 rank 读写闭环。
 
-每轮指定 writer 写 target：writer 用本端 NPU tensor 经 L2G 写对端 GVA，
-target 用 G2H 读回校验，writer 再用 G2L 读对端到本端 NPU tensor 校验；双向各一轮。
-G2H 仅作为读回校验原语，不是本场景的被测目标。
+host 侧同步方向：H2G 写对端 -> G2H 读回校验；G2G 跨 die（peer 前段 -> own 后段）。
+device 侧异步方向：每轮指定 writer 用本端 NPU tensor 经 L2G 写对端、G2L 读对端，
+均以外部 stream 提交并同步落地后再跨进程校验。G2H 仅作为读回校验原语。
 """
 
 import multiprocessing as mp
@@ -26,6 +26,44 @@ SYNC_TIMEOUT = 120  # 秒
 # L2G/G2L 是 device 侧异步搬运：提交到本 rank 当前 stream，
 # 同步落地后再跨进程校验（同 06 号示例）
 USE_EXTERNAL_STREAM_FLAG = 4
+# G2G 阶段 pattern 叠加该偏移, 与 H2G 阶段的写入区分, 避免残留数据误判通过
+G2G_PATTERN_OFFSET = 0x55550000
+
+
+def _host_phase(handle, rank, phase: mp.Barrier):
+    """host 侧同步方向: H2G 写对端 GVA, 屏障后 G2H 读回本校验对端 pattern。"""
+    peer_gva = handle.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
+    own_gva = handle.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
+    src = torch.arange(N_WORDS, dtype=torch.int32) + rank * 0x10000
+    dst = torch.empty(N_WORDS, dtype=torch.int32)
+    assert handle.copy_data(src.data_ptr(), peer_gva, COPY_BYTES, bm.BmCopyType.H2G, 0) == 0, "H2G failed"
+    phase.wait(timeout=SYNC_TIMEOUT)  # 双方都写完对端
+    assert handle.copy_data(own_gva, dst.data_ptr(), COPY_BYTES, bm.BmCopyType.G2H, 0) == 0, "G2H failed"
+    expected = torch.arange(N_WORDS, dtype=torch.int32) + (1 - rank) * 0x10000
+    assert torch.equal(dst, expected), "H2G/G2H verify mismatch"
+    print(f"[rank{rank}] H2G->G2H cross-rank verify OK", flush=True)
+
+
+def _g2g_phase(handle, rank, phase: mp.Barrier):
+    """G2G 跨 die: 双方各写 own 前段, G2G 把 peer 前段拷到 own 后段, G2H 读回校验。
+
+    own 后段(池偏移 COPY_BYTES 处)是各阶段未触碰的区域, 专用作 G2G 目的;
+    若 G2G 未真实搬运, 后段内容与带偏移的对端 pattern 不符, 校验必然失败。
+    """
+    peer_gva = handle.peer_rank_ptr(1 - rank, bm.BmMemType.DEVICE)
+    own_gva = handle.peer_rank_ptr(rank, bm.BmMemType.DEVICE)
+    src = torch.arange(N_WORDS, dtype=torch.int32) + rank * 0x10000 + G2G_PATTERN_OFFSET
+    dst = torch.empty(N_WORDS, dtype=torch.int32)
+    # pattern 写 own 前段(H2G 同步搬运, 返回即已落地)
+    assert handle.copy_data(src.data_ptr(), own_gva, COPY_BYTES, bm.BmCopyType.H2G, 0) == 0, "H2G write own failed"
+    phase.wait(timeout=SYNC_TIMEOUT)  # 双方都写完 own 前段, G2G 源数据才就绪
+    # G2G: peer 前段 -> own 后段(跨 die D2D, 同步语义)
+    own_tail = own_gva + COPY_BYTES
+    assert handle.copy_data(peer_gva, own_tail, COPY_BYTES, bm.BmCopyType.G2G, 0) == 0, "G2G failed"
+    assert handle.copy_data(own_tail, dst.data_ptr(), COPY_BYTES, bm.BmCopyType.G2H, 0) == 0, "G2H read tail failed"
+    expected = torch.arange(N_WORDS, dtype=torch.int32) + (1 - rank) * 0x10000 + G2G_PATTERN_OFFSET
+    assert torch.equal(dst, expected), "G2G verify mismatch"
+    print(f"[rank{rank}] G2G cross-die verify OK", flush=True)
 
 
 def _round(handle, rank, writer, target, phase: mp.Barrier):
@@ -96,15 +134,19 @@ def _rank_main(rank: int, joined: mp.Barrier, phase: mp.Barrier):
     # join 为动态成员语义：两端 join 完成且对端导入生效后才能拷贝
     joined.wait(timeout=SYNC_TIMEOUT)
 
+    # host 侧同步方向: H2G 写对端 + G2G 跨 die
+    _host_phase(handle, rank, phase)
+    _g2g_phase(handle, rank, phase)
+
     for target in range(WORLD_SIZE):
         writer = (target + 1) % WORLD_SIZE
         _round(handle, rank, writer, target, phase)
 
-    # 310P 池上 leave 返回非 0（同 07 号示例），直接 destroy 释放
+    # 310P 池上 leave 返回非 0，直接 destroy 释放
     handle.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
-    print(f"[rank{rank}] rounds ok", flush=True)
+    print(f"[rank{rank}] phases ok", flush=True)
 
 
 def main():

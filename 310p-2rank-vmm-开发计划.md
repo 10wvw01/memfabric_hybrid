@@ -59,8 +59,10 @@ HAL 参数使用驱动逻辑设备号，保留设备可见列表重编号的支�
 
 > **历史状态：已完成并实机验收通过（3/3 轮稳定复跑全绿）**
 > - P0-P6 全部完成；实机裁决补充见下表 F16-F20
-> - 实机验收凭证：`examples/memory_pool/01_basic/07_single_entity_dual_pool/07_single_entity_dual_pool.cpp`
->   （双 rank 双池三阶段 8MB 逐字校验 mismatch=0，干净销毁）
+> - 实机验收凭证：当时的 `examples/memory_pool/01_basic/07_310p_die_pair_pool/07_310p_die_pair_pool.cpp`
+>   （双 rank 双池三阶段 8MB 逐字校验 mismatch=0，干净销毁）；该流程现有两个后继——拆分版
+>   （HBM 池阶段位于 10 号示例、DRAM 池阶段位于 07 号示例）与主干的单实体双池示例
+>   07_single_entity_dual_pool（其 C++ 版由验收程序直接演进而来）
 > - **UT / example 复现命令见第八节（可直接复制执行）**；**V2 候选改进（PID 白名单恢复、公开 API 设备查询、算子真异步）见第九节 TODO**
 > - **开发流程踩坑记录与规范见附录（A1-A7）——构建/测试/验证前必读，防止复犯**
 >
@@ -229,33 +231,22 @@ done | tee /tmp/opencode/my_ut_all.log | sort | uniq -c | head -5; echo "===== �
 
 预期：`PASS=83`、非 PASS=7（4 个 ASAN-CRASH 存量 + 3 个网络环境，均经纯基线对照证实与本次改动无关，详见第二节）。
 
-### 8.3 Example：编译（一次性，~30 秒，产物 `/tmp/opencode/p5_e2e`）
-
-```bash
-cd /home/t00842504/memfabric_hybrid/build && \
-g++ -std=c++17 -w -o /tmp/opencode/p5_e2e \
-  ../examples/memory_pool/01_basic/07_single_entity_dual_pool/07_single_entity_dual_pool.cpp \
-  -Wl,--start-group src/smem/csrc/libmf_smem.a src/hybm/csrc/libmf_hybm_core.a src/acc_links/csrc/libacc_tcp_net.a -Wl,--end-group \
-  -I../src/hybm/include -I../src/smem/include/host -I../src/hybm/csrc/transport \
-  -I../src/hybm/csrc -I../src/hybm/csrc/common -I../src/hybm/csrc/under_api -I../src/hybm/csrc/entity \
-  -I../src/hybm/csrc/mm -I../src/hybm/csrc/driver -I../src/hybm/csrc/driver/userspace \
-  -I../src/hybm/csrc/driver/version -I../src/hybm/csrc/ts_engine -I../src/util/csrc \
-  -pthread -ldl && echo BUILD_OK
-```
-
-### 8.4 Example：运行（r0=dev0 + r1=dev1 双进程双池，~40 秒）
+### 8.3 Example：运行（需已安装 wheel 和 torch；10 另需 torch_npu）
 
 ```bash
 export ASCEND_HOME_PATH=/usr/local/Ascend/cann-9.1.0 && \
-export LD_LIBRARY_PATH=/usr/local/Ascend/cann-9.1.0/aarch64-linux/lib64:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common && \
-rm -rf /tmp/p5_e2e && cd /tmp/opencode && \
-(stdbuf -o0 ./p5_e2e 0 > ex_r0.log 2>&1 &) && (stdbuf -o0 ./p5_e2e 1 > ex_r1.log 2>&1 &) && \
-sleep 40 && echo "===== r0 =====" && grep -E "\[r0 (OK|FAIL|INFO)|DONE|Phase" ex_r0.log && \
-echo "===== r1 =====" && grep -E "\[r1 (OK|FAIL|INFO)|DONE|Phase" ex_r1.log && \
-echo "===== 汇总: FAIL数=$(cat ex_r0.log ex_r1.log | grep -c FAIL || true) ====="
+unset LD_PRELOAD && \
+cd examples/memory_pool/01_basic/07_single_dual_die_card_dram_pool && \
+python3 07_single_dual_die_card_dram_pool.py && \
+cd ../10_single_dual_die_card_hbm_pool && \
+python3 10_single_dual_die_card_hbm_pool.py
 ```
 
-预期：双方各 18 步 OK、三个 Phase `mismatch=0`（PhaseA 跨进程 H2G/G2H、PhaseB G2G 跨 die、PhaseC DRAM H2GH/GH2H）、`=== P5 rN DONE ===`、`FAIL数=0`。日志明细在 `/tmp/opencode/ex_r0.log`、`ex_r1.log`。
+预期：`07_single_dual_die_card_dram_pool ok`（DRAM 池 H2GH/GH2H 跨 rank 8MB 逐字校验）+
+`10_single_dual_die_card_hbm_pool ok`（HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L
+16MB 逐字校验）。原 C++ 版（P5 验收程序）三阶段流程已拆分：HBM 池阶段位于 10 号示例，
+DRAM 池阶段位于 07 号示例；其单实体双池演进版见 07_single_entity_dual_pool
+（C++ 版构建命令见该示例 README）。
 
 ## 九、后续 TODO（V2 候选改进）
 
@@ -445,7 +436,7 @@ shared_ptr 的引用，析构路径下 map 为最后所有者），而手工链�
    shell 退出连带杀掉，测试只跑了一半
 
 **正确做法**：
-1. 每次运行 e2e/实机程序前**显式完整导出**三个变量（见 8.4 节命令），不依赖会话残留：
+1. 每次运行 e2e/实机程序前**显式完整导出**三个变量（见 8.3 节命令），不依赖会话残留：
    `ASCEND_HOME_PATH=/usr/local/Ascend/cann-9.1.0`（实机）+ `LD_LIBRARY_PATH`（cann/driver
    三个目录）+ `unset LD_PRELOAD`（防 ASAN 泄漏）；UT 环境则用 output 下 mock 树路径
 2. 编译/运行命令一律**绝对路径**（源文件、库、输出产物），不依赖 cwd
