@@ -1,4 +1,4 @@
-# 310P 四 rank、八 block get AllReduce
+# allreduce_4rank：310P 四 rank、八 block get AllReduce
 
 1. 每个 rank 由 8 个 AICore block 分别准备 1 MiB 的 uint32_t 分片并维护源缓存。
 2. Host 同步准备 kernel，再用 MPI 栅栏确认所有源数据就绪。
@@ -31,13 +31,13 @@
 3. 通过 `npu-smi info` 确认 4 个连续设备索引空闲，并选择满足拓扑要求的设备运行。
 
    ```bash
-   TEST_DEVICE_BASE=0 bash examples/memory_pool/01_basic/09_310p_aicore_aicpu_sdma_4rank/run.sh
+   TEST_DEVICE_BASE=0 bash examples/hbm_share_memory/aicpu_sdma/allreduce_4rank/run.sh
    ```
 
 4. 检查各 rank 的数据校验输出和进程退出码；任一校验失败均返回非零。
 
 TEST_DEVICE_BASE 指定 rank0 设备，其他 rank 依次递增。
---build-only 仅编译到 /tmp/ex09，--run-only 运行该产物。
+--build-only 仅编译到 /tmp/aicpu_sdma_allreduce_4rank，--run-only 运行该产物。
 建池执行拓扑检查并自动部署 AICPU kernel，传输或全量校验失败时返回非零。
 
 该示例覆盖四 rank 的应用规约；基础 put/get 尺寸、分块及地址边界由 PTO sdma_direct 测试覆盖。

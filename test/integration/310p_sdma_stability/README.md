@@ -89,5 +89,6 @@ ASCEND_RT_VISIBLE_DEVICES，设备索引按该变量指定的可见设备列表�
 
 ## 相关代码
 
-- examples/memory_pool/01_basic/08_310p_aicore_aicpu_sdma/：AICore与AICPU SDMA功能示例。
+- sdma_ready.h：本目录自有的就绪通知与缓存维护辅助代码。
+- examples/hbm_share_memory/aicpu_sdma/roundtrip/：AICore与AICPU SDMA功能示例。
 - src/hybm/ops/hybm_kernel/hybm_sdma_orch_kernel.cc：AICPU请求处理。

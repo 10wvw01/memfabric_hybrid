@@ -17,8 +17,8 @@ SDMA_READY_INLINE void SdmaMaintainCache(__gm__ void *base, uint64_t bytes)
 }
 
 // 数据 quiet 成功后才能发布就绪状态；每个接收槽仅由一个对端写入。
-SDMA_READY_INLINE bool SdmaPublishReady(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own,
-    __gm__ uint8_t *peer, uint64_t sourceOffset, uint64_t targetOffset, uint64_t sequence)
+SDMA_READY_INLINE bool SdmaPublishReady(const smem_shm_sdma_ctx_t &ctx, __gm__ uint8_t *own, __gm__ uint8_t *peer,
+                                        uint64_t sourceOffset, uint64_t targetOffset, uint64_t sequence)
 {
     (void)own;
     (void)sourceOffset;

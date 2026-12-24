@@ -1,4 +1,4 @@
-# 310P 双 rank SDMA 往返示例
+# roundtrip：310P 双 rank SDMA 往返示例
 
 1. rank0 生成 8 个 128 KiB 数据块，批量调用 put NBI，quiet 成功后发布各块的应用轮次。
 2. rank1 等待轮次、失效数据缓存，将每个 uint32_t 加上 0x100，再同步 put 回 rank0。
@@ -31,13 +31,13 @@
 3. 通过 `npu-smi info` 确认 2 个连续设备索引空闲，并选择满足拓扑要求的设备运行。
 
    ```bash
-   TEST_DEVICE_BASE=0 bash examples/memory_pool/01_basic/08_310p_aicore_aicpu_sdma/run.sh
+   TEST_DEVICE_BASE=0 bash examples/hbm_share_memory/aicpu_sdma/roundtrip/run.sh
    ```
 
 4. 检查各 rank 的数据校验输出和进程退出码；任一校验失败均返回非零。
 
 TEST_DEVICE_BASE 指定起始设备，两个 rank 使用连续设备索引，运行前确认同卡两个 die 空闲。
---build-only 仅编译到 /tmp/ex08，--run-only 运行该产物。
+--build-only 仅编译到 /tmp/aicpu_sdma_roundtrip，--run-only 运行该产物。
 AICPU kernel 在建池时自动部署，脚本使用本仓库构建的 launch json。
 
 全量数据校验、浮点累加校验或设备操作失败时返回非零。
