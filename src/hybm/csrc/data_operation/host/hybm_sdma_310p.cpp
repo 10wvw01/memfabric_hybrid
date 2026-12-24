@@ -30,8 +30,6 @@ namespace mf {
 namespace {
 constexpr size_t STAGING_LIMIT = 4UL * 1024UL * 1024UL;
 
-constexpr size_t MARKER_STRIDE = 64;
-
 // 310P DC Runtime 的 HWTS memcpy 命令，字段位置由设备 ABI 定义。
 struct HwtsMemcpy {
     uint16_t stream;
@@ -67,6 +65,7 @@ struct DeviceEndpoint {
     bool mapped;
     uint32_t rank;
     bool crossCard{false};
+    uint64_t slice{0};
 };
 
 void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *device = nullptr) noexcept
@@ -82,6 +81,7 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *
             device->mapped = info.base.memType == HYBM_MEM_TYPE_DEVICE;
             device->rank = info.importedRankId == INVALID_RANK_ID ? info.localRankId : info.importedRankId;
             device->crossCard = info.crossCard;
+            device->slice = info.base.va[HVM_GVA];
         }
         addr = info.base.va[type] + offset;
     }
@@ -92,16 +92,41 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *
 
 } // namespace
 
-// 每组只在末尾等待一次。分组限制栈空间和单次等待的数据量。
+// 每组保留一个完成标记槽位。
 struct HwtsSdmaEngine::HwtsBatch {
     HwtsMemcpy commands[DlHalApi::HWTS_MAX_COMMANDS]{};
     uint32_t count{0};
     uint64_t bytes{0};
     Route route{};
     bool measure{false};
+    bool pipeline{false};
+    uint64_t srcSlice{0};
+    uint64_t dstSlice{0};
 
-    void Append(const hybm_copy_params &params, Route next, bool crossCard) noexcept
+    bool CanMerge(const hybm_copy_params &params, const DeviceEndpoint &src, const DeviceEndpoint &dst) const noexcept
     {
+        // 仅合并不同 rank 的两个已映射切片内的连续区间，避免跨切片或破坏同一地址上的读写依赖。
+        if (count == 0 || src.rank == dst.rank || route != Route{src.rank, dst.rank} || src.slice == 0 ||
+            dst.slice == 0 || srcSlice != src.slice || dstSlice != dst.slice) {
+            return false;
+        }
+        const auto &last = commands[count - 1];
+        return AddressOf(params.src) - last.src == last.length && AddressOf(params.dest) - last.dst == last.length;
+    }
+
+    void Append(const hybm_copy_params &params, const DeviceEndpoint &src, const DeviceEndpoint &dst,
+                bool canPipeline) noexcept
+    {
+        const Route next{src.rank, dst.rank};
+        const bool crossCard = src.crossCard || dst.crossCard;
+        pipeline = canPipeline && (count == 0 || (pipeline && route == next));
+        bytes += params.dataSize;
+        if (CanMerge(params, src, dst)) {
+            commands[count - 1].length += params.dataSize;
+            return;
+        }
+        srcSlice = src.slice;
+        dstSlice = dst.slice;
         // 混合方向的批次仍合并提交，不能将总耗时归到其中某个方向。
         measure = crossCard && (count == 0 || (measure && route == next));
         route = next;
@@ -109,7 +134,6 @@ struct HwtsSdmaEngine::HwtsBatch {
         cmd.src = AddressOf(params.src);
         cmd.dst = AddressOf(params.dest);
         cmd.length = params.dataSize;
-        bytes += params.dataSize;
     }
 };
 
@@ -216,6 +240,7 @@ Result HwtsSdmaEngine::FinishPending() noexcept
 {
     if (pending_ == Pending::HWTS) {
         pending_ = Pending::NONE;
+        queuedGroups_ = 0;
         auto ret = WaitMarker(expected_);
         failed_ = ret != BM_OK;
         return ret;
@@ -268,9 +293,11 @@ Result HwtsSdmaEngine::OpenQueue() noexcept
         BM_LOG_ERROR("Create HWTS queue failed, deviceId:" << deviceId_ << " streamId:" << streamId_ << " ret:" << ret);
         return BM_ERROR;
     }
-    // 两个固定源值和一个完成标记分别占一个缓存行，交替写入 1 和 0。
-    uint64_t initial[3 * MARKER_STRIDE / sizeof(uint64_t)]{};
-    initial[MARKER_STRIDE / sizeof(uint64_t)] = 1;
+    // 完成值比允许排队的组数多一个，保证未完成的末组不会与上一次读到的值相同。
+    uint64_t initial[(MARKER_VALUES + 1) * MARKER_STRIDE / sizeof(uint64_t)]{};
+    for (uint32_t i = 0; i < MARKER_VALUES; ++i) {
+        initial[i * MARKER_STRIDE / sizeof(uint64_t)] = i;
+    }
     ret = DlAclApi::AclrtMalloc(&markers_, sizeof(initial), ACL_MEM_MALLOC_NORMAL_ONLY);
     if (ret != BM_OK || markers_ == nullptr) {
         BM_LOG_ERROR("Allocate HWTS markers failed, deviceId:" << deviceId_ << " ret:" << ret);
@@ -315,7 +342,8 @@ Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
     const auto start = Clock::now();
     const auto deadline = start + std::chrono::seconds(5);
     do {
-        auto ret = CopyDevice(AddressOf(&value), AddressOf(markers_) + 2 * MARKER_STRIDE, sizeof(value), false);
+        const auto marker = AddressOf(markers_) + MARKER_VALUES * MARKER_STRIDE;
+        auto ret = CopyDevice(AddressOf(&value), marker, sizeof(value), false);
         if (ret != BM_OK) {
             return ret;
         }
@@ -333,30 +361,43 @@ Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
 
 Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch, bool async) noexcept
 {
+    const bool pipeline = async && batch.pipeline;
+    if (queuedGroups_ != 0 && (!pipeline || queuedGroups_ >= MAX_QUEUED_GROUPS || pendingRoute_ != batch.route)) {
+        auto ret = FinishPending();
+        if (ret != BM_OK) {
+            return ret;
+        }
+    }
     if (batch.count == 0) {
         return BM_OK;
     }
-    // 提交或等待失败时，不能重放拷贝，也不能复用可能尚在执行的标记。
-    failed_ = true;
+    // 只有保留槽位失败时可以换流重试，提交后的错误不能重放。
     auto ret = SubmitCopy(batch);
     if (ret == DlHalApi::HWTS_NO_SLOTS) {
-        // 上一组已完成，队尾连续槽位不足时换流，整组仍未提交。
+        // 本组尚未提交。换流前必须等旧队列上的所有任务完成。
         BM_LOG_DEBUG("HWTS queue full, deviceId:" << deviceId_ << " sqId:" << sqId_);
-        if (CloseQueue() != BM_OK) {
+        if (FinishPending() != BM_OK || CloseQueue() != BM_OK) {
+            failed_ = true;
             return BM_ERROR;
         }
         ret = SubmitCopy(batch);
         if (ret == DlHalApi::HWTS_NO_SLOTS) {
+            failed_ = true;
             BM_LOG_ERROR("No HWTS slots on new queue, deviceId:" << deviceId_ << " sqId:" << sqId_);
             return BM_ERROR;
         }
     }
     if (ret == BM_OK) {
-        // 只允许最后一组延后等待。下次提交、显式等待和释放地址前都会检查该标记。
+        // 同一队列按序执行，等待最后一个标记即可覆盖此前提交的各组。
+        if (pipeline) {
+            ++queuedGroups_;
+        }
         pendingRoute_ = batch.route;
         pendingBytes_ = batch.measure ? batch.bytes : 0;
         pending_ = Pending::HWTS;
         ret = async ? BM_OK : FinishPending();
+    } else {
+        (void)FinishPending();
     }
     failed_ = ret != BM_OK;
     BM_LOG_DEBUG("310P HWTS deviceId:" << deviceId_ << " sqId:" << sqId_ << " count:" << batch.count
@@ -371,16 +412,20 @@ Result HwtsSdmaEngine::SubmitCopy(HwtsBatch &batch) noexcept
     if (stream_ == nullptr && OpenQueue() != BM_OK) {
         return BM_ERROR;
     }
-    expected_ ^= 1;
+    const auto next = (expected_ + 1) % MARKER_VALUES;
     for (uint32_t i = 0; i <= batch.count; ++i) {
         batch.commands[i].stream = static_cast<uint16_t>(streamId_);
         batch.commands[i].task = taskId_++;
     }
     auto &marker = batch.commands[batch.count];
-    marker.src = AddressOf(markers_) + expected_ * MARKER_STRIDE;
-    marker.dst = AddressOf(markers_) + 2 * MARKER_STRIDE;
+    marker.src = AddressOf(markers_) + next * MARKER_STRIDE;
+    marker.dst = AddressOf(markers_) + MARKER_VALUES * MARKER_STRIDE;
     marker.length = sizeof(expected_);
-    return DlHalApi::SubmitHwts(deviceId_, sqId_, batch.commands, (batch.count + 1) * sizeof(HwtsMemcpy));
+    auto ret = DlHalApi::SubmitHwts(deviceId_, sqId_, batch.commands, (batch.count + 1) * sizeof(HwtsMemcpy));
+    if (ret == BM_OK) {
+        expected_ = next;
+    }
+    return ret;
 }
 
 Result HwtsSdmaEngine::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool async) noexcept
@@ -431,7 +476,8 @@ Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool async) no
 Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
                                HwtsBatch *batch, HostBatch &host) noexcept
 {
-    auto ret = FinishPending();
+    const bool asyncG2G = async && batch != nullptr && direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
+    auto ret = asyncG2G && queuedGroups_ != 0 ? BM_OK : FinishPending();
     if (ret != BM_OK) {
         return ret;
     }
@@ -453,10 +499,10 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
     const bool crossCard = src.crossCard || dst.crossCard;
     const bool direct = batch != nullptr && valid && src.mapped && dst.mapped && params.dataSize <= UINT32_MAX &&
                         !(crossCard && UseStaging(route));
-    // 中转、无效项和分组边界前先完成前面的命令，保持原有的执行顺序和失败语义。
-    if (batch != nullptr && (!direct || batch->count == DlHalApi::HWTS_MAX_COMMANDS - 1 ||
-                             batch->bytes + params.dataSize > UINT32_MAX)) {
-        ret = FlushHwts(*batch);
+    // 分组边界可连续提交。中转或返回参数错误前必须等已提交的命令完成。
+    if (batch != nullptr &&
+        (!direct || batch->count == DlHalApi::HWTS_MAX_COMMANDS - 1 || batch->bytes + params.dataSize > UINT32_MAX)) {
+        ret = FlushHwts(*batch, direct && asyncG2G && batch->pipeline);
         if (ret != BM_OK) {
             return ret;
         }
@@ -467,7 +513,7 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
         return BM_INVALID_PARAM;
     }
     if (direct) {
-        batch->Append(params, route, crossCard);
+        batch->Append(params, src, dst, asyncG2G && !crossCard && src.rank != dst.rank);
         return BM_OK;
     }
     if (srcType == HVM_DVA && destType == HVM_DVA) {

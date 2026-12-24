@@ -46,6 +46,9 @@ private:
     };
     struct HwtsBatch;
     struct HostBatch;
+    static constexpr uint32_t MAX_QUEUED_GROUPS = 8;
+    static constexpr uint32_t MARKER_VALUES = MAX_QUEUED_GROUPS + 1;
+    static constexpr size_t MARKER_STRIDE = 64;
     Result SubmitCopy(HwtsBatch &batch) noexcept;
     Result FlushHwts(HwtsBatch &batch, bool async = false) noexcept;
     bool UseStaging(Route route) const noexcept;
@@ -64,6 +67,7 @@ private:
     bool inited_{false};
     enum class Pending { NONE, HAL, HWTS };
     Pending pending_{Pending::NONE};
+    uint32_t queuedGroups_{0};
     uint64_t copyFd_{0};
     // 同一发起设备访问两个 rank 时，读和写的速率可能完全不同。
     std::map<Route, RouteState> routes_;
