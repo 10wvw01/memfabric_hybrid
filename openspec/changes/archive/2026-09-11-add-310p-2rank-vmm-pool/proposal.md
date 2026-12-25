@@ -14,7 +14,7 @@ Atlas 300I Duo（Ascend 310P3，单卡双 die）此前无法通过 hybm 建 HBM 
 - `ClassifyAddressMask`：已登记的本地池内地址返回 LOCAL|GLOBAL 双位（对齐 reservedMap_ 分支语义，对 910B 行为等价）
 - `MemSegment::InitDeviceInfo` 对 310P 不支持的 SDID/SERVER_ID 查询容忍降级（无效值 + WARN，可达性改由段映射状态判定）
 - 新增 `HostDataOpAclMemcpy` 拷贝算子（占 compose `sdmaDataOperator_` 槽位）：D2D 走 `aclrtMemcpyAsync` + SynchronizeStream，H2D/D2H 走同步 `aclrtMemcpy`，不支持方向返回 BM_INVALID_PARAM
-- 新增 example `examples/memory_pool/01_basic/07_310p_die_pair_pool/`（C++/Python 双语言，双进程双 die 双池端到端校验）
+- 新增 example `examples/memory_pool/01_basic/07_single_entity_dual_pool/`（C++/Python 双语言，双进程双 die 双池端到端校验）
 - 修复 `ReleaseSliceMemory` use-after-free（ASAN 检出：入参为 map 内 shared_ptr 引用，erase 后悬空）
 
 ## Capabilities
@@ -30,7 +30,7 @@ Atlas 300I Duo（Ascend 310P3，单卡双 die）此前无法通过 hybm 建 HBM 
 
 ## Impact
 
-- **代码**：`src/hybm/csrc/common/hybm_define.h`、`src/hybm/csrc/mm/`（hybm_acl_vmm_segment 新文件、hybm_mem_segment、hybm_va_manager）、`src/hybm/csrc/under_api/dl_acl_api.h/.cpp`、`src/hybm/csrc/data_operation/host/`（hybm_data_op_acl_memcpy 新文件、compose/factory 接入）、`test/ut/`（4 个新/改测试套件 + acl_stub）、`examples/memory_pool/01_basic/07_310p_die_pair_pool/`
+- **代码**：`src/hybm/csrc/common/hybm_define.h`、`src/hybm/csrc/mm/`（hybm_acl_vmm_segment 新文件、hybm_mem_segment、hybm_va_manager）、`src/hybm/csrc/under_api/dl_acl_api.h/.cpp`、`src/hybm/csrc/data_operation/host/`（hybm_data_op_acl_memcpy 新文件、compose/factory 接入）、`test/ut/`（4 个新/改测试套件 + acl_stub）、`examples/memory_pool/01_basic/07_single_entity_dual_pool/`
 - **兼容性**：910B/910C/950 行为零变化（符号 OPTIONAL 加载、SOC 分派隔离、ClassifyAddressMask 双位与 reservedMap_ 分支语义一致、QueryDeviceInfoSocTolerant 仅 310P 触发降级）
 - **依赖**：libascendcl.so 导出的 `aclrt*` VMM 公开符号；驱动 Innerversion C10+（GVA V4 窗口）
 - **已知限制**（登记为 V2 TODO，见开发计划第九节）：export 关闭 PID 白名单校验（V2 恢复）、设备信息查询依赖 rt 内部符号（V2 改公开 API）、算子全方向等效同步（V2 真异步）

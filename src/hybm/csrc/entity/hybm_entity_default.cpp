@@ -1349,9 +1349,6 @@ Result MemEntityDefault::InitHbmSegment()
     if (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_DEVICE_UBOE)) {
         segmentOptions.shared = false;
     }
-    segmentOptions.allowCrossCardPair = options_.scene == HYBM_SCENE_DEFAULT &&
-                                        options_.bmType == HYBM_TYPE_HOST_INITIATE &&
-                                        segmentOptions.dataOpType == HYBM_DOP_TYPE_SDMA;
     hbmSegment_ = MemSegment::Create(segmentOptions, id_);
     if (hbmSegment_ == nullptr) {
         BM_LOG_ERROR("Failed to create hbm segment");

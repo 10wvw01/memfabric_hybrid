@@ -9,6 +9,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -86,7 +87,20 @@ void *hybm_alloc_vmm_buffer(uint32_t device, uint32_t world, size_t size)
         return NULL;
     }
     auto real_alloc = reinterpret_cast<decltype(&hybm_alloc_vmm_buffer)>(dlsym(RTLD_NEXT, "hybm_alloc_vmm_buffer"));
-    return real_alloc(device, world, size);
+    void *buffer = real_alloc(device, world, size);
+    if (!ShouldFail("different_va")) {
+        return buffer;
+    }
+    // 两个进程可能恰好拿到相同地址。保留首个分配直到 rank 1 得到另一个有效地址。
+    void *first = buffer;
+    PMPI_Bcast(&first, sizeof(first), MPI_BYTE, 0, MPI_COMM_WORLD);
+    if (device == 1 && buffer && buffer == first) {
+        void *other = real_alloc(device, world, size);
+        auto real_free = reinterpret_cast<decltype(&hybm_free_vmm_buffer)>(dlsym(RTLD_NEXT, "hybm_free_vmm_buffer"));
+        real_free(buffer, size);
+        buffer = other;
+    }
+    return buffer;
 }
 
 int32_t smem_trans_register_mem(smem_trans_t handle, void *address, size_t size, uint32_t flags)
@@ -242,6 +256,11 @@ class TransFailureExitTest(unittest.TestCase):
 
     def test_create_failure(self):
         self.run_case("create", 1)
+
+    def test_different_device_addresses(self):
+        output = self.run_case("different_va", -1, expected=0)
+        addresses = re.findall(r"\bregister_mem OK addr:(0x[0-9a-fA-F]+)", output)
+        self.assertEqual(len(set(addresses)), 2, output)
 
     def test_allocation_failure(self):
         self.run_case("alloc", 0)

@@ -171,6 +171,9 @@ typedef struct {
 
 #define HYBM_API __attribute__((visibility("default")))
 
+// BM 预检与 VMM 导出必须使用同一个物理设备号，可见设备的逻辑编号可能重排。
+HYBM_API int32_t HybmGetPhysicalDeviceId() noexcept;
+
 #define DL_LOAD_SYM(TARGET_FUNC_VAR, TARGET_FUNC_TYPE, FILE_HANDLE, SYMBOL_NAME)                        \
     do {                                                                                                \
         TARGET_FUNC_VAR = (TARGET_FUNC_TYPE)dlsym(FILE_HANDLE, SYMBOL_NAME);                            \

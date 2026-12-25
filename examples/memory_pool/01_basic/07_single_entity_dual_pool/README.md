@@ -1,4 +1,4 @@
-# 07_310p_die_pair_pool：310P Duo 单卡双 die 2-rank HBM+DRAM 双池
+# 07_single_entity_dual_pool：310P Duo 单卡双 die 2-rank HBM+DRAM 双池
 
 ## 场景
 
@@ -18,9 +18,9 @@ Atlas 300I Duo（Ascend310P3）上，两个 rank 分别使用同一张卡的两�
 3. 等双方都入组后，在同一句柄上分别查询本端和对端的 DEVICE、HOST 地址，执行下表中的校验。
 4. 等两端都完成读回，每个 rank 销毁一次句柄，最后反初始化 BM。
 
-310P 在实体内部按全局端的内存类型选择搬运算子。DRAM 使用同机共享映射，
-要求初始容量等于最大容量，各 rank 容量相同。不支持 56 位 GVA、外部 DRAM fd、DRAM 扩容或自定义标签路由。
-保留默认的 56 位 GVA 关闭设置。调用者无需组合协议位。只创建 DRAM 池时使用 `HOST_SHM`。
+本例为两个段各分配 32 MiB，初始容量与最大容量相等。若要演示扩容，可以在创建双池时给两个段预留上限，
+各 rank 使用相同的容量上限，再按内存类型分别扩容。独立的 `HOST_SHM` 池仍使用固定容量。
+双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。调用者无需组合协议位。
 
 ## 必要条件
 
@@ -47,8 +47,8 @@ C++ 各阶段应输出 `mismatch=0`，Python 两端应输出 `phases ok`，所�
 ```bash
 # 在仓库根目录执行，先安装包含 310P 支持的 memfabric_hybrid wheel 和 torch
 export ASCEND_RT_VISIBLE_DEVICES=0,1  # 按实际情况选择同卡的两个空闲 die
-python3 examples/memory_pool/01_basic/07_310p_die_pair_pool/07_310p_die_pair_pool.py
-# 期望输出 "07_310p_die_pair_pool ok"
+python3 examples/memory_pool/01_basic/07_single_entity_dual_pool/07_single_entity_dual_pool.py
+# 期望输出 "07_single_entity_dual_pool ok"
 ```
 
 ## 运行 C++
@@ -60,8 +60,8 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1
 cmake -S . -B build -DXPU_TYPE=NPU -DBUILD_PYTHON=OFF
 cmake --build build -j8
 export LD_LIBRARY_PATH="$PWD/build/src/smem/csrc:$PWD/build/src/hybm/csrc:$LD_LIBRARY_PATH"
-example=examples/memory_pool/01_basic/07_310p_die_pair_pool
-g++ -std=c++17 "$example/07_310p_die_pair_pool.cpp" -o build/run07 \
+example=examples/memory_pool/01_basic/07_single_entity_dual_pool
+g++ -std=c++17 "$example/07_single_entity_dual_pool.cpp" -o build/run07 \
     -Isrc/smem/include/host -Isrc/hybm/include -Lbuild/src/smem/csrc -lmf_smem
 build/run07 0 & rank0=$!
 build/run07 1 & rank1=$!

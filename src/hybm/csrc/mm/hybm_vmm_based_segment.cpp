@@ -16,6 +16,7 @@
 
 #include "hybm_ex_info_transfer.h"
 #include "hybm_vmm_based_segment.h"
+#include "hybm_device_topology.h"
 #include "dl_acl_api.h"
 #include "hybm_types.h"
 #include "hybm_va_manager.h"
@@ -555,29 +556,9 @@ Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info
 
 Result HybmVmmBasedSegment::Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept
 {
-    if (options_.rankCnt != 2 && options_.rankCnt != 4) {
-        return BM_OK;
-    }
-    std::set<uint32_t> devices;
-    std::map<uint32_t, uint32_t> cardRanks;
-    for (const auto &[rank, device] : rankDevices) {
-        if (!devices.insert(device).second) {
-            BM_LOG_ERROR("310P不同rank要求不同die rank:" << rank << " devicePhyId:" << device);
-            return BM_NOT_SUPPORTED;
-        }
-        ++cardRanks[PhysicalCardId(device)];
-    }
-    // 增量导入允许暂时缺少rank，完整组必须由每卡两个不同die组成。
-    // 两个 rank 可以使用跨卡 P2P_DDR，普通 DDR 仍由 Validate310PSharing 限制为同卡。
-    if (options_.rankCnt == 2 && options_.allowCrossCardPair) {
-        return BM_OK;
-    }
-    const auto expectedCards = options_.rankCnt / 2;
-    if (cardRanks.size() > expectedCards ||
-        (rankDevices.size() == options_.rankCnt && cardRanks.size() != expectedCards)) {
-        BM_LOG_ERROR("310P拓扑要求每张卡使用两个die rankCnt:" << options_.rankCnt << " ranks:" << rankDevices.size()
-                                                              << " cards:" << cardRanks.size()
-                                                              << " local_phy:" << devicePhyId_);
+    if (!IsValidDiePairTopology(options_.rankCnt, rankDevices)) {
+        BM_LOG_ERROR("310P拓扑要求每张卡使用两个不同的die rankCnt:" << options_.rankCnt
+                     << " ranks:" << rankDevices.size() << " local_phy:" << devicePhyId_);
         return BM_NOT_SUPPORTED;
     }
     return BM_OK;

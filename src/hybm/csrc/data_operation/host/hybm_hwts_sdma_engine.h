@@ -10,8 +10,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#ifndef MF_HYBM_SDMA_310P_H
-#define MF_HYBM_SDMA_310P_H
+#ifndef MF_HYBM_HWTS_SDMA_ENGINE_H
+#define MF_HYBM_HWTS_SDMA_ENGINE_H
 
 #include <memory>
 #include <mutex>
@@ -78,4 +78,4 @@ private:
 } // namespace mf
 } // namespace ock
 
-#endif // MF_HYBM_SDMA_310P_H
+#endif // MF_HYBM_HWTS_SDMA_ENGINE_H

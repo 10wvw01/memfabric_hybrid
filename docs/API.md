@@ -414,6 +414,8 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 双池支持全局 DRAM 与全局 HBM 之间的双向 G2G。共享 DRAM 映射为本进程的 Host 地址，设备端由 SDMA 算子访问。
 双池可分别扩容 HBM 和 DRAM。各 rank 须使用相同的容量上限，拷贝范围须完整落在已映射的单个切片内。
 独立 HOST_SHM 池仍为固定容量。双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。
+纯 Host 池无需按物理卡配对。含 HBM 的池在 Join 前检查物理拓扑，TP2 要求同卡两个不同 die，
+TP4 要求两张卡各两个不同 die，跨卡共享还需支持 P2P_DDR。
 
 在 310P 上使用 SDMA 时，同卡与跨卡的 L2G、G2L、HBM 间 G2G（含批量）可通过 HWTS 直接搬运。
 要求全局地址已登记并完整映射、本地地址位于当前设备、单项长度不超过 `UINT32_MAX`，且驱动提供队列接口。

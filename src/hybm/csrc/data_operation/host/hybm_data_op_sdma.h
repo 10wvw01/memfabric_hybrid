@@ -14,7 +14,7 @@
 
 #include <optional>
 #include <unordered_map>
-#include "hybm_sdma_310p.h"
+#include "hybm_hwts_sdma_engine.h"
 #include "mf_rwlock.h"
 #include "hybm_data_operator.h"
 #include "hybm_stream.h"

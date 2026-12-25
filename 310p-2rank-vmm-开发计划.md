@@ -59,7 +59,7 @@ HAL 参数使用驱动逻辑设备号，保留设备可见列表重编号的支�
 
 > **历史状态：已完成并实机验收通过（3/3 轮稳定复跑全绿）**
 > - P0-P6 全部完成；实机裁决补充见下表 F16-F20
-> - 实机验收凭证：`examples/memory_pool/01_basic/07_310p_die_pair_pool/07_310p_die_pair_pool.cpp`
+> - 实机验收凭证：`examples/memory_pool/01_basic/07_single_entity_dual_pool/07_single_entity_dual_pool.cpp`
 >   （双 rank 双池三阶段 8MB 逐字校验 mismatch=0，干净销毁）
 > - **UT / example 复现命令见第八节（可直接复制执行）**；**V2 候选改进（PID 白名单恢复、公开 API 设备查询、算子真异步）见第九节 TODO**
 > - **开发流程踩坑记录与规范见附录（A1-A7）——构建/测试/验证前必读，防止复犯**
@@ -153,11 +153,11 @@ HAL 参数使用驱动逻辑设备号，保留设备可见列表重编号的支�
 
 ### P5 example + 实机验收
 
-1. `examples/memory_pool/01_basic/07_310p_die_pair_pool/`：
-   - `07_310p_die_pair_pool.py`：multiprocessing(spawn) 双进程（rank0=dev0、rank1=dev1，硬编码）；rank0 兼 store（cfg.start_store）；**两个池**：HBM 池 `bm.create2(local_hbm_size=1GB, data_op_type=SDMA)` + DRAM 池 `bm.create2(local_dram_size=512MB, data_op_type=HOST_SHM)`；校验流：HBM 池 H2G→G2G→G2H 往返逐字校验 + DRAM 池 host 往返；成功打印 `07_310p_die_pair_pool ok`
+1. `examples/memory_pool/01_basic/07_single_entity_dual_pool/`：
+   - `07_single_entity_dual_pool.py`：multiprocessing(spawn) 双进程（rank0=dev0、rank1=dev1，硬编码）；rank0 兼 store（cfg.start_store）；**两个池**：HBM 池 `bm.create2(local_hbm_size=1GB, data_op_type=SDMA)` + DRAM 池 `bm.create2(local_dram_size=512MB, data_op_type=HOST_SHM)`；校验流：HBM 池 H2G→G2G→G2H 往返逐字校验 + DRAM 池 host 往返；成功打印 `07_single_entity_dual_pool ok`
    - `README.md`：六段（场景/目标/使用能力/规模建议/必要条件/验收标准）+ 运行段
    - 不挂 run_all_examples.sh（310P 专用示例，避免影响 910B CI）
-2. 实机验收：`python3 07_310p_die_pair_pool.py` 通过；`npu-smi info` 确认无残留进程/占用
+2. 实机验收：`python3 07_single_entity_dual_pool.py` 通过；`npu-smi info` 确认无残留进程/占用
 
 ### P6 回归
 
@@ -234,7 +234,7 @@ done | tee /tmp/opencode/my_ut_all.log | sort | uniq -c | head -5; echo "===== �
 ```bash
 cd /home/t00842504/memfabric_hybrid/build && \
 g++ -std=c++17 -w -o /tmp/opencode/p5_e2e \
-  ../examples/memory_pool/01_basic/07_310p_die_pair_pool/07_310p_die_pair_pool.cpp \
+  ../examples/memory_pool/01_basic/07_single_entity_dual_pool/07_single_entity_dual_pool.cpp \
   -Wl,--start-group src/smem/csrc/libmf_smem.a src/hybm/csrc/libmf_hybm_core.a src/acc_links/csrc/libacc_tcp_net.a -Wl,--end-group \
   -I../src/hybm/include -I../src/smem/include/host -I../src/hybm/csrc/transport \
   -I../src/hybm/csrc -I../src/hybm/csrc/common -I../src/hybm/csrc/under_api -I../src/hybm/csrc/entity \

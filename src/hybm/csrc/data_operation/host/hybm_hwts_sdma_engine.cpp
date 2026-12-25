@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#include "hybm_sdma_310p.h"
+#include "hybm_hwts_sdma_engine.h"
 
 #include <algorithm>
 #include <chrono>
