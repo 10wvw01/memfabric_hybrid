@@ -5,14 +5,14 @@ export MEMFABRIC_HYBRID_HOME_PATH="$MIXFABRIC_SDK_OUT"
 export MEMFABRIC_HYBRID_EXTEND_LIB_PATH="$MIXFABRIC_SDK_OUT/hybm/lib64"
 export MF_SDMA_ORCH_DIR="$MIXFABRIC_SDK_OUT/hybm/aicpu_kernel"
 export LD_LIBRARY_PATH="$MIXFABRIC_SDK_OUT/smem/lib64:$MEMFABRIC_HYBRID_EXTEND_LIB_PATH:$MIXFABRIC_SDK_OUT/acc_links/lib64:${LD_LIBRARY_PATH:-}"
-_fused_vendor="$_fused_root/operator/build_out/_CPack_Packages/Linux/External/custom_opp_ubuntu_aarch64.run/packages/vendors/smem_mm_iar_310p3"
+_fused_vendor="$_fused_root/operator/build_out/_CPack_Packages/Linux/External/custom_opp_ubuntu_aarch64.run/packages/vendors/memfabric_fused_ops"
 if [[ ! -s "$_fused_vendor/op_api/lib/libcust_opapi.so" || ! -s "$MF_SDMA_ORCH_DIR/libmf_sdma_orch.so" ||
     ! -s "$MEMFABRIC_HYBRID_EXTEND_LIB_PATH/libmf_hybm_core.so" ]]; then
     echo "Build the MemFabric SDK and fused operators first" >&2
     return 1
 fi
 export ASCEND_CUSTOM_OPP_PATH="$_fused_vendor${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
-export PYTHONPATH="$_fused_root:$_fused_root/operator/xops:$_fused_root/benchmark${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$_fused_root:$_fused_root/operator/torch_extension:$_fused_root/benchmark${PYTHONPATH:+:$PYTHONPATH}"
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 export TASK_QUEUE_ENABLE=1 OMP_NUM_THREADS=1
 export HCCL_NPU_SOCKET_PORT_RANGE=auto HCCL_HOST_SOCKET_PORT_RANGE=auto

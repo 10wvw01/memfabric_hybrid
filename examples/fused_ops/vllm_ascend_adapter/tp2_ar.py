@@ -125,7 +125,7 @@ class TP2Reduce:
             self.comm = group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
             return
 
-        from xops_iar_310p3 import SmemSession
+        from memfabric_fused_ops import SmemSession
 
         dev = int(worker.local_rank)
         self.session = SmemSession(dev, self.rank, 2, store_url=options.get("store_url"), pool_bytes=POOL_BYTES)
@@ -220,7 +220,7 @@ class TP2Reduce:
             self.session.launch(src, w, b - a, out=y[a:b])
 
     def reduce_rows(self, routed, shared, gate, y, *, prepared=False, parts=None):
-        torch.ops.custom.memfabric_tail310p(routed, shared, gate, y, *self.args, parts or self.parts, prepared)
+        torch.ops.custom.memfabric_moe_all_reduce(routed, shared, gate, y, *self.args, parts or self.parts, prepared)
 
     def bind_moe(self, runner, index):
         shared = runner._shared_experts

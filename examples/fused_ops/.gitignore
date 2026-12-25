@@ -1,6 +1,6 @@
 /operator/build_out/
-/operator/xops/build/
-/operator/xops/**/*.so
+/operator/torch_extension/build/
+/operator/torch_extension/**/*.so
 /kernel_meta/
 /results/
 __pycache__/
@@ -8,4 +8,4 @@ __pycache__/
 !tests/
 !tests/*.py
 /fusion_result.json
-/operator/xops/*.egg-info/
+/operator/torch_extension/*.egg-info/

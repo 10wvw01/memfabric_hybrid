@@ -7,7 +7,7 @@ from datetime import timedelta
 import torch
 import torch.distributed as dist
 import torch_npu
-from xops_iar_310p3 import SmemSession
+from memfabric_fused_ops import SmemSession
 
 
 def endpoint():
@@ -45,7 +45,7 @@ def check(rank, devices, pg, store):
             ref = x + gate * shared
             dist.all_reduce(ref)
             result = torch.empty_like(x)
-            torch.ops.custom.memfabric_tail310p(
+            torch.ops.custom.memfabric_moe_all_reduce(
                 x, shared, gate, result, session.gva, session.symm, session.status.data_ptr(), rank, 8, False
             )
             torch.testing.assert_close(result, ref, atol=0, rtol=0)

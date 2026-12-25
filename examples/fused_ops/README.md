@@ -2,6 +2,17 @@
 
 本示例面向单机单卡双 die、TP=2、Qwen3.6-35B-A3B-w8a8 和 DFlash。固定比较 MatMul + HCCL、CANN MC² 和 MemFabric 三条投影路径。离线测试固定提交 10 条请求，在线测试用于补充观察调度和排队的影响。
 
+## 主方案的算子与接入目录
+
+| 算子 | Host 注册和分块参数 | 设备入口 |
+|---|---|---|
+| MatMul + AllReduce | [Host](operator/op_host/memfabric_matmul_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_matmul_all_reduce.cpp) |
+| MoE Mul + Add + AllReduce | [Host](operator/op_host/memfabric_moe_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_moe_all_reduce.cpp) |
+
+两个算子共用 [Python 扩展](operator/torch_extension/memfabric_fused_ops/) 和 [vLLM-Ascend 适配器](vllm_ascend_adapter/)。
+升级已有工作目录时，请从干净的构建目录重新执行下文的构建命令，并在新终端加载环境。
+直接调用扩展时使用 `from memfabric_fused_ops import SmemSession`。离线和在线测试参数保持不变。
+
 ## 三组对照使用相同的投影层
 
 | 命令参数 | 目标投影的执行方式 | MoE 和 Decode |
@@ -25,7 +36,7 @@
 - `operator/` 包含 Ascend C kernel、tiling、PyTorch 扩展和共享池会话。投影输入和输出均为 [M, 2048]，每端的 FP16 权重为 [2048, 2048]，MemFabric 使用 NZ，MC² 的二维接口使用 ND。模型预热后分别准备权重，避免在每次调用时重复转换。MemFabric 的 8 个 AICore 分成 4 对，每对计算 128 行，两个核各负责一半输出列。M 不超过 2048 时每两个行块组成一包，否则每四个行块组成一包。尾包按剩余行数发送。
 - 两端都将本地结果写入交替复用的对称源区及独立的输出张量。每包就绪后通知对端，确认本包两端都就绪后发起 GET ADD，将对端数据累加到本端输出。各核等待负责的请求完成，后续算子才可读取输出。MoE 尾部用核内 Vector 做乘加，默认分 8 组。两种算子均无需额外的独立 Vector 核。
 - `vllm_ascend_adapter/` 通过 `PrefillWorker` 在模型预热后安装适配，无需修改 vLLM-Ascend 源码。HCCL 对照使用同一个 Worker 选择设备，关闭融合。适配器按每条请求已计算的 token 数、prompt 长度和本步调度数定位连续 prompt。整步最多 4096 行，prompt 需为 1024 至 4096 行且按 64 行对齐。例如先有 8 行投机验证再有 1920 行 prompt，仅后 1920 行融合，前 8 行走原路径，结果按原顺序写回。纯 Decode、分散的 prompt、形状不满足要求或图捕获时沿用原路径。
-- `legacy/` 仅归档本地归约和独立 AIV 旧实现，沿用旧接口，默认构建不会加载它们。请勿把旧算子包加入当前环境。
+- [旧实现](legacy/) 仅保留算法源码，使用旧版 SDMA 接口，不参与构建。
 
 ## 构建 SDK 和算子
 

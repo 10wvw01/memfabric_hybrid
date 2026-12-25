@@ -35,7 +35,7 @@
                 },
                 "vendor_name": {
                     "type": "STRING",
-                    "value": "smem_mm_iar_310p3"
+                    "value": "memfabric_fused_ops"
                 },
                 "ASCEND_CANN_PACKAGE_PATH": {
                     "type": "PATH",

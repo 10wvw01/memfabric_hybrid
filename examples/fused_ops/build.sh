@@ -7,5 +7,5 @@ test -s "$MEMFABRIC_SDK_INC/smem_shm_aicore_base_sdma.h" || { echo "Missing SDK 
 cd operator
 cmake --preset=default -S . -B build_out
 cmake --build build_out --target binary package -j "${MF_BUILD_JOBS:-8}"
-cd xops
+cd torch_extension
 MAX_JOBS=${MAX_JOBS:-3} python3 setup.py build_ext --inplace

@@ -11,7 +11,7 @@ import torch
 import torch.distributed as dist
 import torch_npu
 from torch_npu.npu._format import Format
-from xops_iar_310p3 import SmemSession
+from memfabric_fused_ops import SmemSession
 
 REPEATS = 20
 CASES = ("hccl", "mc2", "fused")
