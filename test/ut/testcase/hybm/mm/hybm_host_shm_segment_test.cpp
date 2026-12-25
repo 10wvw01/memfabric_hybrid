@@ -25,6 +25,7 @@
 #undef protected
 
 #include "hybm_ex_info_transfer.h"
+#include "hybm_va_manager.h"
 
 using namespace ock::mf;
 
@@ -181,44 +182,54 @@ TEST_F(HybmHostShmSegmentTest, Import_ReturnsInvalidParamWhenMagicIsInvalid)
     EXPECT_EQ(segment.Import({exInfo}, nullptr), BM_INVALID_PARAM);
 }
 
-TEST_F(HybmHostShmSegmentTest, Import_DeduplicatesDuplicateRanksIntoImports)
+TEST_F(HybmHostShmSegmentTest, ImportPreservesSlicesRegardlessOfOrderAndCapacity)
 {
-    HybmHostShmSegment segment(MakeOptions(), 0);
+    constexpr uint64_t chunk = HYBM_LARGE_PAGE_SIZE;
+    constexpr uint64_t capacity = 2UL * chunk;
+    constexpr uint32_t peer = 0U;
+    ShmExportInfo info{};
+    info.rankId = peer;
+    info.size = chunk;
+    std::string first;
+    std::string second;
+    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, first), BM_OK);
+    info.mappingOffset = chunk;
+    info.sliceIndex = 1U;
+    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(info, second), BM_OK);
 
-    ShmExportInfo first{};
-    first.rankId = 0U;
-    first.sliceIndex = 1U;
-    first.mappingOffset = 128U;
-    first.size = HYBM_LARGE_PAGE_SIZE;
-    first.useHugetlbfs = false;
-
-    ShmExportInfo duplicate = first;
-    duplicate.sliceIndex = 2U;
-    duplicate.mappingOffset = 256U;
-    duplicate.useHugetlbfs = true;
-
-    ShmExportInfo second{};
-    second.rankId = 2U;
-    second.sliceIndex = 3U;
-    second.mappingOffset = 512U;
-    second.size = HYBM_LARGE_PAGE_SIZE;
-    second.useHugetlbfs = true;
-
-    std::string ex1;
-    std::string ex2;
-    std::string ex3;
-    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(first, ex1), BM_OK);
-    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(duplicate, ex2), BM_OK);
-    ASSERT_EQ(LiteralExInfoTranslater<ShmExportInfo>{}.Serialize(second, ex3), BM_OK);
-
-    ASSERT_EQ(segment.Import({ex1, ex2, ex3}, nullptr), BM_OK);
-    ASSERT_EQ(segment.imports_.size(), 2U);
-    EXPECT_EQ(segment.imports_[0].rankId, 0U);
-    EXPECT_EQ(segment.imports_[0].sliceIndex, 1U);
-    EXPECT_EQ(segment.imports_[1].rankId, 2U);
-    EXPECT_EQ(segment.imports_[1].sliceIndex, 3U);
-    EXPECT_EQ(segment.importedHugetlbfsFlags_.at(0U), false);
-    EXPECT_EQ(segment.importedHugetlbfsFlags_.at(2U), true);
+    auto &mgr = HybmVaManager::GetInstance();
+    for (const auto initial : {chunk, capacity}) {
+        auto options = MakeOptions(initial, 2U, 1U);
+        options.maxSize = capacity;
+        HybmHostShmSegment segment(options, 0);
+        const auto window = capacity * options.rankCnt;
+        auto *base = static_cast<uint8_t *>(mmap(nullptr, window, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        ASSERT_NE(base, MAP_FAILED);
+        segment.globalVirtualAddress_ = base;
+        segment.localVirtualBase_ = base + capacity;
+        segment.totalVirtualSize_ = window;
+        const auto addr = reinterpret_cast<uint64_t>(base);
+        for (bool reverse : {false, true}) {
+            const int fd = memfd_create("host_shm_import", MFD_CLOEXEC);
+            ASSERT_GE(fd, 0);
+            segment.importedShmFds_[peer] = fd;
+            ASSERT_EQ(ftruncate(fd, capacity), 0);
+            ASSERT_EQ(segment.Import({reverse ? second : first, reverse ? first : second, first}, nullptr), BM_OK);
+            ASSERT_EQ(segment.Mmap(), BM_OK);
+            for (const auto offset : {0UL, chunk}) {
+                auto [slice, found] = mgr.FindAllocByVa(addr + offset);
+                ASSERT_TRUE(found);
+                EXPECT_EQ(slice.base.va[HVM_HVA], addr + offset);
+                EXPECT_EQ(slice.base.size, chunk);
+                EXPECT_EQ(slice.RankId(), peer);
+            }
+            ASSERT_EQ(segment.RemoveImported({peer}), BM_OK);
+            EXPECT_FALSE(mgr.FindAllocByVa(addr).second);
+            EXPECT_FALSE(mgr.FindAllocByVa(addr + chunk).second);
+        }
+        ResetManualMemoryWindow(segment);
+        munmap(base, window);
+    }
 }
 
 TEST_F(HybmHostShmSegmentTest, ReleaseSliceMemory_CoversNullUnknownAndValid)

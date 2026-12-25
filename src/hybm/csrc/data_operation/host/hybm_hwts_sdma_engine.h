@@ -31,7 +31,6 @@ public:
     Result Submit(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                   const ExtOptions &options) noexcept;
     Result Wait() noexcept;
-    void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept;
 
 private:
     static bool Supports(hybm_data_copy_direction direction) noexcept;
@@ -42,6 +41,8 @@ private:
     using Route = std::pair<uint32_t, uint32_t>;
     struct HwtsBatch;
     struct HostBatch;
+    // 每次预留一组连续的 SQ 槽位，最后一项用于完成标记。
+    static constexpr uint32_t hwtsMaxCommands = 16;
     static constexpr uint32_t MAX_QUEUED_GROUPS = 8;
     static constexpr uint32_t MARKER_VALUES = MAX_QUEUED_GROUPS + 1;
     static constexpr size_t MARKER_STRIDE = 64;

@@ -148,7 +148,7 @@ protected:
 
     uint8_t local_[2 * COPY_BYTES]{};
     uint8_t peer_[2 * COPY_BYTES]{};
-    inline static uint64_t commands_[DlHalApi::HWTS_MAX_COMMANDS * 8]{};
+    inline static uint64_t commands_[HwtsSdmaEngine::hwtsMaxCommands * 8]{};
     inline static std::vector<uint32_t> submissions_;
     uint64_t markers_[COMPLETED + MARKER_WORDS]{};
     HostDataOpSDMA op_;
@@ -228,7 +228,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsCopiesMappedDataAndAdvancesMarker)
 TEST_F(HybmHwtsSdmaEngineTest, HwtsBatchSplitsAtCapacityAndPreservesDependencies)
 {
     InstallHwtsQueue();
-    constexpr uint32_t count = DlHalApi::HWTS_MAX_COMMANDS + 3;
+    constexpr uint32_t count = HwtsSdmaEngine::hwtsMaxCommands + 3;
     uint64_t data[count + 1]{73};
     const auto dva = reinterpret_cast<uint64_t>(data);
     auto &mgr = HybmVaManager::GetInstance();
@@ -242,7 +242,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsBatchSplitsAtCapacityAndPreservesDependencies
     }
     hybm_batch_copy_params batch{src, dst, sizes, count};
     ASSERT_EQ(op_.BatchDataCopy(batch, D2D, {}), BM_OK);
-    EXPECT_EQ(submissions_, (std::vector<uint32_t>{DlHalApi::HWTS_MAX_COMMANDS, 5}));
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{HwtsSdmaEngine::hwtsMaxCommands, 5}));
     EXPECT_EQ(data[count], data[0]);
     EXPECT_EQ(markers_[COMPLETED], 2U);
 }
@@ -392,23 +392,24 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsWaitFailureBlocksReplay)
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsRejectsPartialReservation)
 {
-    uint64_t commands[16]{};
-    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, 64), BM_INVALID_PARAM);
-    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, 129), BM_INVALID_PARAM);
-    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, (DlHalApi::HWTS_MAX_COMMANDS + 1) * 64), BM_INVALID_PARAM);
+    halSqMemGetInput in{};
+    in.cmdCount = 2U;
+    halSqMemGetOutput out{};
     DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *, halSqMemGetOutput *out) {
-        out->cmdCount = 1;
+        out->cmdCount = 1U;
+        out->cmdPtr = commands_;
         return 0;
     };
-    DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *) {
-        ADD_FAILURE() << "partial reservation must not be submitted";
-        return 0;
-    };
-    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, sizeof(commands)), BM_ERROR);
+    DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *) { return 0; };
+    EXPECT_EQ(DlHalApi::HalSqMemGet(DEVICE_ID, in, out), BM_ERROR);
     DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *, halSqMemGetOutput *) {
         return DlHalApi::HWTS_NO_SLOTS;
     };
-    EXPECT_EQ(DlHalApi::SubmitHwts(0, 0, commands, sizeof(commands)), DlHalApi::HWTS_NO_SLOTS);
+    EXPECT_EQ(DlHalApi::HalSqMemGet(DEVICE_ID, in, out), DlHalApi::HWTS_NO_SLOTS);
+    DlHalApi::pHalSqMsgSend = nullptr;
+    EXPECT_EQ(DlHalApi::HalSqMemGet(DEVICE_ID, in, out), BM_UNDER_API_UNLOAD);
+    halSqMsgInfo send{};
+    EXPECT_EQ(DlHalApi::HalSqMsgSend(DEVICE_ID, send), BM_UNDER_API_UNLOAD);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, MappedCrossCardD2DUsesHwtsAndMissingQueueUsesStaging)
@@ -485,7 +486,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsDefersLastMarkerAndDrainsBeforeNextCopy)
 TEST_F(HybmHwtsSdmaEngineTest, HwtsBlockingBatchesWaitOnlyAfterLastGroup)
 {
     InstallPeer();
-    constexpr uint32_t capacity = DlHalApi::HWTS_MAX_COMMANDS;
+    constexpr uint32_t capacity = HwtsSdmaEngine::hwtsMaxCommands;
     constexpr uint32_t count = 2U * (capacity - 1U) + 1U;
     void *src[count], *dst[count];
     uint64_t sizes[count];

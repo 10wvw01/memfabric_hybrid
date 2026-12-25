@@ -347,9 +347,6 @@ Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_di
 
 void HostDataOpSDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
 {
-    if (sdmaHwts_) {
-        return sdmaHwts_->TransformVa(src, dst, direction);
-    }
     uint64_t out;
     if (src != nullptr) {
         out = HybmVaManager::GetInstance().TransformVa(reinterpret_cast<uint64_t>(src), HVM_GVA, HVM_DVA);
@@ -374,11 +371,9 @@ Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 
 void HostDataOpSDMA::CleanUp() noexcept
 {
-    if (sdmaHwts_) {
-        (void)sdmaHwts_->Wait();
-        return;
+    if (!sdmaHwts_) {
+        HybmStreamManager::DestroyAllThreadHybmStream();
     }
-    HybmStreamManager::DestroyAllThreadHybmStream();
 }
 
 Result HostDataOpSDMA::CopyLH2GH(void *destVA, const void *srcVA, uint64_t length, void *stream) noexcept

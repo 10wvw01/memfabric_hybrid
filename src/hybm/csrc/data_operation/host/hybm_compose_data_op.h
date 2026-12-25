@@ -48,6 +48,11 @@ public:
                          const ExtOptions &options) noexcept override;
     Result QuantCopy(hybm_quant_copy_params &params) noexcept override;
     Result Wait(int32_t waitId) noexcept override;
+    Result WaitBeforeUnmap() noexcept override
+    {
+        return sdmaDataOperator_ ? sdmaDataOperator_->WaitBeforeUnmap() : BM_OK;
+    }
+
     void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept override
     {
         return;
@@ -55,7 +60,8 @@ public:
 
 private:
     using DataOperators = std::vector<std::pair<hybm_data_op_type, DataOperatorPtr>>;
-    DataOperators GetPrioritedDataOperators(const ExtOptions &options, hybm_data_copy_direction direction) noexcept;
+    uint32_t ResolveCopyOps(hybm_data_copy_direction &direction) const noexcept;
+    DataOperators GetPrioritedDataOperators(const ExtOptions &options, uint32_t allowedOps) noexcept;
     bool AllSupportSdma(const ExtOptions &options) noexcept;
 
 private:

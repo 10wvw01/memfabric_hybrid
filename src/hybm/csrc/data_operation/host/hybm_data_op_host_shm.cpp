@@ -67,17 +67,32 @@ Result HostDataOpHostShm::CopyHostToDevice(void *destVA, const void *srcVA, uint
     return DlHybridApi::Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_HOST_TO_DEVICE);
 }
 
+// 310P 共享内存使用同步拷贝，无法直接排入调用者的流。
+static Result WaitForExternalStream(const ExtOptions &options) noexcept
+{
+    if (options.stream == nullptr || DlAclApi::GetAscendSocType() != ASCEND_310P) {
+        return BM_OK;
+    }
+    auto ret = DlHybridApi::SynchronizeStream(options.stream);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("HostShm stream synchronization failed, stream:" << options.stream << " ret:" << ret);
+    }
+    return ret;
+}
+
 Result HostDataOpHostShm::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
-    (void)options;
     if (!IsSupportedDirection(direction)) {
         BM_LOG_ERROR("data copy invalid direction for host shm: " << direction);
         return BM_INVALID_PARAM;
     }
 
-    Result ret;
+    auto ret = WaitForExternalStream(options);
+    if (ret != BM_OK) {
+        return ret;
+    }
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:
         case HYBM_GLOBAL_HOST_TO_LOCAL_HOST:
@@ -187,12 +202,14 @@ Result HostDataOpHostShm::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
                                         const ExtOptions &options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
-    (void)options;
     if (!IsSupportedDirection(direction)) {
         BM_LOG_ERROR("batch data copy invalid direction for host shm: " << direction);
         return BM_INVALID_PARAM;
     }
-    Result ret;
+    auto ret = WaitForExternalStream(options);
+    if (ret != BM_OK) {
+        return ret;
+    }
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:
         case HYBM_GLOBAL_HOST_TO_LOCAL_HOST:

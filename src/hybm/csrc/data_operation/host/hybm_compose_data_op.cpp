@@ -16,19 +16,19 @@
 
 namespace ock {
 namespace mf {
-namespace {
-// 同机共享 DRAM 的 GVA 也是本进程 HVA。异构 G2G 可直接复用 H2G/G2H，保留设备端的拓扑信息。
-hybm_data_copy_direction ResolveDualDirection(hybm_data_copy_direction direction) noexcept
+// 仅双池需要按全局端的内存类型限制算子。共享 DRAM 的 GVA 可直接作为本地 HVA。
+uint32_t HostComposeDataOp::ResolveCopyOps(hybm_data_copy_direction &direction) const noexcept
 {
+    if (!IsLocalDualPool(options_)) {
+        return UINT32_MAX;
+    }
     if (direction == HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE) {
-        return HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
+        direction = HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
+    } else if (direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST) {
+        direction = HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
     }
-    if (direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST) {
-        return HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
-    }
-    return direction;
+    return HostDataOpHostShm::IsSupportedDirection(direction) ? HYBM_DOP_TYPE_HOST_SHM : HYBM_DOP_TYPE_SDMA;
 }
-} // namespace
 
 HostComposeDataOp::HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm,
                                      HybmEntityTagInfoPtr tag) noexcept
@@ -130,10 +130,8 @@ void HostComposeDataOp::UnInitialize() noexcept
 Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
-    if (IsLocalDualPool(options_)) {
-        direction = ResolveDualDirection(direction);
-    }
-    auto availableOps = GetPrioritedDataOperators(options, direction);
+    const auto allowedOps = ResolveCopyOps(direction);
+    auto availableOps = GetPrioritedDataOperators(options, allowedOps);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy from rank " << options.srcRankId << " to rank " << options.destRankId
                                             << " no data operator available");
@@ -164,11 +162,8 @@ Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_dire
 Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
-    if (IsLocalDualPool(options_)) {
-        direction = ResolveDualDirection(direction);
-    }
-    const bool hostShm = IsLocalDualPool(options_) && HostDataOpHostShm::IsSupportedDirection(direction);
-    if (!hostShm && AllSupportSdma(options)) {
+    const auto allowedOps = ResolveCopyOps(direction);
+    if ((allowedOps & HYBM_DOP_TYPE_SDMA) != 0 && AllSupportSdma(options)) {
         return sdmaDataOperator_->BatchDataCopy(params, direction, options);
     }
 
@@ -193,7 +188,7 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
         copyOptions.destRankId = p2pInfo.second;
         copyOptions.stream = options.stream;
         copyOptions.flags = options.flags;
-        auto availableOps = GetPrioritedDataOperators(copyOptions, direction);
+        auto availableOps = GetPrioritedDataOperators(copyOptions, allowedOps);
         if (availableOps.empty()) {
             BM_LOG_ERROR("batch data copy from rank " << options.srcRankId << " to rank " << options.destRankId
                                                       << " no data operator available");
@@ -217,10 +212,8 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
 Result HostComposeDataOp::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
-    if (IsLocalDualPool(options_)) {
-        direction = ResolveDualDirection(direction);
-    }
-    auto availableOps = GetPrioritedDataOperators(options, direction);
+    const auto allowedOps = ResolveCopyOps(direction);
+    auto availableOps = GetPrioritedDataOperators(options, allowedOps);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy async from rank " << options.srcRankId << " to rank " << options.destRankId
                                                   << " no data operator available");
@@ -281,14 +274,10 @@ bool HostComposeDataOp::AllSupportSdma(const ExtOptions &options) noexcept
 }
 
 HostComposeDataOp::DataOperators HostComposeDataOp::GetPrioritedDataOperators(
-    const ExtOptions &options, hybm_data_copy_direction direction) noexcept
+    const ExtOptions &options, uint32_t allowedOps) noexcept
 {
     HostComposeDataOp::DataOperators dataOperators;
-    auto opTypes = entityTagInfo_->GetRank2RankOpType(options.srcRankId, options.destRankId);
-    // 双池中同一对 rank 支持两种算子，按全局端的内存类型选择，禁止跨池回退。
-    if (IsLocalDualPool(options_)) {
-        opTypes &= HostDataOpHostShm::IsSupportedDirection(direction) ? HYBM_DOP_TYPE_HOST_SHM : HYBM_DOP_TYPE_SDMA;
-    }
+    auto opTypes = entityTagInfo_->GetRank2RankOpType(options.srcRankId, options.destRankId) & allowedOps;
     if (sdmaDataOperator_ != nullptr && (opTypes & static_cast<uint32_t>(HYBM_DOP_TYPE_SDMA)) != 0U) {
         dataOperators.emplace_back(HYBM_DOP_TYPE_SDMA, sdmaDataOperator_);
     }

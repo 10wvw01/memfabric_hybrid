@@ -69,7 +69,7 @@ struct DeviceEndpoint {
     uint64_t slice{0};
 };
 
-void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *device = nullptr) noexcept
+void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint &device) noexcept
 {
     const auto [info, found] = HybmVaManager::GetInstance().FindAllocByVa(addr);
     if (found) {
@@ -78,12 +78,10 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *
         if (info.base.va[type] == 0 || size > info.base.size - offset) {
             return nullptr;
         }
-        if (device != nullptr) {
-            device->mapped = info.base.memType == HYBM_MEM_TYPE_DEVICE;
-            device->rank = info.importedRankId == INVALID_RANK_ID ? info.localRankId : info.importedRankId;
-            device->crossCard = info.crossCard;
-            device->slice = info.base.va[HVM_GVA];
-        }
+        device.mapped = info.base.memType == HYBM_MEM_TYPE_DEVICE;
+        device.rank = info.RankId();
+        device.crossCard = info.crossCard;
+        device.slice = info.base.va[HVM_GVA];
         addr = info.base.va[type] + offset;
     }
     void *ptr = nullptr;
@@ -95,7 +93,7 @@ void *ResolveAddress(uint64_t addr, uint32_t type, size_t size, DeviceEndpoint *
 
 // 每组保留一个完成标记槽位。
 struct HwtsSdmaEngine::HwtsBatch {
-    HwtsMemcpy commands[DlHalApi::HWTS_MAX_COMMANDS]{};
+    HwtsMemcpy commands[hwtsMaxCommands]{};
     uint32_t count{0};
     uint64_t bytes{0};
     Route route{};
@@ -261,16 +259,6 @@ Result HwtsSdmaEngine::Wait() noexcept
     return FinishPending();
 }
 
-void HwtsSdmaEngine::TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept
-{
-    if (!Supports(direction)) {
-        BM_LOG_ERROR("Invalid copy direction:" << direction << " rankId:" << rankId_);
-        return;
-    }
-    src = ResolveAddress(AddressOf(src), direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE ? HVM_HVA : HVM_DVA, 1);
-    dst = ResolveAddress(AddressOf(dst), direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA, 1);
-}
-
 Result HwtsSdmaEngine::OpenQueue() noexcept
 {
     deviceId_ = HybmGetInitedLogicDeviceId();
@@ -388,7 +376,21 @@ Result HwtsSdmaEngine::SubmitCopy(HwtsBatch &batch) noexcept
     marker.src = AddressOf(markers_) + next * MARKER_STRIDE;
     marker.dst = AddressOf(markers_) + MARKER_VALUES * MARKER_STRIDE;
     marker.length = sizeof(expected_);
-    auto ret = DlHalApi::SubmitHwts(deviceId_, sqId_, batch.commands, (batch.count + 1) * sizeof(HwtsMemcpy));
+    halSqMemGetInput in{};
+    in.type = DRV_NORMAL_TYPE;
+    in.sqId = sqId_;
+    in.cmdCount = batch.count + 1;
+    halSqMemGetOutput out{};
+    auto ret = DlHalApi::HalSqMemGet(deviceId_, in, out);
+    if (ret != BM_OK) {
+        return ret;
+    }
+    std::memcpy(const_cast<void *>(out.cmdPtr), batch.commands, in.cmdCount * sizeof(HwtsMemcpy));
+    halSqMsgInfo send{};
+    send.type = in.type;
+    send.sqId = sqId_;
+    send.cmdCount = in.cmdCount;
+    ret = DlHalApi::HalSqMsgSend(deviceId_, send);
     if (ret == BM_OK) {
         expected_ = next;
     }
@@ -460,14 +462,14 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
     const auto srcGva = AddressOf(params.src);
     const auto dstGva = AddressOf(params.dest);
     const auto srcType = direction == HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE ? HVM_HVA : HVM_DVA;
-    params.src = ResolveAddress(srcGva, srcType, params.dataSize, &src);
+    params.src = ResolveAddress(srcGva, srcType, params.dataSize, src);
     const auto destType = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA;
-    params.dest = ResolveAddress(dstGva, destType, params.dataSize, &dst);
+    params.dest = ResolveAddress(dstGva, destType, params.dataSize, dst);
     const bool valid = params.src != nullptr && params.dest != nullptr && params.dataSize != 0;
     const bool direct = batch != nullptr && valid && src.mapped && dst.mapped && params.dataSize <= UINT32_MAX;
     // 分组边界可连续提交。中转或返回参数错误前必须等已提交的命令完成。
     if (batch != nullptr &&
-        (!direct || batch->count == DlHalApi::HWTS_MAX_COMMANDS - 1 || batch->bytes + params.dataSize > UINT32_MAX)) {
+        (!direct || batch->count == hwtsMaxCommands - 1 || batch->bytes + params.dataSize > UINT32_MAX)) {
         ret = FlushHwts(*batch, direct && batch->pipeline);
         if (ret != BM_OK) {
             return ret;

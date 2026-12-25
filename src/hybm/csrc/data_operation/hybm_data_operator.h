@@ -83,6 +83,12 @@ public:
                                    << localSpaceSize_[type] << ", rankCnt:" << rankCount_[type]);
     };
 
+    // 持有异步拷贝句柄的算子必须在解除地址映射前完成等待，并向调用者返回错误。
+    virtual Result WaitBeforeUnmap() noexcept
+    {
+        return BM_OK;
+    }
+
     virtual void CleanUp() noexcept
     {
         BM_LOG_DEBUG("DataOperator not support");

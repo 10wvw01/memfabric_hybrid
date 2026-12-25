@@ -93,36 +93,33 @@ HalMemCpyAsyncFunc DlHalApi::pHalMemCpyAsync = nullptr;
 HalMemCpyAsyncWaitFinishFunc DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
 drvMemGetAttributeFunc DlHalApi::pDrvMemGetAttribute = nullptr;
 
-Result DlHalApi::SubmitHwts(uint32_t deviceId, uint32_t sqId, const void *commands, size_t bytes) noexcept
+Result DlHalApi::HalSqMemGet(uint32_t deviceId, halSqMemGetInput &in, halSqMemGetOutput &out) noexcept
 {
-    constexpr size_t slotSize = 64;
-    if (!HasHwtsQueue() || commands == nullptr || bytes % slotSize != 0 || bytes < 2 * slotSize ||
-        bytes > HWTS_MAX_COMMANDS * slotSize) {
-        BM_LOG_ERROR("Invalid HWTS submission, deviceId:" << deviceId << " sqId:" << sqId << " bytes:" << bytes);
-        return BM_INVALID_PARAM;
+    if (!HasHwtsQueue()) {
+        BM_LOG_ERROR("HWTS queue API unavailable, deviceId:" << deviceId << " sqId:" << in.sqId);
+        return BM_UNDER_API_UNLOAD;
     }
-    halSqMemGetInput in{};
-    in.type = DRV_NORMAL_TYPE;
-    in.sqId = sqId;
-    in.cmdCount = static_cast<uint32_t>(bytes / slotSize);
-    halSqMemGetOutput out{};
     auto ret = pHalSqMemGet(deviceId, &in, &out);
     if (ret == HWTS_NO_SLOTS) {
         return HWTS_NO_SLOTS;
     }
     if (ret != 0 || out.cmdPtr == nullptr || out.cmdCount != in.cmdCount) {
-        BM_LOG_ERROR("halSqMemGet failed, deviceId:" << deviceId << " sqId:" << sqId
+        BM_LOG_ERROR("halSqMemGet failed, deviceId:" << deviceId << " sqId:" << in.sqId << " requested:" << in.cmdCount
                                                     << " count:" << out.cmdCount << " ret:" << ret);
         return BM_ERROR;
     }
-    std::memcpy(const_cast<void *>(out.cmdPtr), commands, bytes);
-    halSqMsgInfo send{};
-    send.type = in.type;
-    send.sqId = sqId;
-    send.cmdCount = in.cmdCount;
-    ret = pHalSqMsgSend(deviceId, &send);
+    return BM_OK;
+}
+
+Result DlHalApi::HalSqMsgSend(uint32_t deviceId, halSqMsgInfo &send) noexcept
+{
+    if (pHalSqMsgSend == nullptr) {
+        BM_LOG_ERROR("halSqMsgSend unavailable, deviceId:" << deviceId << " sqId:" << send.sqId);
+        return BM_UNDER_API_UNLOAD;
+    }
+    auto ret = pHalSqMsgSend(deviceId, &send);
     if (ret != 0) {
-        BM_LOG_ERROR("halSqMsgSend failed, deviceId:" << deviceId << " sqId:" << sqId << " ret:" << ret);
+        BM_LOG_ERROR("halSqMsgSend failed, deviceId:" << deviceId << " sqId:" << send.sqId << " ret:" << ret);
         return BM_ERROR;
     }
     return BM_OK;

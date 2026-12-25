@@ -14,7 +14,6 @@
 
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "hybm_mem_segment.h"
@@ -90,7 +89,8 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::unordered_map<uint32_t, std::vector<uint64_t>> remoteEnds_;
+    // 每个 rank 独立记录切片的文件偏移和长度，导入可以乱序或重复。
+    std::unordered_map<uint32_t, std::map<uint64_t, uint64_t>> remoteSlices_;
     std::unordered_map<uint32_t, int> importedShmFds_;
     std::unordered_map<uint32_t, bool> importedHugetlbfsFlags_;
     int localShmFd_{-1};

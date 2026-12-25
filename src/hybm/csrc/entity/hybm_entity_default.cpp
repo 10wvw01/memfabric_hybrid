@@ -191,14 +191,9 @@ int32_t MemEntityDefault::ReserveMemorySpace() noexcept
     return BM_OK;
 }
 
-// HAL 拷贝句柄可能仍在使用本地分片或导入地址，解除映射前先等提交的任务完成。
-Result MemEntityDefault::WaitForHalCopies() noexcept
+Result MemEntityDefault::WaitBeforeUnmap() noexcept
 {
-    if (options_.bmType != HYBM_TYPE_HOST_INITIATE || dataOperator_ == nullptr ||
-        (options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) == 0 || DlAclApi::GetAscendSocType() != ASCEND_310P) {
-        return BM_OK;
-    }
-    return dataOperator_->Wait(0);
+    return dataOperator_ ? dataOperator_->WaitBeforeUnmap() : BM_OK;
 }
 
 int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
@@ -206,7 +201,7 @@ int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
     if (!initialized_) {
         return BM_OK;
     }
-    const auto waitRet = WaitForHalCopies();
+    const auto waitRet = WaitBeforeUnmap();
     if (waitRet != BM_OK) {
         return waitRet;
     }
@@ -381,7 +376,7 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
                      << slice << ", neither hbmSegment_ nor dramSegment_ owns it; VaManager entry may leak");
         return BM_OK;
     }
-    const auto waitRet = WaitForHalCopies();
+    const auto waitRet = WaitBeforeUnmap();
     if (waitRet != BM_OK) {
         return waitRet;
     }
@@ -812,7 +807,7 @@ void MemEntityDefault::Unmap() noexcept
         return;
     }
 
-    if (WaitForHalCopies() != BM_OK) {
+    if (WaitBeforeUnmap() != BM_OK) {
         return;
     }
     if (hbmSegment_ != nullptr) {
@@ -858,7 +853,7 @@ int32_t MemEntityDefault::RemoveImported(const std::vector<uint32_t> &ranks) noe
         return BM_NOT_INITIALIZED;
     }
 
-    const auto waitRet = WaitForHalCopies();
+    const auto waitRet = WaitBeforeUnmap();
     if (waitRet != BM_OK) {
         return waitRet;
     }
