@@ -11,13 +11,12 @@ export HCCL_INTRA_PCIE_ENABLE=1
 export HCCL_INTRA_ROCE_ENABLE=0
 LOG_DIR="${LOG_DIR:-$PWD/build/logs/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$LOG_DIR"
-export BLOCKS=1 CHUNKS=1
 bash build.sh
-backends="${BACKEND:-mf-doubling hccl}"
+backends="${BACKEND:-both}"
 if [[ "$backends" == both ]]; then
- backends="mf-doubling hccl"
+ backends="mf-signal hccl"
 elif [[ "$backends" == all ]]; then
- backends="mf-doubling hccl"
+ backends="mf-sync mf-nbi mf-signal mf-signal-nbi hccl"
 fi
 profile=()
 if [[ "${PROFILE:-0}" == 1 ]]; then
@@ -25,8 +24,8 @@ if [[ "${PROFILE:-0}" == 1 ]]; then
 fi
 for backend in $backends; do
  mkdir -p "$LOG_DIR/$backend"
- timeout --kill-after=10s "${TIMEOUT:-600}s" "${profile[@]}" build/full_input_exchange "$backend" "${DEVICE_BASE:-6}" \
+ timeout --kill-after=10s "${TIMEOUT:-600}s" "${profile[@]}" build/tp2_compare "$backend" "${DEVICE_BASE:-6}" \
   "$LOG_DIR/$backend" "${WARMUP:-10}" "${ROUNDS:-100}" "${STORE_URL:-tcp://127.0.0.1:18881}" \
   > "$LOG_DIR/$backend/launcher.log" 2>&1
 done
-python3 ../summarize.py "$LOG_DIR"
+python3 summarize.py "$LOG_DIR"

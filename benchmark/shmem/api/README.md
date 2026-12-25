@@ -16,7 +16,7 @@ AICPU 处理设备请求队列，测试全程只有 rank 0 的一个 AICore 发�
 每组预热 10 轮、采样 100 轮，逐轮检查完整目标数据或通知值。
 统计使用 rank 0 的计时样本，计算均值、P50、P95、P99、最大值。
 汇总前同时检查两端全部场景的校验记录和轮数。
-对应的 AllReduce 实现、时序图及 HCCL 基线见 [统一 AllReduce 基准](../shmem_310p_allreduce/README.md)。
+对应的 AllReduce 实现、时序图及 HCCL 基线见 [统一 AllReduce 基准](../allreduce/README.md)。
 
 ## 接口、场景和数据组织
 
@@ -114,7 +114,7 @@ sequenceDiagram
 
 ```bash
 bash script/build_and_pack_run.sh
-cd benchmark/shmem_310p_api
+cd benchmark/shmem/api
 DEVICE_BASE=0 WARMUP=10 ROUNDS=100 LOG_DIR=/path/to/logs bash run.sh
 ```
 
