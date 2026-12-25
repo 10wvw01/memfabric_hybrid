@@ -27,7 +27,6 @@ public:
 
     Result Initialize() noexcept;
     void UnInitialize() noexcept;
-    static bool Supports(hybm_data_copy_direction direction) noexcept;
     Result Submit(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options) noexcept;
     Result Submit(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                   const ExtOptions &options) noexcept;
@@ -35,6 +34,9 @@ public:
     void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept;
 
 private:
+    static bool Supports(hybm_data_copy_direction direction) noexcept;
+    Result SubmitBatch(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                       const ExtOptions &options) noexcept;
     Result OpenQueue() noexcept;
     Result CloseQueue() noexcept;
     using Route = std::pair<uint32_t, uint32_t>;

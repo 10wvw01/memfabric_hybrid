@@ -18,6 +18,7 @@
 #include <new>
 #include <thread>
 #include "dl_acl_api.h"
+#include "hybm_ptracer.h"
 #include "dl_hal_api.h"
 #include "dl_rt_api.h"
 #include "hybm_data_op.h"
@@ -279,7 +280,7 @@ Result HwtsSdmaEngine::OpenQueue() noexcept
     }
     if (ret == BM_OK) {
         // RtStreamSynchronize 首次调用时加载 Runtime，随后才能查询 SQ。
-        ret = DlRtApi::RtStreamSynchronize(static_cast<RtStreamHandle *>(stream_));
+        ret = DlRtApi::RtStreamSynchronize(stream_);
     }
     if (ret == BM_OK) {
         ret = DlRtApi::RtStreamGetSqid(stream_, &sqId_);
@@ -494,7 +495,7 @@ Result HwtsSdmaEngine::PrepareCopy(const ExtOptions &options) const noexcept
         return BM_OK;
     }
     // HAL 句柄不能加入外部流。先等流中已有任务结束，拷贝完成后再允许调用者提交后续任务。
-    auto ret = DlRtApi::RtStreamSynchronize(static_cast<RtStreamHandle *>(stream));
+    auto ret = DlRtApi::RtStreamSynchronize(stream);
     if (ret != BM_OK) {
         BM_LOG_ERROR("rtStreamSynchronize failed, rankId:" << rankId_ << " stream:" << stream << " ret:" << ret);
     }
@@ -505,12 +506,76 @@ Result HwtsSdmaEngine::Submit(hybm_copy_params &params, hybm_data_copy_direction
                               const ExtOptions &options) noexcept
 {
     hybm_batch_copy_params batch{&params.src, &params.dest, &params.dataSize, 1};
-    return Submit(batch, direction, options);
+    switch (direction) {
+        case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_LD_TO_GD);
+            auto ret = SubmitBatch(batch, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_LD_TO_GD, ret);
+            return ret;
+        }
+        case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LD);
+            auto ret = SubmitBatch(batch, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LD, ret);
+            return ret;
+        }
+        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_GD);
+            auto ret = SubmitBatch(batch, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_GD, ret);
+            return ret;
+        }
+        case HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_LH_TO_GD);
+            auto ret = SubmitBatch(batch, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_LH_TO_GD, ret);
+            return ret;
+        }
+        case HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_GD_TO_LH);
+            auto ret = SubmitBatch(batch, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_GD_TO_LH, ret);
+            return ret;
+        }
+        default:
+            return SubmitBatch(batch, direction, options);
+    }
 }
 
 Result HwtsSdmaEngine::Submit(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                               const ExtOptions &options) noexcept
 {
+    switch (direction) {
+        case HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_LD_TO_GD);
+            auto ret = SubmitBatch(params, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_BATCH_LD_TO_GD, ret);
+            return ret;
+        }
+        case HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_GD_TO_LD);
+            auto ret = SubmitBatch(params, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_BATCH_GD_TO_LD, ret);
+            return ret;
+        }
+        case HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE: {
+            TP_TRACE_BEGIN(TP_HYBM_SDMA_BATCH_G_TO_G);
+            auto ret = SubmitBatch(params, direction, options);
+            TP_TRACE_END(TP_HYBM_SDMA_BATCH_G_TO_G, ret);
+            return ret;
+        }
+        default:
+            return SubmitBatch(params, direction, options);
+    }
+}
+
+Result HwtsSdmaEngine::SubmitBatch(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
+                                   const ExtOptions &options) noexcept
+{
+    if (!Supports(direction)) {
+        BM_LOG_ERROR("Invalid HWTS copy direction:" << direction << " rankId:" << rankId_);
+        return BM_INVALID_PARAM;
+    }
     if (params.sources == nullptr || params.destinations == nullptr || params.dataSizes == nullptr ||
         params.batchSize == 0) {
         BM_LOG_ERROR("Invalid 310P SDMA batch, rankId:" << rankId_ << " batchSize:" << params.batchSize);

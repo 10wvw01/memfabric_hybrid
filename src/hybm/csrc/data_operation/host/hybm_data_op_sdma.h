@@ -52,23 +52,7 @@ private:
     void InitG2GStreamTask(StreamTask &task, void *destVA, const void *srcVA, size_t count) noexcept;
     void InitG2GStreamTaskV2(StreamTask &task, void *destVA, const void *srcVA, size_t count) noexcept;
     Result CopyG2G(void *destVA, const void *srcVA, size_t count, uint32_t flags, void *stream) noexcept;
-    Result ValidateDirection(hybm_data_copy_direction direction) const noexcept;
-    Result DispatchCopy(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options,
-                        bool async) noexcept;
-    Result CopyByDirection(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options,
-                           bool async) noexcept;
-    Result CopyGlobalHost(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options,
-                          bool async) noexcept;
-    Result CopyG2G(hybm_copy_params &params, hybm_data_copy_direction direction, const ExtOptions &options,
-                   bool async) noexcept;
-    Result CopyHostDevice(hybm_copy_params &params, hybm_data_copy_direction direction,
-                          const ExtOptions &options) noexcept;
-    Result BatchCopyG2G(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                        const ExtOptions &options) noexcept;
-    Result BatchCopyHostDevice(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                               const ExtOptions &options) noexcept;
-    Result BatchCopyByDirection(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
-                                const ExtOptions &options) noexcept;
+    Result BatchCopyG2G(hybm_batch_copy_params &params, const ExtOptions &options) noexcept;
 
     Result CopyG2GAsync(void *destVA, const void *srcVA, size_t count, uint32_t flags, void *stream) noexcept;
 
@@ -86,7 +70,7 @@ private:
     Result InnerWait(const ExtOptions &options, int32_t waitId) noexcept;
 
 private:
-    std::optional<HwtsSdmaEngine> sdma310p_;
+    std::optional<HwtsSdmaEngine> sdmaHwts_;
     bool inited_ = false;
 
     void *paramSpace_ = nullptr;

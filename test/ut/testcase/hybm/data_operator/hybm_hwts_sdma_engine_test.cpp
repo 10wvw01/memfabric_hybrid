@@ -73,15 +73,15 @@ protected:
         async_.flags = ASYNC_COPY_FLAG;
         get_ = DlHalApi::pHalSqMemGet;
         send_ = DlHalApi::pHalSqMsgSend;
-        op_.sdma310p_.emplace(LOCAL_RANK);
+        op_.sdmaHwts_.emplace(LOCAL_RANK);
         ASSERT_EQ(op_.Initialize(), BM_OK);
     }
 
     void TearDown() override
     {
-        if (op_.sdma310p_->markers_ == markers_) {
-            op_.sdma310p_->markers_ = nullptr;
-            op_.sdma310p_->stream_ = nullptr;
+        if (op_.sdmaHwts_->markers_ == markers_) {
+            op_.sdmaHwts_->markers_ = nullptr;
+            op_.sdmaHwts_->stream_ = nullptr;
         }
         op_.UnInitialize();
         auto &mgr = HybmVaManager::GetInstance();
@@ -112,8 +112,8 @@ protected:
         for (size_t i = 0; i < HwtsSdmaEngine::MARKER_VALUES; ++i) {
             markers_[i * MARKER_WORDS] = i;
         }
-        op_.sdma310p_->stream_ = markers_;
-        op_.sdma310p_->markers_ = markers_;
+        op_.sdmaHwts_->stream_ = markers_;
+        op_.sdmaHwts_->markers_ = markers_;
         DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *in, halSqMemGetOutput *out) {
             out->cmdCount = in->cmdCount;
             out->cmdPtr = commands_;
@@ -160,7 +160,7 @@ protected:
     HalSqMsgSendFunc send_{};
     HalMemCpyAsyncFunc submit_{};
     HalMemCpyAsyncWaitFinishFunc wait_{};
-    RtStreamSynchronizeFunc streamSync_{};
+    rtStreamSynchronizeFunc streamSync_{};
     aclrtMemcpyFunc copy_{};
     aclrtMemcpyAsyncFunc asyncCopy_{};
     aclrtSynchronizeStreamFunc sync_{};
@@ -172,16 +172,25 @@ TEST_F(HybmHwtsSdmaEngineTest, FactorySelectsSdmaFor310P)
     auto op = DataOperatorFactory::CreateSdmaDataOperator(LOCAL_RANK);
     auto sdma = dynamic_cast<HostDataOpSDMA *>(op.get());
     ASSERT_NE(sdma, nullptr);
-    EXPECT_TRUE(sdma->sdma310p_.has_value());
+    EXPECT_TRUE(sdma->sdmaHwts_.has_value());
 }
 
-TEST_F(HybmHwtsSdmaEngineTest, FactoryKeepsSdmaFor910B)
+TEST_F(HybmHwtsSdmaEngineTest, OtherSocTypesKeepSdmaBatchBehavior)
 {
-    MOCKER(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_910B));
-    auto op = DataOperatorFactory::CreateSdmaDataOperator(LOCAL_RANK);
-    auto sdma = dynamic_cast<HostDataOpSDMA *>(op.get());
-    ASSERT_NE(sdma, nullptr);
-    EXPECT_FALSE(sdma->sdma310p_.has_value());
+    MOCKER(DlAclApi::GetAscendSocType)
+        .stubs()
+        .will(returnValue(ASCEND_910B))
+        .then(returnValue(ASCEND_910C))
+        .then(returnValue(ASCEND_950));
+    for (auto soc : {ASCEND_910B, ASCEND_910C, ASCEND_950}) {
+        auto op = DataOperatorFactory::CreateSdmaDataOperator(LOCAL_RANK);
+        auto sdma = dynamic_cast<HostDataOpSDMA *>(op.get());
+        ASSERT_NE(sdma, nullptr);
+        EXPECT_FALSE(sdma->sdmaHwts_.has_value()) << soc;
+        hybm_batch_copy_params empty{};
+        EXPECT_EQ(sdma->BatchDataCopy(empty, H2D, {}), BM_OK) << soc;
+        EXPECT_EQ(sdma->BatchDataCopy(empty, D2H, {}), BM_OK) << soc;
+    }
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsCopiesMappedDataAndAdvancesMarker)
@@ -279,7 +288,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsDoesNotMergeAcrossGaps)
 TEST_F(HybmHwtsSdmaEngineTest, HwtsLimitsQueuedGroupsAndWrapsMarkers)
 {
     InstallPeer();
-    auto &engine = *op_.sdma310p_;
+    auto &engine = *op_.sdmaHwts_;
     hybm_copy_params params{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
     local_[0] = 1U;
     for (uint32_t i = 0; i < 3U * HwtsSdmaEngine::MARKER_VALUES; ++i) {
@@ -297,7 +306,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsCrossCardWaitsBetweenGroups)
     InstallPeer(true);
     hybm_copy_params params{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
     ASSERT_EQ(op_.DataCopy(params, D2D, async_), BM_OK);
-    EXPECT_EQ(op_.sdma310p_->queuedGroups_, 0U);
+    EXPECT_EQ(op_.sdmaHwts_->queuedGroups_, 0U);
     DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
     EXPECT_EQ(op_.DataCopy(params, D2D, async_), COPY_ERROR);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
@@ -306,7 +315,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsCrossCardWaitsBetweenGroups)
 TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedSubmissionDrainsPreviousMarker)
 {
     InstallPeer();
-    auto &engine = *op_.sdma310p_;
+    auto &engine = *op_.sdmaHwts_;
     hybm_copy_params params{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
     ASSERT_EQ(op_.DataCopy(params, D2D, async_), BM_OK);
     DlHalApi::pHalSqMsgSend = [](uint32_t, halSqMsgInfo *) { return COPY_ERROR; };
@@ -325,7 +334,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsDirectionChangeWaitsForPreviousGroups)
     hybm_copy_params get{put.dest, put.src, COPY_BYTES};
     ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
     ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
-    EXPECT_EQ(op_.sdma310p_->queuedGroups_, 2U);
+    EXPECT_EQ(op_.sdmaHwts_->queuedGroups_, 2U);
     DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
     EXPECT_EQ(op_.DataCopy(get, D2D, async_), COPY_ERROR);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U, 2U}));
@@ -339,8 +348,8 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsFullQueueDoesNotSwitchStreamsAfterWaitFailure
     DlHalApi::pHalSqMemGet = [](uint32_t, halSqMemGetInput *, halSqMemGetOutput *) { return DlHalApi::HWTS_NO_SLOTS; };
     DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
     EXPECT_EQ(op_.DataCopy(put, D2D, async_), BM_ERROR);
-    EXPECT_EQ(op_.sdma310p_->stream_, markers_);
-    EXPECT_TRUE(op_.sdma310p_->failed_);
+    EXPECT_EQ(op_.sdmaHwts_->stream_, markers_);
+    EXPECT_TRUE(op_.sdmaHwts_->failed_);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
 }
 
@@ -419,12 +428,12 @@ TEST_F(HybmHwtsSdmaEngineTest, MappedCrossCardD2DUsesHwtsAndMissingQueueUsesStag
     ASSERT_EQ(op_.DataCopy(params, D2D, {}), BM_OK);
     EXPECT_EQ(data[1], data[0]);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2}));
-    EXPECT_EQ(op_.sdma310p_->staging_, nullptr);
+    EXPECT_EQ(op_.sdmaHwts_->staging_, nullptr);
     DlHalApi::pHalSqMsgSend = nullptr;
     ++data[0];
     ASSERT_EQ(op_.DataCopy(params, D2D, {}), BM_OK);
     EXPECT_EQ(data[1], data[0]);
-    EXPECT_NE(op_.sdma310p_->staging_, nullptr);
+    EXPECT_NE(op_.sdmaHwts_->staging_, nullptr);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, SlowCrossCardCompletionsKeepUsingHwts)
@@ -454,7 +463,7 @@ TEST_F(HybmHwtsSdmaEngineTest, SlowCrossCardCompletionsKeepUsingHwts)
         EXPECT_EQ(local, peer);
     }
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U, 2U, 2U, 2U, 2U, 2U}));
-    EXPECT_EQ(op_.sdma310p_->staging_, nullptr);
+    EXPECT_EQ(op_.sdmaHwts_->staging_, nullptr);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsDefersLastMarkerAndDrainsBeforeNextCopy)
@@ -466,15 +475,15 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsDefersLastMarkerAndDrainsBeforeNextCopy)
     ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
     hybm_copy_params params{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(DEVICE_GVA + 8), 8};
     ASSERT_EQ(op_.DataCopy(params, D2D, async_), BM_OK);
-    EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::HWTS);
+    EXPECT_EQ(op_.sdmaHwts_->pending_, HwtsSdmaEngine::Pending::HWTS);
     ASSERT_EQ(op_.Wait(0), BM_OK);
-    EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
+    EXPECT_EQ(op_.sdmaHwts_->pending_, HwtsSdmaEngine::Pending::NONE);
     ASSERT_EQ(op_.DataCopy(params, D2D, async_), BM_OK);
     DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
     EXPECT_EQ(op_.DataCopy(params, D2D, {}), COPY_ERROR);
     EXPECT_EQ(op_.DataCopy(params, D2D, {}), BM_ERROR);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2, 2}));
-    EXPECT_EQ(op_.sdma310p_->staging_, nullptr);
+    EXPECT_EQ(op_.sdmaHwts_->staging_, nullptr);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsBlockingBatchesWaitOnlyAfterLastGroup)
@@ -510,8 +519,8 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsBlockingBatchesWaitOnlyAfterLastGroup)
         std::memset(peer_, 0, sizeof(peer_));
         ASSERT_EQ(op_.BatchDataCopy(batch, D2D, options), BM_OK);
         EXPECT_EQ(std::memcmp(local_, peer_, sizeof(peer_)), 0);
-        EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
-        EXPECT_EQ(op_.sdma310p_->queuedGroups_, 0U);
+        EXPECT_EQ(op_.sdmaHwts_->pending_, HwtsSdmaEngine::Pending::NONE);
+        EXPECT_EQ(op_.sdmaHwts_->queuedGroups_, 0U);
     }
     EXPECT_EQ(streamWaits, 1U);
 }
@@ -532,9 +541,9 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsInvalidFirstItemDrainsQueuedGroups)
     hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
     ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
     put.dataSize = 0;
-    EXPECT_EQ(op_.sdma310p_->Submit(put, D2D, async_), BM_INVALID_PARAM);
-    EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
-    EXPECT_EQ(op_.sdma310p_->queuedGroups_, 0U);
+    EXPECT_EQ(op_.sdmaHwts_->Submit(put, D2D, async_), BM_INVALID_PARAM);
+    EXPECT_EQ(op_.sdmaHwts_->pending_, HwtsSdmaEngine::Pending::NONE);
+    EXPECT_EQ(op_.sdmaHwts_->queuedGroups_, 0U);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsExternalStreamWaitsBeforeSubmittingAndReturning)
@@ -554,7 +563,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsExternalStreamWaitsBeforeSubmittingAndReturni
     ASSERT_EQ(op_.DataCopy(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, async_), BM_OK);
     EXPECT_EQ(data[1], 32U);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2}));
-    EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
+    EXPECT_EQ(op_.sdmaHwts_->pending_, HwtsSdmaEngine::Pending::NONE);
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, RejectsInvalidInputsAndMissingSymbols)
@@ -566,6 +575,12 @@ TEST_F(HybmHwtsSdmaEngineTest, RejectsInvalidInputsAndMissingSymbols)
     EXPECT_EQ(op_.DataCopy(params, HYBM_DATA_COPY_DIRECTION_BUTT, {}), BM_INVALID_PARAM);
     hybm_batch_copy_params empty{};
     EXPECT_EQ(op_.BatchDataCopy(empty, D2D, {}), BM_INVALID_PARAM);
+    EXPECT_EQ(op_.BatchDataCopy(empty, H2D, {}), BM_INVALID_PARAM);
+    EXPECT_EQ(op_.BatchDataCopy(empty, D2H, {}), BM_INVALID_PARAM);
+    hybm_batch_copy_params batch{&params.src, &params.dest, &params.dataSize, 1};
+    EXPECT_EQ(op_.BatchDataCopy(batch, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, {}), BM_INVALID_PARAM);
+    batch.sources = nullptr;
+    EXPECT_EQ(op_.BatchDataCopy(batch, H2D, {}), BM_INVALID_PARAM);
     DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
     EXPECT_EQ(op_.DataCopy(params, H2D, async_), BM_UNDER_API_UNLOAD);
     EXPECT_EQ(op_.DataCopy(params, D2H, async_), BM_UNDER_API_UNLOAD);
@@ -728,7 +743,7 @@ TEST_F(HybmHwtsSdmaEngineTest, StagedD2DStopsOnFailedRead)
     uint64_t src = 1UL;
     uint64_t dst = 0UL;
     DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
-    EXPECT_EQ(op_.sdma310p_->CopyStaged({&src, &dst, sizeof(src)}, false), COPY_ERROR);
+    EXPECT_EQ(op_.sdmaHwts_->CopyStaged({&src, &dst, sizeof(src)}, false), COPY_ERROR);
     EXPECT_EQ(dst, 0UL);
 }
 
