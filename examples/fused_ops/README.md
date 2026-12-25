@@ -1,6 +1,18 @@
 # 310P3 双 die 上的 Qwen3.6 35B Prefill 融合
 
-本示例面向单机单卡双 die、TP=2、Qwen3.6-35B-A3B-w8a8 和 DFlash。默认比较原始计算加 HCCL 与 MemFabric 融合。离线测试固定提交 10 条请求，在线测试用于补充观察调度和排队的影响。
+本示例面向单机单卡双 die、TP=2、Qwen3.6-35B-A3B-w8a8 和 DFlash。固定比较 MatMul + HCCL、CANN MC² 和 MemFabric 三条投影路径。离线测试固定提交 10 条请求，在线测试用于补充观察调度和排队的影响。
+
+## 三组对照使用相同的投影层
+
+| 命令参数 | 目标投影的执行方式 | MoE 和 Decode |
+|---|---|---|
+| `hccl` | 保留原版 vLLM-Ascend 的行并行投影和 HCCL AllReduce | 原路径 |
+| `mc2` | `torch_npu.npu_mm_all_reduce_base`，使用 vLLM 的 TP 通信域 | 原路径 |
+| `fused` | MemFabric 分包 GET ADD，使用主线 SDK 的默认 SDMA 服务 | 原路径 |
+
+三组覆盖同一模型的 10 个完整注意力输出投影和 30 个线性注意力输出投影。两个融合组使用相同的 prompt 区间。HCCL 基线保留原始批次，因而端到端对比包含混合批次切分和结果拼接的开销。单算子回放只测相同的 prompt 行。
+
+可额外使用 `fused-moe` 启用 40 层 MoE 尾部融合。它沿用原先同时启用三处融合的方式，单独保存结果，排除在上述投影对比之外。
 
 ## 融合范围与数据依赖
 
@@ -8,9 +20,9 @@
 |---|---:|---|---|
 | Full Attention 的 `self_attn.o_proj` | 10 | FP16 输入乘本端权重的转置 | 两端局部积之和 |
 | GDN 的 `linear_attn.out_proj` | 30 | 同上 | 两端局部积之和 |
-| MoE 专家输出合并 | 40 | `routed + gate * shared`，每行广播一个门控值 | 两端局部结果之和 |
+| MoE 专家输出合并（可选） | 40 | `routed + gate * shared`，每行广播一个门控值 | 两端局部结果之和 |
 
-- `operator/` 包含 Ascend C kernel、tiling、PyTorch 扩展和共享池会话。投影输入和输出均为 [M, 2048]，每端的 FP16 权重为 [2048, 2048]，按 NZ 格式存放。8 个 AICore 分成 4 对，每对计算 128 行，两个核各负责一半输出列。M 不超过 2048 时每两个行块组成一包，否则每四个行块组成一包。尾包按剩余行数发送。
+- `operator/` 包含 Ascend C kernel、tiling、PyTorch 扩展和共享池会话。投影输入和输出均为 [M, 2048]，每端的 FP16 权重为 [2048, 2048]，MemFabric 使用 NZ，MC² 的二维接口使用 ND。模型预热后分别准备权重，避免在每次调用时重复转换。MemFabric 的 8 个 AICore 分成 4 对，每对计算 128 行，两个核各负责一半输出列。M 不超过 2048 时每两个行块组成一包，否则每四个行块组成一包。尾包按剩余行数发送。
 - 两端都将本地结果写入交替复用的对称源区及独立的输出张量。每包就绪后通知对端，确认本包两端都就绪后发起 GET ADD，将对端数据累加到本端输出。各核等待负责的请求完成，后续算子才可读取输出。MoE 尾部用核内 Vector 做乘加，默认分 8 组。两种算子均无需额外的独立 Vector 核。
 - `vllm_ascend_adapter/` 通过 `PrefillWorker` 在模型预热后安装适配，无需修改 vLLM-Ascend 源码。HCCL 对照使用同一个 Worker 选择设备，关闭融合。适配器按每条请求已计算的 token 数、prompt 长度和本步调度数定位连续 prompt。整步最多 4096 行，prompt 需为 1024 至 4096 行且按 64 行对齐。例如先有 8 行投机验证再有 1920 行 prompt，仅后 1920 行融合，前 8 行走原路径，结果按原顺序写回。纯 Decode、分散的 prompt、形状不满足要求或图捕获时沿用原路径。
 - `legacy/` 仅归档本地归约和独立 AIV 旧实现，沿用旧接口，默认构建不会加载它们。请勿把旧算子包加入当前环境。
@@ -31,34 +43,40 @@ export DEVICES=0,1
 mkdir -p results
 ```
 
-选同一张空闲卡上的两个设备，保持设备编号可见，避免再用环境变量重映射。每个新终端都要加载相同环境。示例使用本次构建的主机库、设备头文件和 AICPU kernel。若检查不到 `hybm_sdma_submit_window`，先核对 SDK 目录，避免混用不同版本。
+选同一张空闲卡上的两个设备，保持设备编号可见，避免再用环境变量重映射。每个新终端都要加载相同环境。示例使用本次构建的主机库、设备头文件和 AICPU kernel。确认原版 vLLM-Ascend 的全局投影融合与 MoE 融合开关保持关闭，以便由示例按层选择。不要混用旧的 SDK 或旧算子包。MemFabric 采用主线的 SDMA 服务和默认队列配置。会话中的算子在同一条计算流上顺序发射。测量使用计算流同步，避免等待其他流上的常驻任务。
 
-`env.sh` 为本示例开启按需 AICPU 服务和双 SDMA 提交队列。扩展在同一生产流上为每次算子调用提交准确的请求数，AICPU 处理到指定数量后退出。两端需保持相同调用顺序。修改分包时同时检查主机与设备的计数，否则可能出现超时。其他程序请使用独立终端，两个开关的库默认值均为关闭，详见[环境变量](../../docs/environment_variables.md)。
-
-## 离线正确性验证
+## 三组单算子正确性和性能测试
 
 ```bash
-python -m pytest -q tests/test_routing.py
+python -m pytest -q tests
 python tests/check_ops.py --devices "$DEVICES"
-python benchmark/offline.py hccl --devices "$DEVICES" --check-only --output results/check-hccl.json
-python benchmark/offline.py fused --devices "$DEVICES" --check-only \
-  --reference results/check-hccl.json --output results/check-fused.json
+python benchmark/projection.py --devices "$DEVICES" --output results/projection.json
 ```
 
-先检查混合批次选择和行顺序，再用可精确表示的输入对比双 die 投影及 MoE 输出。整网对每种长度生成 10 条固定输入，使用贪心采样，逐条核对 16 个输出 token。融合进程分别检查两个 rank 的设备错误码和三处实际调用层数。输出文件必须为新文件。切换图模式时两条命令均添加 `--mode graph` 并使用新文件名。
+默认构造可精确表示的 FP16 数据，测试 1024、1920、2048、3968 和 4096 行。三组共享相同的输入和权重数值。在计时前核对输出并各预热 3 次，随后轮换执行顺序采样 5 轮，每个 NPU Event 区间连续执行 20 次。每轮先将区间时间除以 20，再取较慢 rank 的时间，最后取五轮平均。输出 JSON 保存每端样本、平均耗时（微秒）和耗时降幅。创建通信域、权重准备、同步会合和输出校验在计时区间外。
 
-## 离线 TTFT 对比
+可选 `--capture DIR` 回放已保存的真实混合批次。目录下需要 `{length}-{site}-mix-r{rank}.pt`，其中 length 为 2048 或 4096，site 为 `full.3` 或 `gdn.0`，rank 为 0 或 1。每个文件用 `torch.save` 保存字典，含 `name`、`length`、`rank`、`region`（prompt 首行、结束行，左闭右开）与 `inputs`（本端激活和未转置的逻辑权重）。混合步只回放连续的 prompt 区间，实际行数随结果输出。
 
-每种模式独立启动两个进程，保持设备、模型和调度参数一致。每次运行先做输出检查，再按模型默认采样配置对每种输入预热 3 轮、采样 5 轮。正确性检查和预热不计入统计。
+## 离线推理与 TTFT 对比
+
+以下命令使用三个独立进程依次运行同一模式，每个进程同时覆盖 2K 和 4K。完整测试包含正确性检查。若仅验证功能，三条推理命令都加 `--check-only`，跳过最后的计时汇总命令。输出文件必须使用新路径。
 
 ```bash
-for mode in eager graph; do
-  python benchmark/offline.py hccl --mode "$mode" --devices "$DEVICES" \
-    --output "results/$mode-hccl.json" || break
-  python benchmark/offline.py fused --mode "$mode" --devices "$DEVICES" \
-    --reference "results/$mode-hccl.json" --output "results/$mode-fused.json" || break
-done
+(
+  set -e
+  for mode in eager graph; do
+    dir="results/$mode"
+    python benchmark/offline.py hccl --mode "$mode" --devices "$DEVICES" --output "$dir/hccl.json"
+    for case in mc2 fused; do
+      python benchmark/offline.py "$case" --mode "$mode" --devices "$DEVICES" \
+        --reference "$dir/hccl.json" --output "$dir/$case.json"
+    done
+  done
+  python benchmark/compare.py results/eager results/graph
+)
 ```
+
+两个 rank 都要实际调用目标层。每种长度先进行一次贪心输出检查，之后单独预热 3 轮并采样 5 轮。所有请求固定贪心生成 16 个 token，计时样本也逐条核对。结果汇总前检查模型参数、执行模式、输出及层覆盖，按输入长度和组别打印首条、平均、末条 TTFT 及相对 HCCL 的降幅。既有的不同采样策略或替换范围的文件请重新采集。
 
 | 参数 | 两种模式的共同值 |
 |---|---|
@@ -75,7 +93,7 @@ Eager 全程即时执行。图模式设置 `FULL_DECODE_ONLY`，捕获尺寸为 
 
 ## 在线补充测试
 
-在服务端运行下列命令。使用 `--dry-run` 可以只打印启动参数。一次启动一个服务，依次选择 `hccl` 和 `fused`，测试完成后关闭前一个服务再切换。图模式加 `--mode graph`。
+在服务端运行下列命令。使用 `--dry-run` 可以只打印启动参数。一次启动一个服务，依次选择 `hccl`、`mc2` 和 `fused`，测试完成后关闭前一个服务再切换。图模式加 `--mode graph`。
 
 ```bash
 python benchmark/online.py fused --devices "$DEVICES"

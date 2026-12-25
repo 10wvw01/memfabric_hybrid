@@ -1,7 +1,5 @@
 """Explicit vLLM worker entrypoint shared by the server and the offline benchmark."""
 
-import os
-
 from vllm_ascend._310p.worker_310p import NPUWorker310
 
 
@@ -19,8 +17,6 @@ class PrefillWorker(NPUWorker310):
         result = super().compile_or_warm_up_model()
         options = (self.vllm_config.additional_config or {}).get("memfabric_tp2", {})
         if options.get("enabled"):
-            if os.environ.get("MF_SDMA_ORCH_ON_DEMAND") != "1":
-                raise RuntimeError("Source fused_ops/env.sh before starting the model")
             from .tp2_ar import TP2Reduce
 
             self.tp2_reduce = TP2Reduce(self, options)
@@ -33,7 +29,7 @@ class PrefillWorker(NPUWorker310):
     def shutdown(self):
         try:
             runtime = getattr(self, "tp2_reduce", None)
-            if runtime is not None:
+            if runtime is not None and runtime.session is not None:
                 self.tp2_reduce = None
                 runtime.session.teardown()
         finally:

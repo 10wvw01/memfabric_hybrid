@@ -1,6 +1,4 @@
-// 310P prefill 支持两种提交方式。常驻 SDMA 路径沿用 torch 自定义算子，
-// 按需服务可复用同一会话、同一行数的 ACLNN 执行器。两者都在 PyTorch
-// 的提交回调中依次记录通信通知、发射算子，避免越过前面未提交的任务。
+// 同一会话按行数复用 ACLNN 执行器，实际计算在生产流上提交。
 #include <torch/library.h>
 
 #include <torch/extension.h>
@@ -15,51 +13,6 @@
 
 namespace custom {
 namespace {
-using Submit = int32_t (*)(void *, uint64_t, uint32_t);
-
-Submit getSubmit()
-{
-    const char *value = std::getenv("MF_SDMA_ORCH_ON_DEMAND");
-    if (value == nullptr || std::strcmp(value, "1") != 0) {
-        return nullptr;
-    }
-    // 只访问建池时已加载的库，防止与另一份 SDK 共享错误的进程状态。
-    void *lib = dlopen("libmf_hybm_core.so", RTLD_LAZY | RTLD_NOLOAD);
-    TORCH_CHECK(lib != nullptr, "MemFabric host library not loaded");
-    auto submit = reinterpret_cast<Submit>(dlsym(lib, "hybm_sdma_submit_window"));
-    dlclose(lib);
-    TORCH_CHECK(submit != nullptr, "MemFabric host library lacks hybm_sdma_submit_window");
-    return submit;
-}
-
-struct TransferWindow {
-    Submit submit;
-    uint64_t base;
-    uint32_t count;
-
-    void operator()(void *stream) const
-    {
-        if (submit != nullptr) {
-            int32_t ret = submit(stream, base, count);
-            TORCH_CHECK(ret == 0, "MemFabric SDMA submission failed, ret=", ret);
-        }
-    }
-};
-
-TransferWindow prepareWindow(int64_t base, int64_t rows)
-{
-    static const auto submit = getSubmit();
-    if (submit == nullptr) {
-        return {nullptr, 0, 0};
-    }
-    TORCH_CHECK(c10_npu::currentStreamCaptureStatusMayInitCtx() == c10_npu::CaptureStatus::None,
-                "Use resident SDMA when capturing the fused prefill operator");
-    TORCH_CHECK(rows >= kMinRows && rows <= kMaxRows && rows % kInlineRowsAlign == 0, "Invalid rows");
-    // 每个分组包含一条就绪通知和一次 GET，尾组同样有两条请求。
-    const auto packets = tp2_projection_packets(static_cast<uint32_t>(rows));
-    return {submit, static_cast<uint64_t>(base), packets * 2U};
-}
-
 using SizeFn = int (*)(const aclTensor *, const aclTensor *, int64_t, int64_t, int64_t, int64_t,
                        int64_t, int64_t, int64_t, const aclTensor *, uint64_t *, aclOpExecutor **);
 using RebindFn = int (*)(aclOpExecutor *, size_t, aclTensor *, void *);
@@ -91,7 +44,7 @@ struct PrefillPlan : public std::enable_shared_from_this<PrefillPlan> {
     }
 
     PrefillPlan(int64_t base, int64_t size, int64_t code, int64_t marks, int64_t local, int64_t m)
-        : window(prepareWindow(base, m)), gva(base), symm(size), status(code), trace(marks), rank(local), rows(m)
+        : gva(base), symm(size), status(code), trace(marks), rank(local), rows(m)
     {
         TORCH_CHECK(m >= kMinRows && m <= kMaxRows && m % kInlineRowsAlign == 0, "Invalid prefill rows");
         api();
@@ -140,7 +93,6 @@ struct PrefillPlan : public std::enable_shared_from_this<PrefillPlan> {
                         api().input(executor, 1, desc[1], w) == 0 &&
                         api().output(executor, 0, desc[2], y) == 0, "Cannot update prefill addresses");
         }
-        window(stream);
         int ret = api().launch(nullptr, 0, executor, stream);
         TORCH_CHECK(ret == 0, "Prefill launch failed, ret=", ret);
         return ret;
@@ -167,7 +119,6 @@ struct PrefillPlan : public std::enable_shared_from_this<PrefillPlan> {
     }
 
     // 计划随会话销毁，复用期间这些参数保持不变。只在工作线程中重绑张量地址。
-    TransferWindow window;
     int64_t gva, symm, status, trace, rank, rows;
     std::mutex mutex;
     aclTensor *desc[3] = {};
@@ -191,7 +142,6 @@ at::Tensor npu_smem_mm_iar_310p3(const at::Tensor& x, const at::Tensor& w, at::T
                                  int64_t statusPtr, int64_t tracePtr, int64_t rank,
                                  int64_t epoch, int64_t rows)
 {
-    const auto window = prepareWindow(gva, rows);
     // w 的物理布局是 FRACTAL_NZ（npu_format_cast(29) 的产物），但 OpDef 原型
     // 声明为 ND，且 torch_npu 的 ConvertType 无法为“ND 标记 + NZ 存储”的组合
     // 构造 aclTensor。这里手工构造 aclTensor：逻辑 shape/strides 按 ND 填写，
@@ -206,7 +156,7 @@ at::Tensor npu_smem_mm_iar_310p3(const at::Tensor& x, const at::Tensor& w, at::T
                                          ACL_FORMAT_ND, dims, 2,
                                          const_cast<void *>(w.const_data_ptr()));
     TORCH_CHECK(w_acl != nullptr, "aclCreateTensor(w) failed");
-    EXEC_NPU_CMD_V1(aclnnSmemMmIar310p3, window, x, w_acl, gva, symm,
+    EXEC_NPU_CMD_V1(aclnnSmemMmIar310p3, x, w_acl, gva, symm,
                    statusPtr, tracePtr, rank, epoch, rows, y);
     return y;
 }

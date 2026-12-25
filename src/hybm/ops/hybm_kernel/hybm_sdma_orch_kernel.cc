@@ -341,20 +341,6 @@ int32_t cp1LiveQuery(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx)
     return 0;
 }
 
-int32_t initSecondaryQueue(const ock::mf::HybmSdmaOrchParam *p, SqContext &secondary)
-{
-    if (p->secondarySqId == p->sqId) {
-        return 1;
-    }
-    auto binding = *p;
-    binding.sqId = p->secondarySqId;
-    binding.streamId = p->secondaryStreamId;
-    secondary.sqId = binding.sqId;
-    secondary.streamId = p->secondaryStreamId;
-    secondary.devId = p->devId;
-    return cp1LiveQuery(&binding, &secondary);
-}
-
 // 主机报时槽: 工作区 HEARTBEAT_OFF(resultAddr 即工作区基址, RESULT_OFF=0)。
 // type 5 下 cntvct_el0/cntfrq_el0 均不可用(见文件头), 时限由 host 每 100ms 一跳驱动。
 inline uint64_t LoadHeartbeat(const volatile ock::mf::HybmSdmaOrchResult *result)
@@ -426,9 +412,7 @@ int32_t issueMailSqes(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint1
     }
     // 固件将 doorbell 尾值 0 当作空环；插入自拷贝占位使提交尾值非零。
     if ((ctx->sqTail + descriptors) % ctx->sqDepth == 0) {
-        const uint64_t pad = ctx->sqId == p->sqId ? ock::mf::HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF :
-                                                      ock::mf::HYBM_SDMA_ORCH_WS_SECONDARY_PAD_OFF;
-        const uint64_t scratch = p->resultAddr + pad;
+        const uint64_t scratch = p->resultAddr + ock::mf::HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF;
         buildStarsSdmaSqe(sqe, streamId, ctx->nextTaskId, scratch, scratch, 8,
                           p->devId, p->overflowAddr, ssid);
         int32_t padRet = submitSqe(p, ctx, sqe);
@@ -623,11 +607,10 @@ struct ScanContext {
 // 纯信号通知及时提交，其余描述符由调用方在批末提交。
 template <typename ReadTail>
 int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16_t ssid,
-                     ScanContext &scan, uint32_t &batch, const ReadTail &readTail, SqContext *secondary = nullptr,
-                     uint32_t remaining = 8)
+                     ScanContext &scan, uint32_t &batch, const ReadTail &readTail)
 {
     using namespace ock::mf;
-    const uint32_t kDoorbellBatch = remaining < 8 ? remaining : 8;
+    constexpr uint32_t kDoorbellBatch = 8;
     batch = 0;
     bool backlog = true;
     while (backlog && batch < kDoorbellBatch) {
@@ -640,16 +623,14 @@ int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16
             if (scan.heads[q] == tail) {
                 continue;
             }
-            // 每个生产者固定一条 SQ，数据、通知和完成戳在同一条 FIFO 中顺序执行。
-            auto *target = secondary != nullptr && (q & 1U) != 0 ? secondary : ctx;
-            const int32_t ret = consumeOneMail(p, target, ssid, q, scan.heads[q]);
-            if (ret == STAGE_BUSY && scan.CanRetryStage(target->sqId, q)) {
+            const int32_t ret = consumeOneMail(p, ctx, ssid, q, scan.heads[q]);
+            if (ret == STAGE_BUSY && scan.CanRetryStage(ctx->sqId, q)) {
                 continue;
             }
             if (ret == SQ_BUSY) {
-                // 保留重试顺位，避免较小的请求持续抢占空位。
+                // 所有队列共用同一 SQ。保留重试顺位，避免较小的请求持续抢占空位。
                 scan.next = ordinal;
-                return scan.sqSpaceWait.CanRetry(target->sqId, "SQ space") ? 0 : K_SDMA_SQ_SPACE_ERROR;
+                return scan.sqSpaceWait.CanRetry(ctx->sqId, "SQ space") ? 0 : K_SDMA_SQ_SPACE_ERROR;
             }
             if (ret != 0) {
                 return ret == STAGE_BUSY ? K_SDMA_STAGE_WAIT_ERROR : ret;
@@ -659,8 +640,8 @@ int32_t consumeBatch(const ock::mf::HybmSdmaOrchParam *p, SqContext *ctx, uint16
             ++scan.heads[q];
             ++ctx->result->consumed;
             ++batch;
-            if (target->notifyRequest) {
-                const int32_t flushRet = flushBatchDoorbell(p, target);
+            if (ctx->notifyRequest) {
+                const int32_t flushRet = flushBatchDoorbell(p, ctx);
                 if (flushRet != 0) {
                     return flushRet;
                 }
@@ -777,7 +758,7 @@ extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaVerifyDeploy(
 
 // kernel 入口: 按序消费请求环邮件(诊断模式跑到停止/错误; 正常模式到点自退)。
 // 返回 0 正常退出(停止); 1 错误退出(诊断见 result)。
-static uint32_t runOrch(void *args, uint32_t limit)
+extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(void *args)
 {
     using namespace ock::mf;
     HybmSdmaOrchParam *p = static_cast<HybmSdmaOrchParam *>(args);
@@ -794,12 +775,6 @@ static uint32_t runOrch(void *args, uint32_t limit)
     ctx.sqId = p->sqId;
     ctx.devId = p->devId;
     auto ret = cp1LiveQuery(p, &ctx);
-    SqContext secondary{};
-    const bool dual = p->secondarySqId != 0 || p->secondaryStreamId != 0;
-    if (ret == 0 && dual) {
-        secondary.result = result;
-        ret = initSecondaryQueue(p, secondary);
-    }
     if (ret != 0) {
         result->mainRet = 1300 + (ret & 0xFF); // 13xx: 活查询失败
         result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
@@ -814,10 +789,7 @@ static uint32_t runOrch(void *args, uint32_t limit)
         return 1;
     }
     const uint64_t nextTaskAddr = p->resultAddr + HYBM_SDMA_ORCH_WS_NEXT_TASK_OFF;
-    // 两条硬件流独立编号，用同一个 64 位对齐槽跨窗口保存两个计数器。
-    const uint64_t nextIds = loadCell(nextTaskAddr);
-    ctx.nextTaskId = static_cast<uint16_t>(nextIds);
-    secondary.nextTaskId = static_cast<uint16_t>(nextIds >> 16);
+    ctx.nextTaskId = static_cast<uint16_t>(loadCell(nextTaskAddr));
     ScanContext scan{};
     scan.count = HybmSdmaBuildScanQueues(p->rankCount, p->producerMask, scan.queues);
     const uint16_t ssid = querySsid(p->devId); // ssid 实时查询(严禁硬编码)
@@ -834,11 +806,6 @@ static uint32_t runOrch(void *args, uint32_t limit)
         return 1;
     }
     for (uint64_t loops = 0;; ++loops) {
-        // 上一批的两条 SQ 均已敲铃。0 请求只验证配置，不在两次算子之间占用 AI CPU。
-        if (limit != UINT32_MAX && result->consumed == limit) {
-            result->exitReason = HYBM_SDMA_ORCH_EXIT_WINDOW;
-            break;
-        }
         const int32_t state = checkEpochBudget(result, budget, loops);
         if (state != 0) {
             result->mainRet = state < 0 ? 1370 : 0;
@@ -852,16 +819,17 @@ static uint32_t runOrch(void *args, uint32_t limit)
         uint32_t batch = 0;
         ret = consumeBatch(p, &ctx, ssid, scan, batch, [p](uint32_t q) {
             return loadCell(p->resBase + SMEM_SHM_SDMA_RS_REQ_TAIL + q * SMEM_SHM_SDMA_RS_CURSOR_STRIDE);
-        }, dual ? &secondary : nullptr, limit == UINT32_MAX ? 8U : limit - result->consumed);
-        if (ret == 0 && batch == 0) {
+        });
+        if (ret != 0) {
+            result->mainRet = static_cast<uint32_t>(ret);
+            result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
+            (void)flushBatchDoorbell(p, &ctx); // 已入环部分尽力冲出
+            break;
+        }
+        if (batch == 0) { // 队列均为空或暂时无法提交，返回循环顶部检查退出条件
             continue;
         }
-        // 出错前已写入的描述符也需要提交。两条队列分别检查，保留首个错误。
-        const int32_t mainStatus = flushBatchDoorbell(p, &ctx);
-        const int32_t extraStatus = dual ? flushBatchDoorbell(p, &secondary) : 0;
-        if (ret == 0) {
-            ret = mainStatus == 0 ? extraStatus : mainStatus;
-        }
+        ret = flushBatchDoorbell(p, &ctx); // 批末统一敲铃
         if (ret != 0) {
             result->mainRet = static_cast<uint32_t>(ret);
             result->exitReason = HYBM_SDMA_ORCH_EXIT_ERROR;
@@ -870,25 +838,8 @@ static uint32_t runOrch(void *args, uint32_t limit)
     }
     uint32_t headA = ctx.sqHead; // head 采样初值(查询失败时兜底)
     (void)cp1QueryProp(p->devId, p->sqId, DRV_SQCQ_PROP_SQ_HEAD, &headA, nullptr); // 逐单日志: head 采样
-    storeCell(nextTaskAddr, ctx.nextTaskId | (uint64_t{secondary.nextTaskId} << 16));
+    storeCell(nextTaskAddr, ctx.nextTaskId);
     result->headAfter = headA;
     finishResult(result);
-    if (limit != UINT32_MAX && result->exitReason != HYBM_SDMA_ORCH_EXIT_WINDOW) {
-        return 1;
-    }
     return (result->exitReason == HYBM_SDMA_ORCH_EXIT_ERROR) ? 1 : 0;
-}
-
-extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchEpoch(void *args)
-{
-    return runOrch(args, UINT32_MAX);
-}
-
-extern "C" __attribute__((visibility("default"))) uint32_t HybmSdmaOrchWindow(void *args)
-{
-    auto *window = static_cast<ock::mf::HybmSdmaOrchWindowParam *>(args);
-    if (window == nullptr || window->requests > ock::mf::HYBM_SDMA_ORCH_MAX_REQUESTS) {
-        return 1;
-    }
-    return runOrch(&window->base, window->requests);
 }

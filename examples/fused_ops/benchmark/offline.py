@@ -11,25 +11,31 @@ from statistics import mean
 
 def arguments():
     parser = argparse.ArgumentParser()
-    parser.add_argument("case", choices=["hccl", "fused"])
+    parser.add_argument("case", choices=["hccl", "mc2", "fused", "fused-moe"])
     parser.add_argument("--mode", choices=["eager", "graph"], default="eager")
     parser.add_argument("--devices", default="0,1")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
-    if (args.case == "fused") != bool(args.reference):
-        parser.error("Only fused runs require --reference pointing to HCCL JSON")
+    if (args.case != "hccl") != bool(args.reference):
+        parser.error("All non-HCCL runs require --reference pointing to HCCL JSON")
     if args.output.exists():
         parser.error("Choose a fresh output file")
     return args
 
 
-def enable_fusion(cfg):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        url = f"tcp://127.0.0.1:{sock.getsockname()[1]}"
-    cfg["additional_config"]["memfabric_tp2"] = {"enabled": True, "store_url": url, "parts": 8}
+def enable_fusion(cfg, case):
+    if case == "hccl":
+        return
+    options = {"enabled": True, "backend": "mc2" if case == "mc2" else "fused", "sites": ["full", "gdn"]}
+    if case == "fused-moe":
+        options["sites"].append("moe")
+    if case != "mc2":
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            options["store_url"] = f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+    cfg["additional_config"]["memfabric_tp2"] = options
 
 
 def config(args):
@@ -108,14 +114,17 @@ def measure(llm, inputs, params):
     }
 
 
-def verify_coverage(state, previous):
+def verify_coverage(state, previous, case):
     if len(state) != 2 or {r["rank"] for r in state} != {0, 1}:
         raise RuntimeError("Missing TP workers")
     for rank in state:
+        expected = "mc2" if case == "mc2" else "fused"
+        if rank["backend"] != expected or (expected == "fused" and not rank["status"]):
+            raise RuntimeError("Missing or incorrect projection backend")
         if any(rank["status"]):
             raise RuntimeError(f"MemFabric device status {rank['status']}")
         old = previous.get(rank["rank"], {})
-        for site, count in (("full", 10), ("gdn", 30), ("moe", 40)):
+        for site, count in (("full", 10), ("gdn", 30), ("moe", 40 if case == "fused-moe" else 0)):
             active = sum(k.startswith(site + ".") and v > old.get(k, 0) for k, v in rank["calls"].items())
             if active != count:
                 raise RuntimeError(f"{site} active layers {active}/{count}")
@@ -134,14 +143,14 @@ def main():
             raise ValueError("Supply a completed, matching HCCL run")
         if not args.check_only and not all(n in ref["metrics"] for n in ("2048", "4096")):
             raise ValueError("Performance comparison requires a timed HCCL reference")
-        enable_fusion(cfg)
+        enable_fusion(cfg, args.case)
     tokenizer = AutoTokenizer.from_pretrained(cfg["model"])
     llm = LLM(**cfg)
     previous = {}
 
     def snapshot(length):
         state = llm.collective_rpc("fusion_state", timeout=60)
-        verify_coverage(state, previous)
+        verify_coverage(state, previous, args.case)
         previous.update({r["rank"]: r["calls"] for r in state})
         result.setdefault("workers", {})[length] = state
 
@@ -156,10 +165,10 @@ def main():
             if args.reference:
                 snapshot("check_" + n)
         if not args.check_only:
-            sampling = llm.get_default_sampling_params()
-            sampling.max_tokens, sampling.ignore_eos = 16, True
             for n in ("2048", "4096"):
-                data = measure(llm, prompts(tokenizer, int(n)), sampling)
+                data = measure(llm, prompts(tokenizer, int(n)), greedy)
+                if any(r["tokens"] != result["checks"][n] for r in data["samples"]):
+                    raise ValueError(f"Greedy output changed during timing at length {n}")
                 result["metrics"][n] = data
                 if args.reference:
                     data["drop_pct"] = 100 * (1 - data["mean_ms"] / ref["metrics"][n]["mean_ms"])

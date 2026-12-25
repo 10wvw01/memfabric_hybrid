@@ -32,7 +32,6 @@
 #include <sstream>
 #include <mockcpp/mockcpp.hpp>
 #include "dl_acl_api.h"
-#include "dl_rt_api.h"
 #include "hybm_common_include.h"
 #define private public
 #include "hybm_sdma_orchestrator.h" // 被测单例
@@ -823,88 +822,6 @@ TEST_F(SdmaDeployTest, ConsumedThreadErrorKeepsUnconfirmedStatus)
     MOCKER(DlAclApi::AclrtDestroyStream).stubs().will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtGetLastError).expects(once()).with(eq(0)).will(returnValue(0));
     EXPECT_EQ(prep.RunKfcCommand("true"), 507018);
-}
-
-TEST(SdmaSecondaryQueueTest, CreateIndependentStreamAndRejectAliasedBinding)
-{
-    for (uint32_t id : {3U, 4U}) {
-        SdmaOrchestrator prep;
-        prep.sqId_ = id;
-        MOCKER(DlAclApi::AclrtCreateStreamWithConfig).expects(once()).will(invoke(
-            +[](void **s, uint32_t, uint32_t) { *s = reinterpret_cast<void *>(5); return 0; }));
-        MOCKER(DlAclApi::AclrtStreamGetId).expects(once()).will(invoke(
-            +[](void *, int32_t *s) { *s = 10; return 0; }));
-        MOCKER(DlRtApi::RtStreamGetSqid).expects(once()).will(invoke(
-            +[](const void *, uint32_t *q) { *q = 4; return 0; }));
-        MOCKER(DlAclApi::AclrtDestroyStream).expects(once()).will(returnValue(BM_OK));
-        EXPECT_EQ(prep.InitSecondaryStream(), id == 4 ? BM_INVALID_PARAM : BM_OK);
-        EXPECT_EQ(prep.secondarySqId_, 4U);
-        EXPECT_EQ(prep.secondaryStreamId_, 10);
-        prep.Cleanup();
-        EXPECT_EQ(prep.secondaryStream_, nullptr);
-        EXPECT_EQ(prep.secondarySqId_, 0U);
-        EXPECT_EQ(prep.secondaryStreamId_, 0);
-        GlobalMockObject::verify();
-    }
-}
-
-TEST(SdmaSecondaryQueueTest, CreationFailureIsReported)
-{
-    SdmaOrchestrator prep;
-    MOCKER(DlAclApi::AclrtCreateStreamWithConfig).expects(once()).will(returnValue(BM_ERROR));
-    EXPECT_EQ(prep.InitSecondaryStream(), BM_ERROR);
-    EXPECT_EQ(prep.secondaryStream_, nullptr);
-    GlobalMockObject::verify();
-}
-
-TEST(SdmaWindowTest, RejectMissingSessionAndIncorrectRequestCount)
-{
-    auto *stream = reinterpret_cast<void *>(1);
-    constexpr uint64_t base = 0x100000000ULL;
-    SdmaOrchestrator prep;
-    EXPECT_EQ(hybm_sdma_submit_window(stream, base, 2), BM_NOT_INITIALIZED);
-    EXPECT_EQ(prep.SubmitWindow(stream, base, 2), BM_NOT_INITIALIZED);
-    prep.configured_ = true;
-    EXPECT_EQ(prep.SubmitWindow(stream, base, 2), BM_NOT_INITIALIZED);
-    prep.windowNotify_ = reinterpret_cast<void *>(2);
-    prep.epochParam_.poolBaseGva = base;
-    EXPECT_EQ(prep.SubmitWindow(nullptr, base, 2), BM_INVALID_PARAM);
-    EXPECT_EQ(prep.SubmitWindow(stream, base + 1, 2), BM_INVALID_PARAM);
-    EXPECT_EQ(prep.SubmitWindow(stream, base, 0), BM_INVALID_PARAM);
-    EXPECT_EQ(prep.SubmitWindow(stream, base, HYBM_SDMA_ORCH_MAX_REQUESTS + 1), BM_INVALID_PARAM);
-}
-
-TEST(SdmaWindowTest, StopOnNotifyOrWaitFailure)
-{
-    SdmaOrchestrator prep;
-    prep.configured_ = true;
-    prep.epochParam_.poolBaseGva = 0x100000000ULL;
-    prep.epochStream_ = reinterpret_cast<void *>(1);
-    prep.windowNotify_ = reinterpret_cast<void *>(2);
-    void *stream = reinterpret_cast<void *>(3);
-    MOCKER(DlAclApi::AclrtRecordNotify).expects(once()).will(returnValue(BM_ERROR));
-    MOCKER(DlAclApi::AclrtWaitAndResetNotify).expects(never());
-    EXPECT_EQ(prep.SubmitWindow(stream, prep.epochParam_.poolBaseGva, 16), BM_ERROR);
-    GlobalMockObject::verify();
-    MOCKER(DlAclApi::AclrtRecordNotify).expects(once()).will(returnValue(BM_OK));
-    MOCKER(DlAclApi::AclrtWaitAndResetNotify).expects(once()).will(returnValue(BM_ERROR));
-    EXPECT_EQ(prep.SubmitWindow(stream, prep.epochParam_.poolBaseGva, 16), BM_ERROR);
-    GlobalMockObject::verify();
-}
-
-TEST(SdmaWindowTest, ReleaseNotificationAfterServiceStreamIsDone)
-{
-    SdmaOrchestrator prep;
-    prep.epochStream_ = reinterpret_cast<void *>(1);
-    prep.windowNotify_ = reinterpret_cast<void *>(2);
-    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(returnValue(BM_OK));
-    MOCKER(DlAclApi::AclrtDestroyStream).expects(once()).will(returnValue(BM_OK));
-    MOCKER(DlAclApi::AclrtDestroyNotify).expects(once()).will(returnValue(BM_OK));
-    prep.DestroyEpochResources();
-    prep.DestroyEpochResources();
-    EXPECT_EQ(prep.epochStream_, nullptr);
-    EXPECT_EQ(prep.windowNotify_, nullptr);
-    GlobalMockObject::verify();
 }
 
 } // namespace mf

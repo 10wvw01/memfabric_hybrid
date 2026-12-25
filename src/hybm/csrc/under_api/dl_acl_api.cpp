@@ -32,7 +32,6 @@ aclrtStreamGetIdFunc DlAclApi::pAclrtStreamGetId = nullptr;
 aclrtCreateNotifyFunc DlAclApi::pAclrtCreateNotify = nullptr;
 aclrtGetNotifyIdFunc DlAclApi::pAclrtGetNotifyId = nullptr;
 aclrtDestroyNotifyFunc DlAclApi::pAclrtDestroyNotify = nullptr;
-aclrtRecordNotifyFunc DlAclApi::pAclrtRecordNotify = nullptr;
 aclrtWaitAndResetNotifyFunc DlAclApi::pAclrtWaitAndResetNotify = nullptr;
 aclrtCtxGetFloatOverflowAddrFunc DlAclApi::pAclrtCtxGetFloatOverflowAddr = nullptr;
 aclrtGetCurrentContextFunc DlAclApi::pAclrtGetCurrentContext = nullptr;
@@ -123,7 +122,6 @@ Result DlAclApi::LoadLibrary(const std::string &libDirPath)
     DL_LOAD_SYM(pAclrtCreateNotify, aclrtCreateNotifyFunc, rtHandle, "aclrtCreateNotify");
     DL_LOAD_SYM(pAclrtGetNotifyId, aclrtGetNotifyIdFunc, rtHandle, "aclrtGetNotifyId");
     DL_LOAD_SYM(pAclrtDestroyNotify, aclrtDestroyNotifyFunc, rtHandle, "aclrtDestroyNotify");
-    DL_LOAD_SYM_OPTIONAL(pAclrtRecordNotify, aclrtRecordNotifyFunc, rtHandle, "aclrtRecordNotify");
     DL_LOAD_SYM(pAclrtWaitAndResetNotify, aclrtWaitAndResetNotifyFunc, rtHandle, "aclrtWaitAndResetNotify");
     DL_LOAD_SYM_OPTIONAL(pAclrtCtxGetFloatOverflowAddr, aclrtCtxGetFloatOverflowAddrFunc, rtHandle,
                          "aclrtCtxGetFloatOverflowAddr");
@@ -266,7 +264,6 @@ void DlAclApi::CleanupLibrary()
     pAclrtCreateNotify = nullptr;
     pAclrtGetNotifyId = nullptr;
     pAclrtDestroyNotify = nullptr;
-    pAclrtRecordNotify = nullptr;
     pAclrtWaitAndResetNotify = nullptr;
     pAclrtCtxGetFloatOverflowAddr = nullptr;
     pAclrtGetCurrentContext = nullptr;

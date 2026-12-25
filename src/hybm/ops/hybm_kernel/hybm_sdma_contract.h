@@ -59,20 +59,9 @@ struct HybmSdmaOrchParam {
     uint32_t rankCount;   /* 世界大小，决定有效对端队列范围 */
     uint64_t poolBaseGva; /* 池窗口基址(对端段基 → 对端 rank = (dstSeg - poolBaseGva)/symSize) */
     uint32_t producerMask; /* 允许提交的逻辑block，与设备元数据一致 */
-    uint16_t secondarySqId;     /* 第二条 CP 流的 SQ 编号，与流编号均为零时只使用主队列 */
-    uint16_t secondaryStreamId;
-};
-static_assert(sizeof(HybmSdmaOrchParam) == 88, "Param 尺寸漂移");
-
-// 只有按需入口使用扩展参数。常驻入口的协议继续保持 88 字节。
-struct HybmSdmaOrchWindowParam {
-    HybmSdmaOrchParam base;
-    uint32_t requests;
     uint32_t reserved;
 };
-static_assert(sizeof(HybmSdmaOrchWindowParam) == 96, "WindowParam 尺寸漂移");
-constexpr uint32_t HYBM_SDMA_ORCH_EXIT_WINDOW = 3;
-constexpr uint32_t HYBM_SDMA_ORCH_MAX_REQUESTS = 4096;
+static_assert(sizeof(HybmSdmaOrchParam) == 88, "Param 尺寸漂移");
 
 // 部署与清理确认使用独立参数，结果必须携带本次nonce。
 struct HybmSdmaDeployCheck {
@@ -124,7 +113,6 @@ constexpr uint64_t HYBM_SDMA_ORCH_WS_DBG_RING_CNT_OFF = 176; /* u64: 累计逐�
 constexpr uint64_t HYBM_SDMA_ORCH_WS_DBG_RING_OFF = 184;     /* 60 × 64B 环形逐单日志 */
 constexpr uint32_t HYBM_SDMA_ORCH_DBG_RING_SLOTS = 60;       /* (4096-184-32)/64 */
 constexpr uint64_t HYBM_SDMA_ORCH_WS_NEXT_TASK_OFF = 4032; /* 同一硬件流跨轮保留下一条 SQE 的 Task ID */
-constexpr uint64_t HYBM_SDMA_ORCH_WS_SECONDARY_PAD_OFF = 4080; /* 第二条 SQ 的独立占位区 */
 constexpr uint64_t HYBM_SDMA_ORCH_WS_PAD_SCRATCH_OFF = 4088; /* 8B: 尾值防 0 占位 SQE 的暂存地址 */
 struct HybmSdmaOrchDbgMail {                                  /* 单条逐单日志(64B, 单缓存行) */
     uint64_t seq;         /* 消费的请求序号 */

@@ -25,6 +25,7 @@ def check(rank, devices, pg, store):
     target = f"npu:{device}"
     dist.all_reduce(torch.zeros(64, device=target))
     torch.npu.synchronize()
+    comm = dist.group.WORLD._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
     session = SmemSession(device, rank, 2, store_url=store, pool_bytes=96 << 20)
     try:
 
@@ -35,8 +36,10 @@ def check(rank, devices, pg, store):
         packed = torch_npu.npu_format_cast(weight, 29)
         for n in (4096, 3968, 2048, 1920, 1024, 1920):
             x, shared, gate = data(n), data(n), data(n, 1) * 0.25
-            ref = torch.nn.functional.linear(x, weight)
+            ref = torch.nn.functional.linear(x, packed)
             dist.all_reduce(ref)
+            mc2 = torch_npu.npu_mm_all_reduce_base(x, weight.t(), comm)
+            torch.testing.assert_close(mc2, ref, atol=0, rtol=0)
             actual = session.launch(x, packed, n)
             torch.testing.assert_close(actual, ref, atol=0, rtol=0)
             ref = x + gate * shared
@@ -48,7 +51,7 @@ def check(rank, devices, pg, store):
             torch.testing.assert_close(result, ref, atol=0, rtol=0)
             if any(session.status.cpu().tolist()):
                 raise RuntimeError(f"device error rank={rank} rows={n}")
-            print(f"rank={rank} rows={n} projection and MoE exact", flush=True)
+            print(f"rank={rank} rows={n} MC2, projection and MoE exact", flush=True)
     finally:
         session.teardown()
         dist.destroy_process_group()

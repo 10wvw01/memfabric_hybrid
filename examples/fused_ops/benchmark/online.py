@@ -10,15 +10,14 @@ from offline import config, enable_fusion
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("case", choices=["hccl", "fused"])
+    parser.add_argument("case", choices=["hccl", "mc2", "fused", "fused-moe"])
     parser.add_argument("--mode", choices=["eager", "graph"], default="eager")
     parser.add_argument("--devices", default="0,1")
     parser.add_argument("--port", default=8000, type=int)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     cfg = config(args)
-    if args.case == "fused":
-        enable_fusion(cfg)
+    enable_fusion(cfg, args.case)
     cmd = [
         "vllm",
         "serve",

@@ -3,15 +3,6 @@
 
 namespace custom {
 namespace {
-TransferWindow moeWindow(int64_t base, uint32_t count)
-{
-    static auto submit = getSubmit();
-    TORCH_CHECK(c10_npu::currentStreamCaptureStatusMayInitCtx() == c10_npu::CaptureStatus::None,
-                "MemFabric MoE prefill requires eager dispatch");
-    return {submit, static_cast<uint64_t>(base), count};
-}
-
-
 void reduceTail(const at::Tensor& routed, const at::Tensor& shared, const at::Tensor& gate,
                 at::Tensor& result, int64_t gva, int64_t symm, int64_t status, int64_t rank, int64_t parts, bool prepared)
 {
@@ -26,8 +17,9 @@ void reduceTail(const at::Tensor& routed, const at::Tensor& shared, const at::Te
                 rank >= 0 && rank < 2 && gva && status && symm >= static_cast<int64_t>(kTailFloor),
                 "Invalid MoE tail geometry");
     const int64_t ready = prepared;
-    const auto window = moeWindow(gva, tp2_tail_requests(static_cast<uint32_t>(parts), prepared));
-    EXEC_NPU_CMD_V1(aclnnMemfabricTail310p, window, routed, shared, gate, gva, symm, status, rank,
+    TORCH_CHECK(c10_npu::currentStreamCaptureStatusMayInitCtx() == c10_npu::CaptureStatus::None,
+                "MemFabric MoE prefill requires eager dispatch");
+    EXEC_NPU_CMD_V1(aclnnMemfabricTail310p, routed, shared, gate, gva, symm, status, rank,
                     rows, parts, ready, result);
 }
 }

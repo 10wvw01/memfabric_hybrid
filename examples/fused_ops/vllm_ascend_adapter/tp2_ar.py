@@ -63,12 +63,14 @@ def tensor_ok(tensor, rows, width=WIDTH):
 
 
 class TP2Reduce:
-    """Install one MemFabric session per model worker."""
+    """Use the same prompt routing for MC2 and MemFabric."""
 
     def __init__(self, worker, options):
         from vllm.model_executor.models.qwen3_5 import Qwen3_5DecoderLayer
 
         self.rank = int(worker.rank)
+        self.backend = options.get("backend", "fused")
+        self.session = None
         self.sites = frozenset(options.get("sites", SITES))
         self.parts = int(options.get("parts", 8))
         self.moe_min_rows = int(options.get("moe_min_rows", MIN_ROWS))
@@ -80,7 +82,9 @@ class TP2Reduce:
         config = worker.vllm_config
         parallel = config.parallel_config
         if (
-            not self.sites
+            self.backend not in ("mc2", "fused")
+            or (self.backend == "mc2" and "moe" in self.sites)
+            or not self.sites
             or not self.sites.issubset(SITES)
             or not 1 <= self.parts <= 8
             or not MIN_ROWS <= self.moe_min_rows <= MAX_ROWS
@@ -112,6 +116,15 @@ class TP2Reduce:
         expected = {"full": 10, "gdn": 30, "moe": 40}
         if self.metadata_key is None or any(self.bound[k] != expected[k] for k in self.sites):
             raise RuntimeError(f"Incomplete installation: {self.bound}")
+        if self.backend == "mc2":
+            from torch import distributed as dist
+            from vllm.distributed import get_tp_group
+
+            group = get_tp_group().device_group
+            rank = dist.get_global_rank(group, dist.get_rank(group))
+            self.comm = group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
+            return
+
         from xops_iar_310p3 import SmemSession
 
         dev = int(worker.local_rank)
@@ -130,7 +143,7 @@ class TP2Reduce:
             raise RuntimeError("TP2 MemFabric warmup failed")
 
     def region(self, rows):
-        if self.session is None:
+        if self.backend == "fused" and self.session is None:
             return None
         if rows < MIN_ROWS or rows > MAX_ROWS or torch.compiler.is_compiling():
             return None
@@ -146,6 +159,7 @@ class TP2Reduce:
         torch.npu.current_stream().synchronize()
         return {
             "rank": self.rank,
+            "backend": self.backend,
             "bound": dict(self.bound),
             "calls": dict(self.calls),
             "mixed": dict(self.mixed),
@@ -169,7 +183,8 @@ class TP2Reduce:
             raise ValueError(f"Unsupported {site} layer {index} projection")
         original = layer.forward
         name = f"{site}.{index}"
-        weight = torch_npu.npu_format_cast(layer.weight, 29)
+        # 310P 的 MC2 二维权重入口使用 ND。提前转换，避免每步重新排布权重。
+        weight = torch_npu.npu_format_cast(layer.weight, 2 if self.backend == "mc2" else 29)
         self.bound[site] += 1
 
         @wraps(original)
@@ -180,8 +195,11 @@ class TP2Reduce:
                     self.skipped[name] += 1
                 return original(input_, **kwargs)
             start, end = region
-            output = torch.empty_like(input_)
-            self.project_rows(input_, weight, output, start, end)
+            if self.backend == "mc2" and start == 0 and end == len(input_):
+                output = torch_npu.npu_mm_all_reduce_base(input_, weight.t(), self.comm)
+            else:
+                output = torch.empty_like(input_)
+                self.project_rows(input_, weight, output, start, end)
             if start or end < len(input_):
                 for a, b in ((0, start), (end, len(input_))):
                     if a < b:
@@ -196,7 +214,10 @@ class TP2Reduce:
         src = x[a:b]
         if torch_npu.get_npu_format(src) != 2:
             src = torch_npu.npu_format_cast(src, 2)
-        self.session.launch(src, w, b - a, out=y[a:b])
+        if self.backend == "mc2":
+            y[a:b].copy_(torch_npu.npu_mm_all_reduce_base(src, w.t(), self.comm))
+        else:
+            self.session.launch(src, w, b - a, out=y[a:b])
 
     def reduce_rows(self, routed, shared, gate, y, *, prepared=False, parts=None):
         torch.ops.custom.memfabric_tail310p(routed, shared, gate, y, *self.args, parts or self.parts, prepared)

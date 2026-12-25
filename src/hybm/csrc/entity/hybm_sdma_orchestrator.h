@@ -80,9 +80,6 @@ public:
     /* 引用计数 -1; 归零停止监督线程并逆序清理 */
     void Release();
 
-    // 单个生产流按提交顺序调用，每次紧随一个产生 requests 个请求的算子。
-    Result SubmitWindow(void *stream, uint64_t poolBase, uint32_t requests);
-
     /* 初始化就绪标志(ready 且 configured 才完整可用) */
     bool Ready() const noexcept
     {
@@ -108,7 +105,6 @@ public:
 private:
     SdmaOrchestrator() = default;
     Result InitOnce(uint16_t devId);       /* 全量初始化入口(锁内) */
-    Result InitSecondaryStream();
     Result InitCpStream(uint16_t devId);   /* CP 流 + sqId/streamId/dieId */
     Result AllocWorkspace();               /* 工作区分配与清零 */
     Result PrepareRuntimeJson(const std::string &jsonPath, std::string &runtimeJson);
@@ -125,9 +121,8 @@ private:
     Result CheckDeploymentResult(const void *bytes, size_t size, bool allowPresent = false);
     Result CopyToSearchPath(const std::string &deviceSoName, uint64_t soSize); /* 提交设备内复制 */
     Result ValidateProducerMask(uint32_t producerMask) const;
-    Result ConfigureWindow();
-    Result LaunchEpoch(void *stream, uint32_t requests = 0);     /* 单轮下发到指定流(首轮 ConfigureOrch 内联, 后续由监督线程) */
-    void SupervisorLoop();
+    Result LaunchEpoch(void *stream);     /* 单轮下发到指定流(首轮 ConfigureOrch 内联, 后续由监督线程) */
+    void SupervisorLoop();                 /* 监督线程: 每 100ms 写报时计数+读结果区, 发现当前轮退出即重新拉起 */
     void DestroyEpochResources();          /* epoch 流 teardown(先同步确认退出再销毁; 幂等) */
     void Cleanup();                        /* 逆序清理(锁内, 归零时) */
 
@@ -157,10 +152,6 @@ private:
     std::atomic<uint64_t> workspace_{0};   /* 工作区设备地址(原子: 同上) */
     std::atomic<bool> stopFlag_{false};    /* 监督线程退出标志(StopEpoch 置位) */
     std::thread supervisor_;               /* 监督线程(分轮模式启动: 写报时计数/读结果区/换轮; 永不退出诊断模式不启动) */
-    void *secondaryStream_{nullptr};
-    uint32_t secondarySqId_{0};
-    int32_t secondaryStreamId_{0};
-    void *windowNotify_{nullptr};
 };
 } // namespace mf
 } // namespace ock

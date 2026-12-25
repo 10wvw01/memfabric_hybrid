@@ -878,7 +878,7 @@ inline void UnInitCacheThreadLocal()
 
 
 // EXEC_NPU_CMD_V1：两段式 aclnn 调用宏（与 torch_npu 内置算子同款路径）。
-// 用法：EXEC_NPU_CMD_V1(aclnnXxx, 提交前回调, 实参...)，展开后按顺序做五件事：
+// 用法：EXEC_NPU_CMD_V1(aclnnXxx, 实参...)，展开后按顺序做五件事：
 //   1. 符号解析：取 aclnnXxxGetWorkspaceSize / aclnnXxx 以及内存、缓存
 //      钩子的函数地址（static，进程内只解析一次）；
 //   2. 调用前准备：初始化线程本地大页内存与 aclnn 缓存；
@@ -891,7 +891,7 @@ inline void UnInitCacheThreadLocal()
 //   5. 调用后回收：闭包内先释放全部 ACL 对象与大页内存，宏尾部再回收
 //      线程本地缓存。
 // 宿主线程立即返回；kernel 完成顺序由流保证。
-#define EXEC_NPU_CMD_V1(aclnn_api, before_launch, ...)                                                                                \
+#define EXEC_NPU_CMD_V1(aclnn_api, ...)                                                                                \
     do {                                                                                                               \
         static const auto getWorkspaceSizeFuncAddr = GetOpApiFuncAddr(#aclnn_api "GetWorkspaceSize");                  \
         static const auto opApiFuncAddr = GetOpApiFuncAddr(#aclnn_api);                                                \
@@ -933,8 +933,7 @@ inline void UnInitCacheThreadLocal()
                 at::empty({workspace_size}, options.dtype(at::kByte));                                                 \
             workspace_addr = const_cast<void *>(workspace_tensor.storage().data());                                    \
         }                                                                                                              \
-        auto acl_call = [converted_params, workspace_addr, workspace_size, acl_stream, executor, before_launch]()->int {\
-            before_launch(acl_stream);                                                                                 \
+        auto acl_call = [converted_params, workspace_addr, workspace_size, acl_stream, executor]()->int {\
             OpApiFunc opApiFunc = reinterpret_cast<OpApiFunc>(opApiFuncAddr);                                          \
             auto api_ret = opApiFunc(workspace_addr, workspace_size, executor, acl_stream);                            \
             TORCH_CHECK(api_ret==0, "call " #aclnn_api " failed");                                                     \

@@ -134,9 +134,8 @@ class SmemSession:
                 f"{POOL_FLOOR_BYTES} (derived from the kernel layout)"
             )
         self._epoch = _EPOCH_BASE
-        # 仅为按需提交的 eager 算子缓存执行器。常驻服务仍允许直接捕获整次调用。
-        on_demand = os.getenv("MF_SDMA_ORCH_ON_DEMAND") == "1"
-        reuse = on_demand and os.getenv("PREFILL_REUSE_EXECUTOR", "1") == "1"
+        # 在会话内按行数缓存执行器，用于即时执行的 Prefill。
+        reuse = os.getenv("PREFILL_REUSE_EXECUTOR", "1") == "1"
         self._plans = {} if reuse else None
         self._pool = None
         self._gva = 0
@@ -231,7 +230,7 @@ class SmemSession:
         if self._pool is not None:
             self._api.lib.smem_shm_control_barrier(self._pool)
             if self._plans:
-                torch.npu.synchronize(self.device)
+                torch.npu.current_stream(self.device).synchronize()
                 self._plans.clear()
             self._api.lib.smem_shm_destroy(self._pool, 0)
             self._api.lib.smem_shm_uninit(0)

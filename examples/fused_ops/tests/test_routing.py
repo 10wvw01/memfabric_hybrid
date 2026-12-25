@@ -53,6 +53,7 @@ def dummy_runtime():
     runtime = ar.TP2Reduce.__new__(ar.TP2Reduce)
     runtime.metadata_key = "attn"
     runtime.observer = None
+    runtime.backend = "fused"
     runtime.session = Mock()
     runtime.rank = 0
     runtime.bound = Counter()
@@ -125,3 +126,36 @@ def test_moe_tail_respects_prompt_order_and_falls_back_on_both_sides():
     ref = x + gate * w + 2
     ref[2:8] += 2
     torch.testing.assert_close(y, ref, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_mc2_only_receives_prompt(mixed):
+    runtime = dummy_runtime()
+    runtime.backend = "mc2"
+    runtime.session = None
+    runtime.comm = "tp"
+    start = 8 if mixed else 0
+    runtime.region = Mock(return_value=(start, start + 1024))
+    layer = SimpleNamespace(
+        input_is_parallel=True,
+        bias=None,
+        reduce_results=True,
+        return_bias=True,
+        tp_size=2,
+        weight=torch.zeros((2048, 2048), dtype=torch.float16),
+        quant_method=type("AscendUnquantizedLinearMethod", (), {})(),
+        forward=Mock(side_effect=lambda x: (x + 1, None)),
+    )
+    x = torch.zeros(start + 1024, 2048, dtype=torch.float16)
+    with (
+        patch.object(ar.torch_npu, "npu_format_cast", side_effect=lambda t, fmt: t) as cast,
+        patch.object(ar.torch_npu, "get_npu_format", return_value=2),
+        patch.object(ar.torch_npu, "npu_mm_all_reduce_base", side_effect=lambda t, w, comm: t + 2) as mc2,
+    ):
+        runtime.bind_projection(layer, "full", 3)
+        out, bias = layer.forward(x)
+    assert cast.call_args.args[1] == 2
+    assert mc2.call_count == 1 and mc2.call_args.args[0].shape == (1024, 2048)
+    assert mc2.call_args.args[2] == "tp"
+    assert bias is None and torch.all(out[start:] == 2) and torch.all(out[:start] == 1)
+    assert runtime.calls["full.3"] == 1 and runtime.mixed["full.3"] == int(mixed)

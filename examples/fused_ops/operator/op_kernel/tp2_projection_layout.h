@@ -1,7 +1,6 @@
 #pragma once
 #include "smem_mm_iar_310p3_inline_layout.h"
 
-// Both the host SDMA service and the device-side projection must count the same packets.
 // A packet sends one readiness notification and one GET on the paired protocol.
 #ifdef __CCE_AICORE__
 __aicore__
