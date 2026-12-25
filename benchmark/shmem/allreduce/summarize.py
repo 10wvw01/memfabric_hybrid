@@ -1,4 +1,5 @@
 """Aggregate per-iteration slowest-rank timings, after successful validation."""
+
 import argparse
 import json
 import math
@@ -38,9 +39,11 @@ def summarize(directory):
         for name in ("host_us", "event_us", "enqueue_us"):
             values = sorted(max(rank[key][name] for rank in ranks) for key in keys)
             result[dim][name] = {
-                "mean": statistics.mean(values), "p50": statistics.median(values),
-                "p95": values[math.ceil(len(values) * .95) - 1],
-                "p99": values[math.ceil(len(values) * .99) - 1], "max": max(values),
+                "mean": statistics.mean(values),
+                "p50": statistics.median(values),
+                "p95": values[math.ceil(len(values) * 0.95) - 1],
+                "p99": values[math.ceil(len(values) * 0.99) - 1],
+                "max": max(values),
             }
     return result
 
@@ -49,8 +52,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    result = {p.name: summarize(p) for p in sorted(args.directory.iterdir())
-              if p.is_dir() and (p / "rank0.log").exists()}
+    result = {
+        p.name: summarize(p) for p in sorted(args.directory.iterdir()) if p.is_dir() and (p / "rank0.log").exists()
+    }
     if not result:
         parser.error("No benchmark logs found")
     text = json.dumps(result, indent=2)

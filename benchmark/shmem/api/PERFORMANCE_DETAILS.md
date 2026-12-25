@@ -3,7 +3,7 @@
 本目录保存独立接口的测试代码和数据：[main.asc](main.asc)、[build.sh](build.sh)、[run.sh](run.sh)、[summarize.py](summarize.py)。
 原实现与PR88优化实现使用相同接口测试源码，分别链接各自配套库，各78组，共156组。
 设备6的rank 0每个Kernel仅启动一个AICore block，设备7由Host准备和检查数据。
-AllReduce及HCCL见[AllReduce报告](../shmem_310p_allreduce/PERFORMANCE_DETAILS.md)。
+AllReduce及HCCL见[AllReduce报告](../allreduce/PERFORMANCE_DETAILS.md)。
 
 ## 计时与采样方法
 

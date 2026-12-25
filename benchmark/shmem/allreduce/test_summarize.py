@@ -13,8 +13,10 @@ class SummaryTest(unittest.TestCase):
         for rank in (0, 1):
             rows = []
             for dim in (256, 512, 1024, 2048, 4096):
-                rows += [f"SAMPLE rank={rank} dim={dim} iteration=0 host_us={10+rank} "
-                         f"event_us={5-rank} enqueue_us=1", f"PASS rank={rank} dim={dim} full_payload_checked=1"]
+                rows += [
+                    f"SAMPLE rank={rank} dim={dim} iteration=0 host_us={10 + rank} event_us={5 - rank} enqueue_us=1",
+                    f"PASS rank={rank} dim={dim} full_payload_checked=1",
+                ]
             rows.append(f"PASS rank={rank} cleanup_complete=1")
             (self.path / f"rank{rank}.log").write_text("\n".join(rows))
 
@@ -32,8 +34,9 @@ class SummaryTest(unittest.TestCase):
 
     def test_rejects_missing_rank_sample(self):
         p = self.path / "rank1.log"
-        p.write_text("\n".join(line for line in p.read_text().splitlines()
-                               if not line.startswith("SAMPLE rank=1 dim=256")))
+        p.write_text(
+            "\n".join(line for line in p.read_text().splitlines() if not line.startswith("SAMPLE rank=1 dim=256"))
+        )
         with self.assertRaises(ValueError):
             summarize(self.path)
 

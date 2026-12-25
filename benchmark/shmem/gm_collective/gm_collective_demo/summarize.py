@@ -1,4 +1,5 @@
 """Summarize GM communication and consumption after checking both ranks."""
+
 import json
 import math
 from pathlib import Path
@@ -16,8 +17,10 @@ def summarize(directory):
         if not any("cleanup_complete=1" in line for line in lines):
             raise ValueError(f"Missing cleanup: {directory}, rank {rank}")
         rows = [dict(re.findall(r"(\w+)=([^ ]+)", line)) for line in lines if line.startswith("SAMPLE ")]
-        samples = {int(row["iteration"]): {key: float(row[key]) for key in
-                   ("event_us", "host_us", "enqueue_us")} for row in rows}
+        samples = {
+            int(row["iteration"]): {key: float(row[key]) for key in ("event_us", "host_us", "enqueue_us")}
+            for row in rows
+        }
         if len(samples) != len(rows) or set(samples) != set(range(len(rows))):
             raise ValueError(f"Invalid sample coverage: {directory}, rank {rank}")
         ranks.append(samples)
@@ -28,8 +31,12 @@ def summarize(directory):
         values = sorted(max(rank[i][metric] for rank in ranks) for i in ranks[0])
         if any(not math.isfinite(value) or value <= 0 for value in values):
             raise ValueError(f"Invalid timing: {directory}, {metric}")
-        result[metric] = {"mean": statistics.mean(values), "p50": statistics.median(values),
-                          "p95": values[math.ceil(len(values) * .95) - 1], "max": values[-1]}
+        result[metric] = {
+            "mean": statistics.mean(values),
+            "p50": statistics.median(values),
+            "p95": values[math.ceil(len(values) * 0.95) - 1],
+            "max": values[-1],
+        }
     return result
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-ROOT="$(cd ../../.. && pwd)"
+ROOT="$(cd ../../../.. && pwd)"
 : "${ASCEND_HOME_PATH:?Load CANN environment}"
 export LD_LIBRARY_PATH="$ROOT/build/src/smem/csrc:$ROOT/build/src/hybm/csrc:"\
 "$ASCEND_HOME_PATH/lib64:${LD_LIBRARY_PATH:-}"

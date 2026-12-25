@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-ROOT="$(cd ../../.. && pwd)"
+ROOT="$(cd ../../../.. && pwd)"
 mkdir -p build
 OUTPUT="${OUTPUT:-build/gm_demo}"
 bisheng --npu-arch=dav-2002 -O2 -std=c++17 -x asc main.asc -o "$OUTPUT" \
