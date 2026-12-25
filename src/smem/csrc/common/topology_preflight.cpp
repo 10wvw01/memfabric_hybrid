@@ -42,9 +42,8 @@ Result PublishTopologyRecord(StorePtr &store, uint32_t rankId, uint32_t devId, c
 static Result GatherTopologyRecords(StorePtr &store, uint32_t rankId, uint32_t rankSize, int64_t timeoutMs,
                                     const std::string &logTag, std::unordered_map<std::string, std::string> &topoMap)
 {
-    /* gather all ranks' topology records */
     auto gatherStart = std::chrono::steady_clock::now();
-    while (true) {
+    while (topoMap.size() < rankSize) {
         topoMap.clear();
         auto ret = store->PrefixGet(TOPO_PREFIX, topoMap);
         if (ret != 0) {

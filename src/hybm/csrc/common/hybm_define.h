@@ -113,9 +113,11 @@ constexpr int32_t SOC_TYPE_310P = 4;
 /* 310P3 Duo: two dies per physical card. deviceId/2 identifies the physical card.
  * dev0/dev1 → card0, dev2/dev3 → card1, etc.
  * Encapsulate the /2 division to avoid magic numbers scattered across the codebase. */
+constexpr uint32_t DIES_PER_CARD = 2U;
+
 static inline uint32_t PhysicalCardId(uint32_t deviceId) noexcept
 {
-    return deviceId / 2U;
+    return deviceId / DIES_PER_CARD;
 }
 
 static inline bool IsSamePhysicalCard(uint32_t devA, uint32_t devB) noexcept

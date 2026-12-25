@@ -541,7 +541,7 @@ Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info
                                                     << " peer_phy:" << info.devicePhyId);
         return BM_NOT_SUPPORTED;
     }
-    if ((options_.rankCnt == 2 || options_.rankCnt == 4) && info.rankId >= options_.rankCnt) {
+    if (RequiresDiePairs(options_.rankCnt) && info.rankId >= options_.rankCnt) {
         BM_LOG_ERROR("310P设备池rank超出范围 rank:" << info.rankId << " rankCnt:" << options_.rankCnt);
         return BM_INVALID_PARAM;
     }
@@ -556,7 +556,7 @@ Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info
 
 Result HybmVmmBasedSegment::Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept
 {
-    if (!IsValidDiePairTopology(options_.rankCnt, rankDevices)) {
+    if (RequiresDiePairs(options_.rankCnt) && !IsValidDiePairTopology(options_.rankCnt, rankDevices)) {
         BM_LOG_ERROR("310P拓扑要求每张卡使用两个不同的die rankCnt:" << options_.rankCnt
                      << " ranks:" << rankDevices.size() << " local_phy:" << devicePhyId_);
         return BM_NOT_SUPPORTED;

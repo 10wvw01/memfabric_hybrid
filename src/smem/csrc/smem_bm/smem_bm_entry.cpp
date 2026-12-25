@@ -19,7 +19,7 @@
 #include "hybm_data_op.h"
 #include "hybm.h"
 #include "topology_preflight.h"
-#include "hybm_define.h"
+#include "hybm_device_topology.h"
 #include "mf_env_define.h"
 #include "mf_env_util.h"
 #include "smem_store_factory.h"
@@ -461,7 +461,8 @@ Result SmemBmEntry::TopologyPreflight()
         SM_LOG_ERROR("BM physical device unavailable, rank:" << options_.rank << " deviceId:" << coreOptions_.devId);
         return SM_ERROR;
     }
-    return CheckTopologyP2PSlots(_configStore, options_.rank, physicalId, options_.rankSize, timeoutMs, "BM", true);
+    return CheckTopologyP2PSlots(_configStore, options_.rank, physicalId, options_.rankSize, timeoutMs, "BM",
+                                 mf::RequiresDiePairs(options_.rankSize));
 }
 
 Result SmemBmEntry::Join(uint32_t flags)

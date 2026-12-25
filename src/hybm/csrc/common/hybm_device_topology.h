@@ -18,13 +18,16 @@
 
 namespace ock {
 namespace mf {
+constexpr bool RequiresDiePairs(uint32_t rankCount) noexcept
+{
+    constexpr uint32_t twoCardRanks = DIES_PER_CARD * 2U;
+    return rankCount == DIES_PER_CARD || rankCount == twoCardRanks;
+}
+
 // BM 在 Join 前检查完整组，VMM 增量导入时只检查已知的 rank。
 // 每卡只有两个 die，因此设备不重复且卡数不超限时，完整组必然成对。
 inline bool IsValidDiePairTopology(uint32_t rankCount, const std::map<uint32_t, uint32_t> &rankDevices)
 {
-    if (rankCount != 2 && rankCount != 4) {
-        return true;
-    }
     std::set<uint32_t> devices;
     std::set<uint32_t> cards;
     for (const auto &[rank, device] : rankDevices) {
@@ -33,7 +36,7 @@ inline bool IsValidDiePairTopology(uint32_t rankCount, const std::map<uint32_t, 
         }
         cards.insert(PhysicalCardId(device));
     }
-    return cards.size() <= rankCount / 2;
+    return cards.size() <= rankCount / DIES_PER_CARD;
 }
 } // namespace mf
 } // namespace ock
