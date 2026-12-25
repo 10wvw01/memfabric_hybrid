@@ -193,6 +193,17 @@ TEST_F(SdmaSqCapacityTest, WrappedFullQueueAlsoWaitsForConsumption)
     EXPECT_EQ(context.sqHead, 4U);
 }
 
+TEST_F(SdmaSqCapacityTest, FullQueueResumesOnNextScan)
+{
+    nextHead = 0;
+    ASSERT_EQ(submitSqe(&param, &context, sqe), SQ_BUSY);
+    nextHead = 2;
+    EXPECT_EQ(submitSqe(&param, &context, sqe), 0);
+    EXPECT_EQ(queryCount, 2U);
+    EXPECT_EQ(sleepCount, 0U);
+    EXPECT_EQ(context.sqTail, 0U);
+}
+
 TEST_F(SdmaSqCapacityTest, StalledConsumerDoesNotChangeQueueOrTail)
 {
     nextHead = 0;
@@ -613,7 +624,7 @@ protected:
         storeCell(params + 8, 1);
     }
 
-    int32_t Run()
+    int32_t Run(SqContext *secondary = nullptr, uint32_t remaining = 8)
     {
         return consumeBatch(&param, &context, 0, scan, batch, [this](uint32_t queue) {
             ++reads;
@@ -624,7 +635,7 @@ protected:
                 publishAfterSnapshot = false;
             }
             return tail;
-        });
+        }, secondary, remaining);
     }
 };
 
@@ -758,6 +769,104 @@ TEST_F(SdmaBatchTest, FullSqReturnsToEpochStopCheck)
     EXPECT_EQ(context.result->exitReason, ock::mf::HYBM_SDMA_ORCH_EXIT_STOP);
     EXPECT_EQ(context.result->consumed, 0U);
     EXPECT_EQ(loadCell(param.resBase + SMEM_SHM_SDMA_RS_REQ_HEAD), 0U);
+}
+
+TEST_F(SdmaBatchTest, WindowLimitPreservesFollowingRequests)
+{
+    Publish(0, 6);
+    ASSERT_EQ(Run(nullptr, 0), 0);
+    EXPECT_EQ(batch, 0U);
+    ASSERT_EQ(Run(nullptr, 3), 0);
+    EXPECT_EQ(batch, 3U);
+    EXPECT_EQ(scan.heads[0], 3U);
+    EXPECT_EQ(context.result->consumed, 3U);
+    ASSERT_EQ(Run(), 0);
+    EXPECT_EQ(batch, 3U);
+    EXPECT_EQ(scan.heads[0], 6U);
+    EXPECT_EQ(context.result->consumed, 6U);
+}
+
+TEST_F(SdmaBatchTest, LimitSharedByBothSubmissionQueues)
+{
+    alignas(64) std::array<uint8_t, 128 * kSqeSize> otherRing{};
+    auto secondary = context;
+    secondary.sqBase = reinterpret_cast<uint64_t>(otherRing.data());
+    secondary.sqId = 7;
+    Publish(0, 2);
+    Publish(1, 2);
+    ASSERT_EQ(Run(&secondary, 2), 0);
+    EXPECT_EQ(batch, 2U);
+    EXPECT_EQ(context.result->consumed, 2U);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(secondary.sqTail, 2U);
+    ASSERT_EQ(Run(&secondary, 20), 0);
+    EXPECT_EQ(batch, 2U);
+    EXPECT_EQ(context.result->consumed, 4U);
+}
+
+TEST(SdmaWindowKernelTest, RejectInvalidRequestLimitWithoutTouchingWorkspace)
+{
+    EXPECT_EQ(HybmSdmaOrchWindow(nullptr), 1U);
+    ock::mf::HybmSdmaOrchWindowParam arg{};
+    arg.requests = ock::mf::HYBM_SDMA_ORCH_MAX_REQUESTS + 1;
+    EXPECT_EQ(HybmSdmaOrchWindow(&arg), 1U);
+}
+
+TEST_F(SdmaBatchTest, SecondaryQueueKeepsEachProducerOnOneStream)
+{
+    alignas(64) std::array<uint8_t, 128 * kSqeSize> otherRing{};
+    auto secondary = context;
+    secondary.sqBase = reinterpret_cast<uint64_t>(otherRing.data());
+    secondary.sqId = 7;
+    Publish(0, 1);
+    Publish(1, 2);
+    Publish(3, 1);
+    ASSERT_EQ(Run(&secondary), 0);
+    EXPECT_EQ(batch, 4U);
+    EXPECT_EQ(context.sqTail, 2U);
+    EXPECT_EQ(secondary.sqTail, 6U);
+    EXPECT_EQ(scan.heads[1], 2U);
+    EXPECT_EQ(scan.heads[3], 1U);
+    EXPECT_EQ(context.result->consumed, 4U);
+    EXPECT_TRUE(context.pendingDoorbell);
+    EXPECT_TRUE(secondary.pendingDoorbell);
+}
+
+TEST_F(SdmaBatchTest, SecondaryQueueFlushesItsNotificationImmediately)
+{
+    alignas(64) std::array<uint8_t, 128 * kSqeSize> otherRing{};
+    auto secondary = context;
+    secondary.sqBase = reinterpret_cast<uint64_t>(otherRing.data());
+    secondary.sqId = 7;
+    Publish(0, 1);
+    PublishNotify(1);
+    ASSERT_EQ(Run(&secondary), 0);
+    EXPECT_TRUE(context.pendingDoorbell);
+    EXPECT_FALSE(secondary.pendingDoorbell);
+    EXPECT_EQ(configCount, 1U);
+    EXPECT_EQ(publishedTail, secondary.sqTail);
+}
+
+TEST_F(SdmaBatchTest, SecondaryQueueRejectsReusedPrimaryBinding)
+{
+    param.secondarySqId = param.sqId;
+    param.secondaryStreamId = 15;
+    SqContext secondary{};
+    EXPECT_NE(initSecondaryQueue(&param, secondary), 0);
+    EXPECT_EQ(queryCount, 0U);
+}
+
+TEST_F(SdmaBatchTest, SecondaryQueueFailureDoesNotAcknowledgeMailbox)
+{
+    alignas(64) std::array<uint8_t, 128 * kSqeSize> otherRing{};
+    auto secondary = context;
+    secondary.sqBase = reinterpret_cast<uint64_t>(otherRing.data());
+    secondary.sqId = 7;
+    secondary.sqDepth = 2;
+    Publish(1, 1);
+    EXPECT_NE(Run(&secondary), 0);
+    EXPECT_EQ(scan.heads[1], 0U);
+    EXPECT_EQ(context.sqTail, 0U);
 }
 
 TEST_F(SdmaBatchTest, EmptyPassDoesNotSubmitRequests)

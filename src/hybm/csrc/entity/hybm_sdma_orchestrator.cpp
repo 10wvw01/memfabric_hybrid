@@ -152,6 +152,28 @@ Result SdmaOrchestrator::InitOnce(uint16_t devId)
     return BM_OK;
 }
 
+Result SdmaOrchestrator::InitSecondaryStream()
+{
+    auto ret = DlAclApi::AclrtCreateStreamWithConfig(&secondaryStream_, 0, HYBM_ACL_STREAM_DEVICE_USE_ONLY);
+    if (ret == BM_OK) {
+        ret = DlAclApi::AclrtStreamGetId(secondaryStream_, &secondaryStreamId_);
+    }
+    if (ret == BM_OK) {
+        ret = DlRtApi::RtStreamGetSqid(secondaryStream_, &secondarySqId_);
+    }
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("create secondary CP stream failed, ret: " << ret << " devId: " << devId_);
+        return ret;
+    }
+    if (secondarySqId_ == sqId_ || secondarySqId_ > UINT16_MAX || secondaryStreamId_ < 0 ||
+        secondaryStreamId_ > UINT16_MAX || (secondarySqId_ == 0 && secondaryStreamId_ == 0)) {
+        BM_LOG_ERROR("invalid secondary CP stream, sqId: " << secondarySqId_ << " streamId: " << secondaryStreamId_);
+        return BM_INVALID_PARAM;
+    }
+    BM_LOG_INFO("secondary CP stream ready, sqId: " << secondarySqId_ << " streamId: " << secondaryStreamId_);
+    return BM_OK;
+}
+
 Result SdmaOrchestrator::InitCpStream(uint16_t devId)
 {
     // 创建 CP 流: DEVICE_USE_ONLY 使其 SQ 注册进 CP1 进程 trs 表(X3/A.3)
@@ -169,6 +191,12 @@ Result SdmaOrchestrator::InitCpStream(uint16_t devId)
     if (ret != BM_OK) {
         BM_LOG_ERROR("rtStreamGetSqid failed, ret: " << ret << " devId: " << devId);
         return ret;
+    }
+    if (env::MF_SDMA_ORCH_DUAL_SQ == "1") {
+        ret = InitSecondaryStream();
+        if (ret != BM_OK) {
+            return ret;
+        }
     }
     ret = DlAclApi::AclrtCreateStream(&launchStream_); // 普通流(可提任务; CP_PROCESS_USE 流拒收本进程下发, 实测 507000)
     if (ret != BM_OK) {
@@ -418,6 +446,10 @@ Result SdmaOrchestrator::PrepareRuntimeJson(const std::string &jsonPath, std::st
     const auto end = content.find_last_of('}');
     content.insert(end, ",\"HybmSdmaVerifyDeploy\":{\"opInfo\":{\"opKernelLib\":\"KFCKernel\",\"kernelSo\":\"" +
                             deviceSoName_ + "\",\"functionName\":\"HybmSdmaVerifyDeploy\"}}");
+    if (env::MF_SDMA_ORCH_ON_DEMAND == "1") {
+        content.insert(end, ",\"HybmSdmaOrchWindow\":{\"opInfo\":{\"opKernelLib\":\"KFCKernel\",\"kernelSo\":\"" +
+                                deviceSoName_ + "\",\"functionName\":\"HybmSdmaOrchWindow\"}}");
+    }
     const bool written = write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size());
     const int closeRet = close(fd);
     if (!written || closeRet != 0) {
@@ -441,7 +473,8 @@ Result SdmaOrchestrator::TryLoadKernel(const std::string &jsonPath)
     if (ret != BM_OK) { // 设备侧文件缺失或 json 问题(日志由调用方分层记录)
         return ret;
     }
-    return DlAclApi::AclrtBinaryGetFunction(binHandle_, HYBM_SDMA_ORCH_FUNC_NAME, &funcHandle_);
+    const char *entry = env::MF_SDMA_ORCH_ON_DEMAND == "1" ? "HybmSdmaOrchWindow" : HYBM_SDMA_ORCH_FUNC_NAME;
+    return DlAclApi::AclrtBinaryGetFunction(binHandle_, entry, &funcHandle_);
 }
 
 Result SdmaOrchestrator::DeployOrchestratorKernel(const std::string &kernelDir, const std::string &launchJsonPath)
@@ -816,6 +849,8 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     epochParam_.devId = dieId_; /* CP1 内 HAL/SMMU 均用 die 号(A.3); dev0/dev1 下与 host 设备号同值 */
     epochParam_.sqId = sqId_;
     epochParam_.streamId = streamId_;
+    epochParam_.secondarySqId = static_cast<uint16_t>(secondarySqId_);
+    epochParam_.secondaryStreamId = static_cast<uint16_t>(secondaryStreamId_);
     const uint32_t budgetS = ResolveEpochBudgetS(); /* 每轮时长(默认 15s)或永不退出的专用值(诊断) */
     epochParam_.epochBudgetS = budgetS;
     epochParam_.resBase = resBase; /* 本端保留区基址(v29: 三请求环/完成戳/暂存均由此定位) */
@@ -836,6 +871,9 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     if (ret != BM_OK) {
         BM_LOG_ERROR("create epoch stream failed, ret: " << ret << " devId: " << devId_);
         return ret;
+    }
+    if (env::MF_SDMA_ORCH_ON_DEMAND == "1") {
+        return ConfigureWindow();
     }
     ret = LaunchEpoch(epochStream_);
     if (ret != BM_OK) {
@@ -884,7 +922,63 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     return BM_OK;
 }
 
-Result SdmaOrchestrator::LaunchEpoch(void *stream)
+Result SdmaOrchestrator::ConfigureWindow()
+{
+    auto ret = DlAclApi::AclrtCreateNotify(&windowNotify_, 0);
+    if (ret == BM_OK) {
+        ret = LaunchEpoch(epochStream_, 0);
+    }
+    if (ret == BM_OK) {
+        ret = DlAclApi::AclrtSynchronizeStream(epochStream_);
+    }
+    HybmSdmaOrchResult capability{};
+    if (ret == BM_OK) {
+        ret = DlAclApi::AclrtMemcpy(&capability, sizeof(capability),
+            reinterpret_cast<void *>(epochParam_.resultAddr), sizeof(capability), ACL_MEMCPY_DEVICE_TO_HOST);
+    }
+    if (ret != BM_OK || capability.magic != HYBM_SDMA_ORCH_RESULT_MAGIC || capability.mainRet != 0 ||
+        capability.exitReason != HYBM_SDMA_ORCH_EXIT_WINDOW) {
+        BM_LOG_ERROR("SDMA window setup failed, ret: " << ret << " kernel: " << capability.mainRet
+                     << " reason: " << capability.exitReason);
+        DestroyEpochResources();
+        return ret == BM_OK ? BM_ERROR : ret;
+    }
+    configured_ = true;
+    return BM_OK;
+}
+
+Result SdmaOrchestrator::SubmitWindow(void *stream, uint64_t poolBase, uint32_t requests)
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (!configured_ || windowNotify_ == nullptr) {
+        BM_LOG_ERROR("SDMA window is unavailable, device: " << devId_ << " configured: " << configured_);
+        return BM_NOT_INITIALIZED;
+    }
+    if (stream == nullptr || poolBase != epochParam_.poolBaseGva || requests == 0 ||
+        requests > HYBM_SDMA_ORCH_MAX_REQUESTS) {
+        BM_LOG_ERROR("Invalid SDMA window, device: " << devId_ << " requests: " << requests);
+        return BM_INVALID_PARAM;
+    }
+    // 等待前序算子结束后再占用 AI CPU。生产流在本轮 quiet 完成后才能发送下一次通知。
+    auto ret = DlAclApi::AclrtRecordNotify(windowNotify_, stream);
+    if (ret == BM_OK) {
+        constexpr uint32_t waitMs = 30000;
+        ret = DlAclApi::AclrtWaitAndResetNotify(windowNotify_, epochStream_, waitMs);
+    }
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("Failed to notify SDMA stream, device: " << devId_ << " requests: " << requests << " ret: " << ret);
+        return ret;
+    }
+    return LaunchEpoch(epochStream_, requests);
+}
+
+extern "C" __attribute__((visibility("default")))
+int32_t hybm_sdma_submit_window(void *stream, uint64_t poolBase, uint32_t requests)
+{
+    return SdmaOrchestrator::GetInstance().SubmitWindow(stream, poolBase, requests);
+}
+
+Result SdmaOrchestrator::LaunchEpoch(void *stream, uint32_t requests)
 {
     if (funcHandle_ == nullptr || stream == nullptr) { // 直接检查将使用的句柄与流
         BM_LOG_ERROR("sdma orch launch precond failed, funcHandle null: " << (funcHandle_ == nullptr)
@@ -897,9 +991,10 @@ Result SdmaOrchestrator::LaunchEpoch(void *stream)
         BM_LOG_ERROR("KernelArgsInit failed, ret: " << ret << " sqId: " << sqId_);
         return ret;
     }
-    HybmSdmaOrchParam p = epochParam_; /* Append 接口非 const, 本地拷贝 */
+    HybmSdmaOrchWindowParam p{epochParam_, requests, 0};
+    const auto size = env::MF_SDMA_ORCH_ON_DEMAND == "1" ? sizeof(p) : sizeof(p.base);
     aclrtParamHandle paramHandle = nullptr;
-    ret = DlAclApi::AclrtKernelArgsAppend(argsHandle, &p, sizeof(p), &paramHandle);
+    ret = DlAclApi::AclrtKernelArgsAppend(argsHandle, &p, size, &paramHandle);
     if (ret == BM_OK) {
         ret = DlAclApi::AclrtKernelArgsFinalize(argsHandle); // 封包(此后不可再 Append)
     }
@@ -1016,6 +1111,10 @@ void SdmaOrchestrator::DestroyEpochResources()
     (void)DlAclApi::AclrtSynchronizeStream(epochStream_);
     (void)DlAclApi::AclrtDestroyStream(epochStream_);
     epochStream_ = nullptr;
+    if (windowNotify_ != nullptr) {
+        (void)DlAclApi::AclrtDestroyNotify(windowNotify_);
+        windowNotify_ = nullptr;
+    }
 }
 
 void SdmaOrchestrator::StopEpoch()
@@ -1076,6 +1175,12 @@ void SdmaOrchestrator::Cleanup()
     deployNonce_ = 0;
     deviceSoName_.clear();
     hostPid_ = 0;
+    if (secondaryStream_ != nullptr) {
+        (void)DlAclApi::AclrtDestroyStream(secondaryStream_);
+        secondaryStream_ = nullptr;
+    }
+    secondarySqId_ = 0;
+    secondaryStreamId_ = 0;
     if (cpStream_ != nullptr) {
         (void)DlAclApi::AclrtDestroyStream(cpStream_); // SQ 随流注销
         cpStream_ = nullptr;

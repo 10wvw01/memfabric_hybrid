@@ -1,0 +1,178 @@
+"""Run one implementation in a fresh process. Compare generated tokens before timing."""
+
+import argparse
+import json
+import os
+import socket
+import time
+from pathlib import Path
+from statistics import mean
+
+
+def arguments():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("case", choices=["hccl", "fused"])
+    parser.add_argument("--mode", choices=["eager", "graph"], default="eager")
+    parser.add_argument("--devices", default="0,1")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--check-only", action="store_true")
+    args = parser.parse_args()
+    if (args.case == "fused") != bool(args.reference):
+        parser.error("Only fused runs require --reference pointing to HCCL JSON")
+    if args.output.exists():
+        parser.error("Choose a fresh output file")
+    return args
+
+
+def enable_fusion(cfg):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+    cfg["additional_config"]["memfabric_tp2"] = {"enabled": True, "store_url": url, "parts": 8}
+
+
+def config(args):
+    eager = args.mode == "eager"
+    extra = {"enable_cpu_binding": False, "benchmark_physical_devices": list(map(int, args.devices.split(",")))}
+    spec = {
+        "method": "dflash",
+        "model": os.environ["DRAFT"],
+        "num_speculative_tokens": 7,
+        "draft_tensor_parallel_size": 2,
+        "quantization": None,
+        "enforce_eager": eager,
+    }
+    cfg = {
+        "model": os.environ["MODEL"],
+        "tensor_parallel_size": 2,
+        "dtype": "float16",
+        "quantization": "ascend",
+        "worker_cls": "vllm_ascend_adapter.worker.PrefillWorker",
+        "max_model_len": 8192,
+        "max_num_seqs": 10,
+        "max_num_batched_tokens": 2048,
+        "enable_chunked_prefill": True,
+        "enable_prefix_caching": False,
+        "async_scheduling": False,
+        "gpu_memory_utilization": 0.9,
+        "kv_cache_memory_bytes": 3221225472,
+        "mamba_ssm_cache_dtype": "float32",
+        "limit_mm_per_prompt": {"image": 0, "video": 0},
+        "speculative_config": spec,
+        "enforce_eager": eager,
+        "additional_config": extra,
+        "seed": 0,
+        "disable_log_stats": False,
+    }
+    if not eager:
+        cfg["compilation_config"] = {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [80]}
+    return cfg
+
+
+def prompts(tokenizer, length):
+    batch = []
+    for index in range(10):
+        text = f"Sequence {index}. Explain attention output projection and tensor parallel AllReduce. "
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        batch.append({"prompt_token_ids": (ids * (length // len(ids) + 1))[:length]})
+    return batch
+
+
+def generate(llm, inputs, params):
+    start = time.perf_counter()
+    outputs = llm.generate(inputs, params, use_tqdm=False)
+    elapsed = time.perf_counter() - start
+    times, tokens = [], []
+    for item, output in zip(inputs, outputs, strict=True):
+        ids = list(output.outputs[0].token_ids)
+        if list(output.prompt_token_ids) != item["prompt_token_ids"] or len(ids) != 16:
+            raise ValueError("Unexpected request order or output length")
+        if not output.metrics or not output.metrics.first_token_latency > 0:
+            raise ValueError("TTFT unavailable")
+        times.append(output.metrics.first_token_latency * 1000)
+        tokens.append(ids)
+    return {"ttft_ms": times, "elapsed_s": elapsed, "tokens": tokens}
+
+
+def measure(llm, inputs, params):
+    for _ in range(3):
+        generate(llm, inputs, params)
+    samples = [generate(llm, inputs, params) for _ in range(5)]
+    times = [batch["ttft_ms"] for batch in samples]
+    return {
+        "first_ms": mean(t[0] for t in times),
+        "mean_ms": mean(map(mean, times)),
+        "last_ms": mean(t[-1] for t in times),
+        "samples": samples,
+    }
+
+
+def verify_coverage(state, previous):
+    if len(state) != 2 or {r["rank"] for r in state} != {0, 1}:
+        raise RuntimeError("Missing TP workers")
+    for rank in state:
+        if any(rank["status"]):
+            raise RuntimeError(f"MemFabric device status {rank['status']}")
+        old = previous.get(rank["rank"], {})
+        for site, count in (("full", 10), ("gdn", 30), ("moe", 40)):
+            active = sum(k.startswith(site + ".") and v > old.get(k, 0) for k, v in rank["calls"].items())
+            if active != count:
+                raise RuntimeError(f"{site} active layers {active}/{count}")
+
+
+def main():
+    args = arguments()
+    from transformers import AutoTokenizer
+    from vllm import LLM, SamplingParams
+
+    cfg = config(args)
+    result = {"case": args.case, "mode": args.mode, "config": json.loads(json.dumps(cfg)), "checks": {}, "metrics": {}}
+    if args.reference:
+        ref = json.loads(args.reference.read_text())
+        if ref["case"] != "hccl" or ref["config"] != result["config"] or not ref.get("complete"):
+            raise ValueError("Supply a completed, matching HCCL run")
+        if not args.check_only and not all(n in ref["metrics"] for n in ("2048", "4096")):
+            raise ValueError("Performance comparison requires a timed HCCL reference")
+        enable_fusion(cfg)
+    tokenizer = AutoTokenizer.from_pretrained(cfg["model"])
+    llm = LLM(**cfg)
+    previous = {}
+
+    def snapshot(length):
+        state = llm.collective_rpc("fusion_state", timeout=60)
+        verify_coverage(state, previous)
+        previous.update({r["rank"]: r["calls"] for r in state})
+        result.setdefault("workers", {})[length] = state
+
+    try:
+        greedy = SamplingParams(temperature=0, seed=0, ignore_eos=True, max_tokens=16)
+        for n in ("2048", "4096"):
+            batch = generate(llm, prompts(tokenizer, int(n)), greedy)
+            result["checks"][n] = batch["tokens"]
+            if args.reference and ref["checks"][n] != batch["tokens"]:
+                raise ValueError(f"Greedy tokens differ at length {n}")
+            print("checked", args.case, n, flush=True)
+            if args.reference:
+                snapshot("check_" + n)
+        if not args.check_only:
+            sampling = llm.get_default_sampling_params()
+            sampling.max_tokens, sampling.ignore_eos = 16, True
+            for n in ("2048", "4096"):
+                data = measure(llm, prompts(tokenizer, int(n)), sampling)
+                result["metrics"][n] = data
+                if args.reference:
+                    data["drop_pct"] = 100 * (1 - data["mean_ms"] / ref["metrics"][n]["mean_ms"])
+                print(n, {k: v for k, v in data.items() if k != "samples"}, flush=True)
+                if args.reference:
+                    snapshot("timed_" + n)
+        result["complete"] = True
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("x") as output:
+            json.dump(result, output, indent=2)
+    finally:
+        llm.llm_engine.engine_core.shutdown()
+
+
+if __name__ == "__main__":
+    main()

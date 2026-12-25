@@ -1,0 +1,64 @@
+"""Check both FP16 kernels against PyTorch + HCCL on one pair of physical dies."""
+
+import argparse
+import socket
+from datetime import timedelta
+
+import torch
+import torch.distributed as dist
+import torch_npu
+from xops_iar_310p3 import SmemSession
+
+
+def endpoint():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+
+
+def check(rank, devices, pg, store):
+    device = int(devices.split(",")[rank])
+    torch.npu.set_device(device)
+    torch.npu.set_compile_mode(jit_compile=False)
+    torch.manual_seed(17 + rank)
+    dist.init_process_group("hccl", init_method=pg, world_size=2, rank=rank, timeout=timedelta(seconds=120))
+    target = f"npu:{device}"
+    dist.all_reduce(torch.zeros(64, device=target))
+    torch.npu.synchronize()
+    session = SmemSession(device, rank, 2, store_url=store, pool_bytes=96 << 20)
+    try:
+
+        def data(n, width=2048):
+            return torch.randint(-2, 3, (n, width)).half().to(target)
+
+        weight = data(2048)
+        packed = torch_npu.npu_format_cast(weight, 29)
+        for n in (4096, 3968, 2048, 1920, 1024, 1920):
+            x, shared, gate = data(n), data(n), data(n, 1) * 0.25
+            ref = torch.nn.functional.linear(x, weight)
+            dist.all_reduce(ref)
+            actual = session.launch(x, packed, n)
+            torch.testing.assert_close(actual, ref, atol=0, rtol=0)
+            ref = x + gate * shared
+            dist.all_reduce(ref)
+            result = torch.empty_like(x)
+            torch.ops.custom.memfabric_tail310p(
+                x, shared, gate, result, session.gva, session.symm, session.status.data_ptr(), rank, 8, False
+            )
+            torch.testing.assert_close(result, ref, atol=0, rtol=0)
+            if any(session.status.cpu().tolist()):
+                raise RuntimeError(f"device error rank={rank} rows={n}")
+            print(f"rank={rank} rows={n} projection and MoE exact", flush=True)
+    finally:
+        session.teardown()
+        dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--devices", default="0,1")
+    args = parser.parse_args()
+    pg, store = endpoint(), endpoint()
+    while store == pg:
+        store = endpoint()
+    torch.multiprocessing.spawn(check, args=(args.devices, pg, store), nprocs=2)

@@ -7,9 +7,11 @@
 #define halSqCqQuery         SdmaDebugQuery
 #define halSqCqConfig        SdmaDebugConfig
 #define HybmSdmaVerifyDeploy SdmaDebugVerifyDeploy
+#define HybmSdmaOrchWindow   SdmaDebugWindow
 #define HybmSdmaOrchEpoch    SdmaDebugEpoch
 #include "../../../../src/hybm/ops/hybm_kernel/hybm_sdma_orch_kernel.cc"
 #undef HybmSdmaOrchEpoch
+#undef HybmSdmaOrchWindow
 #undef HybmSdmaVerifyDeploy
 #undef halSqCqConfig
 #undef halSqCqQuery

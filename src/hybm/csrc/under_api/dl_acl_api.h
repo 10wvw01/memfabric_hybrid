@@ -146,6 +146,7 @@ using aclrtStreamGetIdFunc = int (*)(void *, int32_t *);
 using aclrtCreateNotifyFunc = int (*)(void **, uint64_t);
 using aclrtGetNotifyIdFunc = int (*)(void *, uint32_t *);
 using aclrtDestroyNotifyFunc = int (*)(void *);
+using aclrtRecordNotifyFunc = int (*)(void *, void *);
 using aclrtWaitAndResetNotifyFunc = int (*)(void *, void *, uint32_t);
 using aclrtCtxGetFloatOverflowAddrFunc = int (*)(void **);
 using aclrtGetCurrentContextFunc = int (*)(void **);
@@ -377,6 +378,14 @@ public:
             return BM_UNDER_API_UNLOAD;
         }
         return pAclrtDestroyNotify(notify);
+    }
+
+    static inline Result AclrtRecordNotify(void *notify, void *stream)
+    {
+        if (pAclrtRecordNotify == nullptr) {
+            return BM_DL_FUNCTION_FAILED;
+        }
+        return pAclrtRecordNotify(notify, stream);
     }
 
     static inline Result AclrtWaitAndResetNotify(void *notify, void *stream, uint32_t timeout)
@@ -858,6 +867,7 @@ private:
     static aclrtCreateNotifyFunc pAclrtCreateNotify;
     static aclrtGetNotifyIdFunc pAclrtGetNotifyId;
     static aclrtDestroyNotifyFunc pAclrtDestroyNotify;
+    static aclrtRecordNotifyFunc pAclrtRecordNotify;
     static aclrtWaitAndResetNotifyFunc pAclrtWaitAndResetNotify;
     static aclrtCtxGetFloatOverflowAddrFunc pAclrtCtxGetFloatOverflowAddr;
     static aclrtGetCurrentContextFunc pAclrtGetCurrentContext;

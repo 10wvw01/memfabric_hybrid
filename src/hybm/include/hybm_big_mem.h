@@ -200,6 +200,14 @@ typedef struct {           /* 进程级协同模式就绪信息(SdmaOrchestrator
  */
 int32_t hybm_sdma_get_info(hybm_sdma_info_t *info); // 未就绪(开关关/初始化失败)返回非 0
 
+/**
+ * @brief 在生产流的先前工作完成后，启动一次按请求数退出的 310P SDMA 服务。
+ * @param stream [in] 后续立即提交生产算子的 ACL 流，调用方须串行使用同一个池。
+ * @param poolBase [in] 进程中已建立的协同池的 GVA 起点。
+ * @param requests [in] 该算子发出的请求总数，范围 [1, 4096]。信号和 GET 分别计数。
+ * @return 0 表示异步提交成功。算子仍须在设备端等待自身请求完成。
+ */
+int32_t hybm_sdma_submit_window(void *stream, uint64_t poolBase, uint32_t requests);
 
 #ifdef __cplusplus
 }

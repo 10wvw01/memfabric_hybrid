@@ -1,0 +1,11 @@
+/operator/build_out/
+/operator/xops/build/
+/operator/xops/**/*.so
+/kernel_meta/
+/results/
+__pycache__/
+.pytest_cache/
+!tests/
+!tests/*.py
+/fusion_result.json
+/operator/xops/*.egg-info/

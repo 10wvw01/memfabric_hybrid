@@ -1,0 +1,267 @@
+"""TP=2 FP16 AllReduce at Qwen attention projections and the MoE tail on 310P."""
+
+from collections import Counter
+from functools import wraps
+
+import torch
+import torch_npu
+from vllm.config import CUDAGraphMode
+from vllm.distributed import tensor_model_parallel_all_reduce
+from vllm.forward_context import get_forward_context
+from vllm_ascend.ascend_forward_context import _EXTRA_CTX, MoECommType
+
+WIDTH = 2048
+MIN_ROWS = 1024
+MAX_ROWS = 4096
+ROWS_ALIGN = 64
+SITES = ("full", "gdn", "moe")
+POOL_BYTES = 96 << 20
+
+
+def prompt_region(scheduled, computed, lengths):
+    """Find the actual contiguous prompt interval. Keep all verification rows on HCCL."""
+    begin = end = None
+    offset = 0
+    for count, done, length in zip(scheduled, computed, lengths, strict=True):
+        count = int(count)
+        n = min(count, max(0, int(length) - int(done)))
+        if n:
+            if end is not None and offset != end:
+                return None
+            if begin is None:
+                begin = offset
+            end = offset + n
+        offset += count
+    if begin is None or end - begin < MIN_ROWS or end - begin > MAX_ROWS or (end - begin) % ROWS_ALIGN:
+        return None
+    return begin, end, offset
+
+
+def install_layout(runner):
+    original = runner._build_attention_metadata
+
+    @wraps(original)
+    def build(*args, **kwargs):
+        metadata, common = original(*args, **kwargs)
+        if isinstance(metadata, dict) and kwargs.get("num_scheduled_tokens") is not None and not runner.use_cp:
+            n = kwargs["num_reqs"]
+            region = prompt_region(
+                kwargs["num_scheduled_tokens_np"][:n],
+                runner.input_batch.num_computed_tokens_cpu[:n],
+                runner.input_batch.num_prompt_tokens[:n],
+            )
+            for name, entry in metadata.items():
+                if name.endswith(".self_attn.attn"):
+                    entry.memfabric_ar_region = region
+        return metadata, common
+
+    runner._build_attention_metadata = build
+
+
+def tensor_ok(tensor, rows, width=WIDTH):
+    return tensor.shape == (rows, width) and tensor.dtype == torch.float16 and tensor.is_contiguous()
+
+
+class TP2Reduce:
+    """Install one MemFabric session per model worker."""
+
+    def __init__(self, worker, options):
+        from vllm.model_executor.models.qwen3_5 import Qwen3_5DecoderLayer
+
+        self.rank = int(worker.rank)
+        self.sites = frozenset(options.get("sites", SITES))
+        self.parts = int(options.get("parts", 8))
+        self.moe_min_rows = int(options.get("moe_min_rows", MIN_ROWS))
+        self.calls = Counter()
+        self.mixed = Counter()
+        self.skipped = Counter()
+        self.bound = Counter()
+        self.metadata_key = None
+        config = worker.vllm_config
+        parallel = config.parallel_config
+        if (
+            not self.sites
+            or not self.sites.issubset(SITES)
+            or not 1 <= self.parts <= 8
+            or not MIN_ROWS <= self.moe_min_rows <= MAX_ROWS
+            or self.moe_min_rows % ROWS_ALIGN
+            or parallel.tensor_parallel_size != 2
+            or parallel.data_parallel_size != 1
+            or parallel.pipeline_parallel_size != 1
+            or config.model_config.dtype != torch.float16
+            or config.model_config.hf_text_config.model_type not in ("qwen3_5_moe", "qwen3_5_moe_text")
+        ):
+            raise ValueError("Expected FP16 Qwen3.5/3.6 MoE, TP2, DP1, PP1 with valid reduction sites")
+        runner = worker.model_runner
+        blocks = [module for module in runner.get_model().modules() if type(module) is Qwen3_5DecoderLayer]
+        if len(blocks) != 40 or runner.use_cp:
+            raise ValueError("TP2 Prefill requires 40 Qwen decoder layers without context parallelism")
+        install_layout(runner)
+        for i, block in enumerate(blocks):
+            if block.layer_type == "linear_attention":
+                if "gdn" in self.sites:
+                    self.bind_projection(block.linear_attn.out_proj, "gdn", i)
+            else:
+                attn = block.self_attn
+                if self.metadata_key is None:
+                    self.metadata_key = attn.o_proj.prefix.removesuffix(".o_proj") + ".attn"
+                if "full" in self.sites:
+                    self.bind_projection(attn.o_proj, "full", i)
+            if "moe" in self.sites:
+                self.bind_moe(block.mlp.experts, i)
+        expected = {"full": 10, "gdn": 30, "moe": 40}
+        if self.metadata_key is None or any(self.bound[k] != expected[k] for k in self.sites):
+            raise RuntimeError(f"Incomplete installation: {self.bound}")
+        from xops_iar_310p3 import SmemSession
+
+        dev = int(worker.local_rank)
+        self.session = SmemSession(dev, self.rank, 2, store_url=options.get("store_url"), pool_bytes=POOL_BYTES)
+        s = self.session
+        self.args = (s.gva, s.symm, s.status.data_ptr(), self.rank)
+        x = torch.zeros((MIN_ROWS, WIDTH), dtype=torch.float16, device=f"npu:{dev}")
+        w = torch_npu.npu_format_cast(torch.zeros((WIDTH, WIDTH), dtype=x.dtype, device=x.device), 29)
+        torch.npu.current_stream().synchronize()
+        s.barrier()
+        for _ in range(3):
+            s.launch(x, w, MIN_ROWS)
+        torch.npu.current_stream().synchronize()
+        s.barrier()
+        if any(s.status.cpu().tolist()):
+            raise RuntimeError("TP2 MemFabric warmup failed")
+
+    def region(self, rows):
+        if self.session is None:
+            return None
+        if rows < MIN_ROWS or rows > MAX_ROWS or torch.compiler.is_compiling():
+            return None
+        ctx = get_forward_context()
+        if ctx.cudagraph_runtime_mode != CUDAGraphMode.NONE or not isinstance(ctx.attn_metadata, dict):
+            return None
+        region = getattr(ctx.attn_metadata.get(self.metadata_key), "memfabric_ar_region", None)
+        if region is None or region[2] != rows:
+            return None
+        return region[:2]
+
+    def snapshot(self):
+        torch.npu.current_stream().synchronize()
+        return {
+            "rank": self.rank,
+            "bound": dict(self.bound),
+            "calls": dict(self.calls),
+            "mixed": dict(self.mixed),
+            "skipped": dict(self.skipped),
+            "status": self.session.status.cpu().tolist() if self.session is not None else [],
+            "parts": self.parts,
+            "moe_min_rows": self.moe_min_rows,
+        }
+
+    def bind_projection(self, layer, site, index):
+        if (
+            not layer.input_is_parallel
+            or layer.bias is not None
+            or not layer.reduce_results
+            or not layer.return_bias
+            or layer.tp_size != 2
+            or layer.weight.shape != (WIDTH, WIDTH)
+            or layer.weight.dtype != torch.float16
+            or type(layer.quant_method).__name__ != "AscendUnquantizedLinearMethod"
+        ):
+            raise ValueError(f"Unsupported {site} layer {index} projection")
+        original = layer.forward
+        name = f"{site}.{index}"
+        weight = torch_npu.npu_format_cast(layer.weight, 29)
+        self.bound[site] += 1
+
+        @wraps(original)
+        def project(input_, **kwargs):
+            region = self.region(len(input_))
+            if region is None or kwargs or not tensor_ok(input_, len(input_)):
+                if len(input_) >= MIN_ROWS:
+                    self.skipped[name] += 1
+                return original(input_, **kwargs)
+            start, end = region
+            output = torch.empty_like(input_)
+            self.project_rows(input_, weight, output, start, end)
+            if start or end < len(input_):
+                for a, b in ((0, start), (end, len(input_))):
+                    if a < b:
+                        output[a:b].copy_(original(input_[a:b])[0])
+                self.mixed[name] += 1
+            self.calls[name] += 1
+            return output, None
+
+        layer.forward = project
+
+    def project_rows(self, x, w, y, a, b):
+        src = x[a:b]
+        if torch_npu.get_npu_format(src) != 2:
+            src = torch_npu.npu_format_cast(src, 2)
+        self.session.launch(src, w, b - a, out=y[a:b])
+
+    def reduce_rows(self, routed, shared, gate, y, *, prepared=False, parts=None):
+        torch.ops.custom.memfabric_tail310p(routed, shared, gate, y, *self.args, parts or self.parts, prepared)
+
+    def bind_moe(self, runner, index):
+        shared = runner._shared_experts
+        if (
+            getattr(shared, "expert_gate", None) is None
+            or hasattr(shared.gate_up_proj, "weight_scale")
+            or runner.is_internal_router
+            or runner.multistream_overlap_shared_expert
+            or runner.dynamic_eplb
+            or runner.enable_shared_expert_dp
+            or runner.routed_scaling_factor != 1.0
+            or runner.routed_output_transform is not None
+            or runner.routed_input_transform is not None
+            or runner.moe_config.hidden_dim != WIDTH
+        ):
+            raise ValueError(f"Unsupported MoE layer {index}")
+        original = runner.forward
+        name = f"moe.{index}"
+        self.bound["moe"] += 1
+
+        @wraps(original)
+        def forward(hidden_states, router_logits, input_ids=None):
+            n = len(hidden_states)
+            region = self.region(n)
+            if (
+                region is None
+                or region[1] - region[0] < self.moe_min_rows
+                or input_ids is not None
+                or not tensor_ok(hidden_states, n)
+                or _EXTRA_CTX.flash_comm_v1_enabled
+                or _EXTRA_CTX.in_profile_run
+                or _EXTRA_CTX.moe_comm_type != MoECommType.ALLGATHER
+            ):
+                if n >= MIN_ROWS:
+                    self.skipped[name] += 1
+                return original(hidden_states, router_logits, input_ids)
+            # Keep the original router, routed experts, shared FFN and sigmoid.
+            # Only gate * shared + routed followed by AllReduce is replaced.
+            with runner._sequence_parallel_context():
+                routed = runner.no_shared_forward_impl(hidden_states, router_logits)
+                hidden = shared.act_fn(runner._shared_experts_part1(hidden_states))
+                values, _ = shared.down_proj(hidden)
+                logits, _ = shared.expert_gate(hidden_states)
+                gate = torch.sigmoid(logits)
+            if not (tensor_ok(routed, n) and tensor_ok(values, n) and tensor_ok(gate, n, 1)):
+                self.skipped[name] += 1
+                result = runner._maybe_reduce_final_output(gate * values + routed, WIDTH)
+            else:
+                result = self.moe_rows(region, routed, values, gate)
+                self.calls[name] += 1
+                if region != (0, n):
+                    self.mixed[name] += 1
+            return runner._maybe_add_zero_expert_output(result)
+
+        runner.forward = forward
+
+    def moe_rows(self, region, routed, values, gate):
+        start, end = region
+        output = torch.empty_like(routed)
+        self.reduce_rows(routed[start:end], values[start:end], gate[start:end], output[start:end])
+        for a, b in ((0, start), (end, len(routed))):
+            if a < b:
+                local = gate[a:b] * values[a:b] + routed[a:b]
+                output[a:b].copy_(tensor_model_parallel_all_reduce(local))
+        return output
