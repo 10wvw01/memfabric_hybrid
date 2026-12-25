@@ -279,8 +279,11 @@ Result HwtsSdmaEngine::OpenQueue() noexcept
         ret = DlAclApi::AclrtStreamGetId(stream_, &streamId_);
     }
     if (ret == BM_OK) {
-        // RtStreamSynchronize 首次调用时加载 Runtime，随后才能查询 SQ。
-        ret = DlRtApi::RtStreamSynchronize(stream_);
+        ret = DlAclApi::AclrtSynchronizeStream(stream_);
+    }
+    if (ret == BM_OK) {
+        // BM 和 TRANS 可以独立于设备侧 SHMEM 初始化，查询 SQ 前确保 Runtime 已加载。
+        ret = DlRtApi::LoadLibrary();
     }
     if (ret == BM_OK) {
         ret = DlRtApi::RtStreamGetSqid(stream_, &sqId_);
@@ -495,9 +498,9 @@ Result HwtsSdmaEngine::PrepareCopy(const ExtOptions &options) const noexcept
         return BM_OK;
     }
     // HAL 句柄不能加入外部流。先等流中已有任务结束，拷贝完成后再允许调用者提交后续任务。
-    auto ret = DlRtApi::RtStreamSynchronize(stream);
+    auto ret = DlAclApi::AclrtSynchronizeStream(stream);
     if (ret != BM_OK) {
-        BM_LOG_ERROR("rtStreamSynchronize failed, rankId:" << rankId_ << " stream:" << stream << " ret:" << ret);
+        BM_LOG_ERROR("aclrtSynchronizeStream failed, rankId:" << rankId_ << " stream:" << stream << " ret:" << ret);
     }
     return ret;
 }

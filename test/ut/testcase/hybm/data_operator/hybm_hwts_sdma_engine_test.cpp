@@ -22,7 +22,6 @@
 #define private public
 #include "dl_acl_api.h"
 #include "dl_hal_api.h"
-#include "dl_rt_api.h"
 #include "hybm_data_op_sdma.h"
 #include "hybm_entity_default.h"
 #undef private
@@ -67,7 +66,6 @@ protected:
         };
         submit_ = DlHalApi::pHalMemCpyAsync;
         wait_ = DlHalApi::pHalMemCpyAsyncWaitFinish;
-        streamSync_ = DlRtApi::pRtStreamSynchronize;
         ASSERT_NE(submit_, nullptr);
         ASSERT_NE(wait_, nullptr);
         async_.flags = ASYNC_COPY_FLAG;
@@ -100,7 +98,6 @@ protected:
         DlHalApi::pHalSqMsgSend = send_;
         DlHalApi::pHalMemCpyAsync = submit_;
         DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
-        DlRtApi::pRtStreamSynchronize = streamSync_;
         GlobalMockObject::verify();
         GlobalMockObject::reset();
         hybm_uninit();
@@ -160,7 +157,6 @@ protected:
     HalSqMsgSendFunc send_{};
     HalMemCpyAsyncFunc submit_{};
     HalMemCpyAsyncWaitFinishFunc wait_{};
-    rtStreamSynchronizeFunc streamSync_{};
     aclrtMemcpyFunc copy_{};
     aclrtMemcpyAsyncFunc asyncCopy_{};
     aclrtSynchronizeStreamFunc sync_{};
@@ -502,8 +498,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsBlockingBatchesWaitOnlyAfterLastGroup)
     hybm_batch_copy_params batch{src, dst, sizes, count};
     uint32_t streamWaits = 0;
     async_.stream = &streamWaits;
-    MOCKER(DlRtApi::LoadLibrary).stubs().will(returnValue(BM_OK));
-    DlRtApi::pRtStreamSynchronize = [](void *stream) {
+    DlAclApi::pAclrtSynchronizeStream = [](void *stream) {
         ++*static_cast<uint32_t *>(stream);
         return BM_OK;
     };
@@ -555,8 +550,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsExternalStreamWaitsBeforeSubmittingAndReturni
     ASSERT_EQ(mgr.AddVaInfo({{DEVICE_GVA, dva, 0, sizeof(data), HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK}), BM_OK);
     hybm_copy_params params{data, reinterpret_cast<void *>(DEVICE_GVA + 8), 8};
     async_.stream = data;
-    MOCKER(DlRtApi::LoadLibrary).stubs().will(returnValue(BM_OK));
-    DlRtApi::pRtStreamSynchronize = [](void *stream) {
+    DlAclApi::pAclrtSynchronizeStream = [](void *stream) {
         ++*static_cast<uint64_t *>(stream);
         return BM_OK;
     };
@@ -848,10 +842,9 @@ TEST_F(HybmHwtsSdmaEngineTest, ExternalStreamFailurePreventsCopy)
     uint64_t dst = 0UL;
     hybm_copy_params params{&src, &dst, sizeof(src)};
     async_.stream = &src;
-    MOCKER(DlRtApi::LoadLibrary).stubs().will(returnValue(BM_OK));
-    DlRtApi::pRtStreamSynchronize = nullptr;
+    DlAclApi::pAclrtSynchronizeStream = nullptr;
     EXPECT_EQ(op_.DataCopy(params, H2D, async_), BM_UNDER_API_UNLOAD);
-    DlRtApi::pRtStreamSynchronize = [](void *) { return COPY_ERROR; };
+    DlAclApi::pAclrtSynchronizeStream = [](void *) { return COPY_ERROR; };
     EXPECT_EQ(op_.DataCopy(params, H2D, async_), COPY_ERROR);
     EXPECT_EQ(dst, 0UL);
 }
@@ -866,9 +859,8 @@ TEST_F(HybmHwtsSdmaEngineTest, ExternalStreamBatchCompletesBeforeReturning)
     const uint64_t sizes[]{sizeof(src), sizeof(src)};
     hybm_batch_copy_params batch{sources, destinations, sizes, 2U};
     async_.stream = &src;
-    MOCKER(DlRtApi::LoadLibrary).stubs().will(returnValue(BM_OK));
     // 流中的前序任务更新源数据。两项都应读到更新后的值，且整个批次只等待一次。
-    DlRtApi::pRtStreamSynchronize = [](void *stream) {
+    DlAclApi::pAclrtSynchronizeStream = [](void *stream) {
         ++(*static_cast<uint64_t *>(stream));
         return BM_OK;
     };
