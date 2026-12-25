@@ -11,8 +11,7 @@ test/integration/
 ├── config_store/         # 配置存储与集群发现测试
 ├── aicpu_sdma/           # 310P AICPU SDMA 相关用例（7 个，见组内 README）
 ├── bm_host_direct/       # 310P Host 与对端设备内存直接拷贝（ACL 直连与 BM 接口对比）
-├── bm_pool_fallback/     # 310P BM 设备内存分配回退验证
-└── 310p3_trans_test/     # 310P3 TRANS 模式同步/异步双向读写与失败退出验证
+└── bm_pool_fallback/     # 310P BM 设备内存分配回退验证
 ```
 
 ## 组件列表
@@ -31,7 +30,6 @@ test/integration/
 | kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [kernel_get](./aicpu_sdma/kernel_get/README.md) |
 | shmem_signal | kernel 内 signal 通知：全部比较算子、同步/NBI、零长度通知 | [shmem_signal](./aicpu_sdma/shmem_signal/README.md) |
 | shmem_vector | Vector 请求队列与生产者掩码验证 | [shmem_vector](./aicpu_sdma/shmem_vector/README.md) |
-| 310p3_trans_test | 310P3 TRANS 模式注册、同步/异步双向读写、注销及单 rank 失败退出回归 | [310p3_trans_test](./310p3_trans_test/README.md) |
 
 ## 运行步骤
 
