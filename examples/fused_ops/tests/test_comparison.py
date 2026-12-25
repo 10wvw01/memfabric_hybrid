@@ -1,7 +1,7 @@
 """Keep the comparison limited to the same 40 projections in both accelerated runs."""
 
 import pytest
-from offline import enable_fusion, verify_coverage
+from offline import enable_fusion, verify_coverage, verify_tokens
 
 
 def test_three_backends_and_optional_moe():
@@ -41,3 +41,10 @@ def test_wrong_backend_and_device_error_fail():
     state[1]["status"] = [105]
     with pytest.raises(RuntimeError, match="105"):
         verify_coverage(state, {}, "fused")
+
+
+def test_first_different_token_reports_one_based_request_and_position():
+    ref = [[7, 8], [9, 10]]
+    verify_tokens(ref, ref, "check")
+    with pytest.raises(ValueError, match="sample=2 request=2 token=1 expected_id=9 actual_id=11"):
+        verify_tokens(ref, [[7, 8], [11, 12]], "sample=2")

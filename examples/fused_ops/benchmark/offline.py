@@ -101,6 +101,13 @@ def generate(llm, inputs, params):
     return {"ttft_ms": times, "elapsed_s": elapsed, "tokens": tokens}
 
 
+def verify_tokens(expected, actual, context):
+    for request, (ref, got) in enumerate(zip(expected, actual, strict=True), start=1):
+        for token, (left, right) in enumerate(zip(ref, got, strict=True), start=1):
+            if left != right:
+                raise ValueError(f"{context} request={request} token={token} expected_id={left} actual_id={right}")
+
+
 def measure(llm, inputs, params):
     for _ in range(3):
         generate(llm, inputs, params)
@@ -159,16 +166,16 @@ def main():
         for n in ("2048", "4096"):
             batch = generate(llm, prompts(tokenizer, int(n)), greedy)
             result["checks"][n] = batch["tokens"]
-            if args.reference and ref["checks"][n] != batch["tokens"]:
-                raise ValueError(f"Greedy tokens differ at length {n}")
+            if args.reference:
+                verify_tokens(ref["checks"][n], batch["tokens"], f"{args.case} {args.mode} {n} check")
             print("checked", args.case, n, flush=True)
             if args.reference:
                 snapshot("check_" + n)
         if not args.check_only:
             for n in ("2048", "4096"):
                 data = measure(llm, prompts(tokenizer, int(n)), greedy)
-                if any(r["tokens"] != result["checks"][n] for r in data["samples"]):
-                    raise ValueError(f"Greedy output changed during timing at length {n}")
+                for index, sample in enumerate(data["samples"], start=1):
+                    verify_tokens(result["checks"][n], sample["tokens"], f"{args.case} {args.mode} {n} sample={index}")
                 result["metrics"][n] = data
                 if args.reference:
                     data["drop_pct"] = 100 * (1 - data["mean_ms"] / ref["metrics"][n]["mean_ms"])
