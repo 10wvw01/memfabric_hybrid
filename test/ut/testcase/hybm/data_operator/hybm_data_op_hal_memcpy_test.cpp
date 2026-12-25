@@ -12,7 +12,9 @@
 
 #include <gtest/gtest.h>
 #include <mockcpp/mockcpp.hpp>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "hybm.h"
@@ -425,40 +427,34 @@ TEST_F(HybmDataOpHalMemcpyTest, MappedCrossCardD2DUsesHwtsAndMissingQueueUsesSta
     EXPECT_NE(op_.sdma310p_->staging_, nullptr);
 }
 
-TEST_F(HybmDataOpHalMemcpyTest, SlowCrossCardRouteOnlyChangesSubsequentCopiesInThatDirection)
+TEST_F(HybmDataOpHalMemcpyTest, SlowCrossCardCompletionsKeepUsingHwts)
 {
     InstallHwtsQueue();
-    uint64_t local = 37;
-    uint64_t peer = 0;
-    auto &mgr = HybmVaManager::GetInstance();
-    AllocatedGvaInfo info{{DEVICE_GVA, reinterpret_cast<uint64_t>(&peer), 0, sizeof(peer), HYBM_MEM_TYPE_DEVICE},
-                          LOCAL_RANK, PEER_RANK};
+    constexpr size_t size = 64U * 1024U;
+    std::vector<uint8_t> local(size);
+    std::vector<uint8_t> peer(size);
+    AllocatedGvaInfo info{
+        {DEVICE_GVA, reinterpret_cast<uint64_t>(peer.data()), 0, size, HYBM_MEM_TYPE_DEVICE}, LOCAL_RANK, PEER_RANK};
     info.crossCard = true;
-    ASSERT_EQ(mgr.AddVaInfo(info), BM_OK);
-    auto &engine = *op_.sdma310p_;
-    const HwtsSdmaEngine::Route write{LOCAL_RANK, PEER_RANK};
-    const auto slow = std::chrono::milliseconds(10);
-    engine.pendingRoute_ = write;
-    engine.pendingBytes_ = 1UL << 20;
-    engine.RecordWait(slow);
-    EXPECT_FALSE(engine.UseStaging(write));
-    engine.RecordWait(std::chrono::microseconds(100));
-    engine.RecordWait(slow);
-    EXPECT_FALSE(engine.UseStaging(write));
-    engine.RecordWait(slow);
-    ASSERT_TRUE(engine.UseStaging(write));
-    hybm_copy_params put{&local, reinterpret_cast<void *>(DEVICE_GVA), sizeof(peer)};
-    ASSERT_EQ(op_.DataCopy(put, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
-    EXPECT_EQ(peer, local);
-    EXPECT_TRUE(submissions_.empty());
-    local = 0;
-    hybm_copy_params get{put.dest, put.src, sizeof(peer)};
-    ASSERT_EQ(op_.DataCopy(get, HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE, {}), BM_OK);
-    EXPECT_EQ(local, 37U);
-    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2}));
-    engine.routes_.at(write).retry = {};
-    ASSERT_EQ(op_.DataCopy(put, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
-    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2, 2}));
+    ASSERT_EQ(HybmVaManager::GetInstance().AddVaInfo(info), BM_OK);
+    static decltype(wait_) waitFinish;
+    waitFinish = wait_;
+    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t fd) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return waitFinish(fd);
+    };
+    hybm_copy_params put{local.data(), reinterpret_cast<void *>(DEVICE_GVA), size};
+    hybm_copy_params get{put.dest, put.src, size};
+    for (uint8_t i = 1; i <= 3; ++i) {
+        local.front() = i;
+        ASSERT_EQ(op_.DataCopy(put, HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, {}), BM_OK);
+        EXPECT_EQ(peer, local);
+        peer.back() = i;
+        ASSERT_EQ(op_.DataCopy(get, HYBM_GLOBAL_DEVICE_TO_LOCAL_DEVICE, {}), BM_OK);
+        EXPECT_EQ(local, peer);
+    }
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U, 2U, 2U, 2U, 2U, 2U}));
+    EXPECT_EQ(op_.sdma310p_->staging_, nullptr);
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, HwtsDefersLastMarkerAndDrainsBeforeNextCopy)
@@ -479,6 +475,66 @@ TEST_F(HybmDataOpHalMemcpyTest, HwtsDefersLastMarkerAndDrainsBeforeNextCopy)
     EXPECT_EQ(op_.DataCopy(params, D2D, {}), BM_ERROR);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2, 2}));
     EXPECT_EQ(op_.sdma310p_->staging_, nullptr);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsBlockingBatchesWaitOnlyAfterLastGroup)
+{
+    InstallPeer();
+    constexpr uint32_t capacity = DlHalApi::HWTS_MAX_COMMANDS;
+    constexpr uint32_t count = 2U * (capacity - 1U) + 1U;
+    void *src[count], *dst[count];
+    uint64_t sizes[count];
+    for (uint32_t i = 0; i < count; ++i) {
+        local_[2U * i] = static_cast<uint8_t>(i + 1U);
+        src[i] = reinterpret_cast<void *>(DEVICE_GVA + 2U * i);
+        dst[i] = reinterpret_cast<void *>(PEER_GVA + 2U * i);
+        sizes[i] = 1U;
+    }
+    hybm_batch_copy_params batch{src, dst, sizes, count};
+    uint32_t streamWaits = 0;
+    async_.stream = &streamWaits;
+    MOCKER(DlRtApi::LoadLibrary).stubs().will(returnValue(BM_OK));
+    DlRtApi::pRtStreamSynchronize = [](void *stream) {
+        ++*static_cast<uint32_t *>(stream);
+        return BM_OK;
+    };
+    // 每次读完成标记时检查已提交的组数，逐组等待会在第一次读时失败。
+    static decltype(wait_) waitFinish;
+    waitFinish = wait_;
+    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t fd) {
+        EXPECT_EQ(submissions_, (std::vector<uint32_t>{capacity, capacity, 2U}));
+        return waitFinish(fd);
+    };
+    for (auto options : {ExtOptions{}, async_}) {
+        submissions_.clear();
+        std::memset(peer_, 0, sizeof(peer_));
+        ASSERT_EQ(op_.BatchDataCopy(batch, D2D, options), BM_OK);
+        EXPECT_EQ(std::memcmp(local_, peer_, sizeof(peer_)), 0);
+        EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
+        EXPECT_EQ(op_.sdma310p_->queuedGroups_, 0U);
+    }
+    EXPECT_EQ(streamWaits, 1U);
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsBlockingCopyDrainsEarlierAsyncCallBeforeSubmitting)
+{
+    InstallPeer();
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
+    EXPECT_EQ(op_.DataCopy(put, D2D, {}), COPY_ERROR);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+}
+
+TEST_F(HybmDataOpHalMemcpyTest, HwtsInvalidFirstItemDrainsQueuedGroups)
+{
+    InstallPeer();
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    put.dataSize = 0;
+    EXPECT_EQ(op_.sdma310p_->Submit(put, D2D, async_), BM_INVALID_PARAM);
+    EXPECT_EQ(op_.sdma310p_->pending_, HwtsSdmaEngine::Pending::NONE);
+    EXPECT_EQ(op_.sdma310p_->queuedGroups_, 0U);
 }
 
 TEST_F(HybmDataOpHalMemcpyTest, HwtsExternalStreamWaitsBeforeSubmittingAndReturning)

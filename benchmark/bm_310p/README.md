@@ -81,7 +81,7 @@ R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对�
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
 同卡和跨卡的 pinned Host 同步批量项均直接调用 `aclrtMemcpy`。
 设备间的 L2G、G2L、G2G 在全局端完整映射、单项长度不超过 UINT32_MAX 且驱动提供队列接口时优先走 HWTS。
-跨卡直传持续偏慢时，后续同方向请求会暂时使用主机中转。建议分别查看各 rank 的带宽。
+跨卡直传不根据带宽切换路径。建议按发起端和读写方向分别查看各 rank 的带宽。
 中转耗时计入测量，带宽仍按业务数据量计算。实现见
 [`HostDataOpSDMA 的 310P 实现`](../../src/hybm/csrc/data_operation/host/hybm_sdma_310p.cpp)。
 

@@ -98,7 +98,6 @@ struct HwtsSdmaEngine::HwtsBatch {
     uint32_t count{0};
     uint64_t bytes{0};
     Route route{};
-    bool measure{false};
     bool pipeline{false};
     uint64_t srcSlice{0};
     uint64_t dstSlice{0};
@@ -118,7 +117,6 @@ struct HwtsSdmaEngine::HwtsBatch {
                 bool canPipeline) noexcept
     {
         const Route next{src.rank, dst.rank};
-        const bool crossCard = src.crossCard || dst.crossCard;
         pipeline = canPipeline && (count == 0 || (pipeline && route == next));
         bytes += params.dataSize;
         if (CanMerge(params, src, dst)) {
@@ -127,8 +125,6 @@ struct HwtsSdmaEngine::HwtsBatch {
         }
         srcSlice = src.slice;
         dstSlice = dst.slice;
-        // 混合方向的批次仍合并提交，不能将总耗时归到其中某个方向。
-        measure = crossCard && (count == 0 || (measure && route == next));
         route = next;
         auto &cmd = commands[count++];
         cmd.src = AddressOf(params.src);
@@ -211,7 +207,6 @@ void HwtsSdmaEngine::UnInitialize() noexcept
     failed_ = CloseQueue() != BM_OK;
     staging_.reset();
     stagingSize_ = 0;
-    routes_.clear();
     inited_ = false;
 }
 
@@ -308,39 +303,11 @@ Result HwtsSdmaEngine::OpenQueue() noexcept
     return CopyDevice(AddressOf(markers_), AddressOf(initial), sizeof(initial), false);
 }
 
-bool HwtsSdmaEngine::UseStaging(Route route) const noexcept
-{
-    const auto it = routes_.find(route);
-    return it != routes_.end() && Clock::now() < it->second.retry;
-}
-
-void HwtsSdmaEngine::RecordWait(Clock::duration elapsed) noexcept
-{
-    // 仅统计同一跨卡方向的有效等待时间，排除异步提交后调用方的工作时间和小包固定开销。
-    constexpr uint64_t minBytes = 64UL * 1024;
-    if (pendingBytes_ < minBytes) {
-        return;
-    }
-    // 实测慢方向约 0.16 GB/s，中转超过 2 GB/s。连续两组低于 0.5 GB/s 才切换，避免一次抢占改变路径。
-    const auto limit = std::chrono::microseconds(100) + std::chrono::nanoseconds(pendingBytes_ * 2);
-    if (elapsed <= limit) {
-        routes_.erase(pendingRoute_);
-        return;
-    }
-    auto &state = routes_[pendingRoute_];
-    if (state.slow) {
-        state.retry = Clock::now() + std::chrono::seconds(30);
-        BM_LOG_DEBUG("310P HWTS slow, deviceId:" << deviceId_ << " srcRank:" << pendingRoute_.first
-                                                 << " dstRank:" << pendingRoute_.second << " bytes:" << pendingBytes_);
-    }
-    state.slow = true;
-}
-
 Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
 {
     uint64_t value = 0;
-    const auto start = Clock::now();
-    const auto deadline = start + std::chrono::seconds(5);
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
     do {
         const auto marker = AddressOf(markers_) + MARKER_VALUES * MARKER_STRIDE;
         auto ret = CopyDevice(AddressOf(&value), marker, sizeof(value), false);
@@ -348,9 +315,6 @@ Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
             return ret;
         }
         if (value == expected) {
-            if (pendingBytes_ != 0) {
-                RecordWait(Clock::now() - start);
-            }
             return BM_OK;
         }
         std::this_thread::yield();
@@ -361,7 +325,7 @@ Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
 
 Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch, bool async) noexcept
 {
-    const bool pipeline = async && batch.pipeline;
+    const bool pipeline = batch.count != 0 && batch.pipeline;
     if (queuedGroups_ != 0 && (!pipeline || queuedGroups_ >= MAX_QUEUED_GROUPS || pendingRoute_ != batch.route)) {
         auto ret = FinishPending();
         if (ret != BM_OK) {
@@ -393,7 +357,6 @@ Result HwtsSdmaEngine::FlushHwts(HwtsBatch &batch, bool async) noexcept
             ++queuedGroups_;
         }
         pendingRoute_ = batch.route;
-        pendingBytes_ = batch.measure ? batch.bytes : 0;
         pending_ = Pending::HWTS;
         ret = async ? BM_OK : FinishPending();
     } else {
@@ -476,8 +439,10 @@ Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool async) no
 Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
                                HwtsBatch *batch, HostBatch &host) noexcept
 {
-    const bool asyncG2G = async && batch != nullptr && direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
-    auto ret = asyncG2G && queuedGroups_ != 0 ? BM_OK : FinishPending();
+    const bool g2g = batch != nullptr && direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
+    // 同步和外部流只在本次批内排队，不能把前一次调用的等待延后到本批末尾。
+    const bool canQueue = g2g && (async || batch->count != 0);
+    auto ret = canQueue && queuedGroups_ != 0 ? BM_OK : FinishPending();
     if (ret != BM_OK) {
         return ret;
     }
@@ -495,14 +460,11 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
     const auto destType = direction == HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST ? HVM_HVA : HVM_DVA;
     params.dest = ResolveAddress(dstGva, destType, params.dataSize, &dst);
     const bool valid = params.src != nullptr && params.dest != nullptr && params.dataSize != 0;
-    const Route route{src.rank, dst.rank};
-    const bool crossCard = src.crossCard || dst.crossCard;
-    const bool direct = batch != nullptr && valid && src.mapped && dst.mapped && params.dataSize <= UINT32_MAX &&
-                        !(crossCard && UseStaging(route));
+    const bool direct = batch != nullptr && valid && src.mapped && dst.mapped && params.dataSize <= UINT32_MAX;
     // 分组边界可连续提交。中转或返回参数错误前必须等已提交的命令完成。
     if (batch != nullptr &&
         (!direct || batch->count == DlHalApi::HWTS_MAX_COMMANDS - 1 || batch->bytes + params.dataSize > UINT32_MAX)) {
-        ret = FlushHwts(*batch, direct && asyncG2G && batch->pipeline);
+        ret = FlushHwts(*batch, direct && batch->pipeline);
         if (ret != BM_OK) {
             return ret;
         }
@@ -513,7 +475,7 @@ Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction
         return BM_INVALID_PARAM;
     }
     if (direct) {
-        batch->Append(params, src, dst, asyncG2G && !crossCard && src.rank != dst.rank);
+        batch->Append(params, src, dst, g2g && !src.crossCard && !dst.crossCard && src.rank != dst.rank);
         return BM_OK;
     }
     if (srcType == HVM_DVA && destType == HVM_DVA) {

@@ -13,10 +13,9 @@
 #ifndef MF_HYBM_SDMA_310P_H
 #define MF_HYBM_SDMA_310P_H
 
-#include <chrono>
-#include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include "hybm_data_operator.h"
 
 namespace ock {
@@ -38,12 +37,7 @@ public:
 private:
     Result OpenQueue() noexcept;
     Result CloseQueue() noexcept;
-    using Clock = std::chrono::steady_clock;
     using Route = std::pair<uint32_t, uint32_t>;
-    struct RouteState {
-        bool slow{false};
-        Clock::time_point retry{};
-    };
     struct HwtsBatch;
     struct HostBatch;
     static constexpr uint32_t MAX_QUEUED_GROUPS = 8;
@@ -51,8 +45,6 @@ private:
     static constexpr size_t MARKER_STRIDE = 64;
     Result SubmitCopy(HwtsBatch &batch) noexcept;
     Result FlushHwts(HwtsBatch &batch, bool async = false) noexcept;
-    bool UseStaging(Route route) const noexcept;
-    void RecordWait(Clock::duration elapsed) noexcept;
     Result WaitMarker(uint64_t expected) noexcept;
     Result CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
                    HwtsBatch *batch, HostBatch &host) noexcept;
@@ -69,10 +61,7 @@ private:
     Pending pending_{Pending::NONE};
     uint32_t queuedGroups_{0};
     uint64_t copyFd_{0};
-    // 同一发起设备访问两个 rank 时，读和写的速率可能完全不同。
-    std::map<Route, RouteState> routes_;
     Route pendingRoute_{};
-    uint64_t pendingBytes_{0};
 
     // 仅本实例在 mutex_ 保护下向该流提交，禁止与外部 Runtime 任务交错。
     void *stream_{nullptr};

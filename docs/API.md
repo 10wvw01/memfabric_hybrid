@@ -421,10 +421,11 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 Host 与设备同步互拷时，单项及 SVM 地址区间内的 pinned 项使用 `aclrtMemcpy`。
 普通 Host 批量项使用同流异步提交，在同步项之前或批末等待。显式异步且未传入外部流时使用 HAL 句柄。
 Host 池通过 HOST_SHM 支持 H2GH、GH2H、L2GH、GH2L 和全局 Host 间的拷贝。具体条件见[310P 使用指南](310p/使用指南.md)。
-只设置 `ASYNC_COPY_FLAG` 时，应在 `smem_bm_wait` 成功返回后读取结果或复用缓冲区。
 同卡不同 rank 间的 HBM G2G 可在同一方向上连续提交最多 8 组 HWTS 命令。
 切换方向、改用中转或再提交第 9 组前，算子会等待已提交的组完成。
-跨卡直传持续偏慢时，后续同方向请求可暂时使用主机中转。中转时只有最后一块写入设备可延后等待。
+同步调用和外部流调用只在批内排队，返回前等待本批完成。
+只设置 `ASYNC_COPY_FLAG` 时，同卡同方向可跨调用排队，应在 `smem_bm_wait` 成功返回后读取结果或复用缓冲区。
+满足直传条件时固定使用 HWTS，不根据带宽切换路径。中转时只有最后一块写入设备可延后等待。
 
 如果设置 `SMEM_BM_FLAG_USE_EXTERNAL_STREAM` 并传入非空流，BM 会先等待该流已提交的任务完成，
 再执行同步拷贝。即使同时指定 `ASYNC_COPY_FLAG`，调用线程也会等待拷贝完成。
