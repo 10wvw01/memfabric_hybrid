@@ -29,7 +29,112 @@
 - 🟢 绿色：fork 新增的模块
 - 🟣 紫色：上层应用及融合算子
 
-![整体特性架构](images/mf12/01.png)
+```mermaid
+flowchart TB
+    subgraph APP["应用与算子层"]
+        VLLM["vLLM Ascend 适配"]
+        MC["MemCache 集成"]
+        MOON["Mooncake 集成"]
+        FUSED["310P 通算融合算子"]
+    end
+
+    subgraph SMEM["SMEM 接口层"]
+        BM["BM<br/>内存池管理"]
+        TRANS["TRANS<br/>用户内存注册与传输"]
+        SHM["SHMEM<br/>设备共享内存"]
+        DEV["AICore 设备侧 API<br/>put / get / quiet / signal"]
+        TOPO["310P 拓扑预检"]
+    end
+
+    subgraph HYBM["HYBM 核心层"]
+        ENTITY["MemEntityDefault<br/>实体管理"]
+
+        subgraph MM["Global Memory Manager"]
+            VMM["VMM 内存段"]
+            HOST["HostShm 内存段"]
+            USER["用户内存注册"]
+            VA["全局虚拟地址管理"]
+            REG["VMM 句柄注册表"]
+        end
+
+        subgraph DATA["Data Operation"]
+            COMPOSE["HostComposeDataOp"]
+            SDMA["HostDataOpSDMA"]
+            HWTS["HwtsSdmaEngine"]
+        end
+
+        subgraph TM["Transport Manager"]
+            ORIG["原有传输管理器"]
+        end
+
+        ORCH["SdmaOrchestrator<br/>AICPU 编排器"]
+    end
+
+    subgraph OPS["HYBM OPS"]
+        KERNEL["AICPU SDMA Kernel"]
+    end
+
+    subgraph DRIVER["驱动与硬件"]
+        HAL["HAL / ACL Runtime"]
+        OS["Linux 共享内存"]
+        ENGINE["SDMA 硬件队列"]
+    end
+
+    VLLM --> FUSED
+    MC --> BM
+    MOON --> TRANS
+    FUSED --> DEV
+
+    BM --> ENTITY
+    TRANS --> ENTITY
+    SHM --> ENTITY
+    BM --> TOPO
+    TRANS --> TOPO
+
+    ENTITY --> MM
+    ENTITY --> DATA
+    ENTITY --> ORIG
+    ENTITY --> ORCH
+
+    USER --> REG
+    VMM --> VA
+    HOST --> VA
+
+    COMPOSE --> SDMA
+    SDMA --> HWTS
+
+    DEV -->|提交搬运请求| KERNEL
+    ORCH -->|部署与管理| KERNEL
+
+    VMM --> HAL
+    USER --> HAL
+    HOST --> OS
+    HWTS --> ENGINE
+    KERNEL --> ENGINE
+
+    style VLLM fill:#e8daef
+    style MC fill:#e8daef
+    style MOON fill:#e8daef
+    style FUSED fill:#e8daef
+    style BM fill:#fcf3cf
+    style TRANS fill:#fcf3cf
+    style SHM fill:#fcf3cf
+    style DEV fill:#abebc6
+    style TOPO fill:#abebc6
+    style ENTITY fill:#fcf3cf
+    style VMM fill:#fcf3cf
+    style HOST fill:#fcf3cf
+    style USER fill:#fcf3cf
+    style VA fill:#fcf3cf
+    style REG fill:#abebc6
+    style COMPOSE fill:#fcf3cf
+    style SDMA fill:#fcf3cf
+    style HWTS fill:#abebc6
+    style ORIG fill:#d6eaf8
+    style ORCH fill:#abebc6
+    style KERNEL fill:#abebc6
+    style HAL fill:#fcf3cf
+```
 
 # 三、310P 内存池化能力
 
@@ -74,7 +179,32 @@
 
 这是近期 [PR #122](https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/122) 和 [PR #124](https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/124) 重点完善的能力。
 
-![双池架构](images/mf12/02.png)
+```mermaid
+flowchart TB
+    APP["应用程序"]
+    BM["一个 BM 句柄<br/>每个 rank 一次 Join"]
+    ENTITY["MemEntityDefault"]
+
+    HBM["hbmSegment_<br/>HybmVmmBasedSegment"]
+    DRAM["dramSegment_<br/>HybmHostShmSegment"]
+
+    D0["Device 0 内存"]
+    D1["Device 1 内存"]
+    H0["Rank 0 主机内存"]
+    H1["Rank 1 主机内存"]
+
+    APP --> BM --> ENTITY
+    ENTITY --> HBM
+    ENTITY --> DRAM
+
+    HBM --> D0
+    HBM --> D1
+    DRAM --> H0
+    DRAM --> H1
+
+    style HBM fill:#fcf3cf
+    style DRAM fill:#fcf3cf
+```
 
 目前形成了三种池化场景。
 
@@ -92,7 +222,26 @@
 
 310P3 的物理结构需要区分卡和 die。
 
-![多rank拓扑](images/mf12/03.png)
+```mermaid
+flowchart TB
+    subgraph CARD0["物理卡 0"]
+        D0["Die 0<br/>Rank 0"]
+        D1["Die 1<br/>Rank 1"]
+    end
+
+    subgraph CARD1["物理卡 1"]
+        D2["Die 2<br/>Rank 2"]
+        D3["Die 3<br/>Rank 3"]
+    end
+
+    D0 <-->|同卡| D1
+    D2 <-->|同卡| D3
+
+    D0 <-->|跨卡 P2P| D2
+    D0 <-->|跨卡 P2P| D3
+    D1 <-->|跨卡 P2P| D2
+    D1 <-->|跨卡 P2P| D3
+```
 
 fork 新增和完善了以下能力。
 
@@ -137,7 +286,31 @@ fork 对 TRANS 的工作可以独立归纳为一个特性方向。
 
 ## 5.1 两种设备内存共享方式
 
-![用户内存注册](images/mf12/04.png)
+```mermaid
+flowchart TB
+    A["用户注册设备内存"]
+    B["HybmDevUserLegacySegment"]
+    C{"VmmHandleRegistry<br/>是否登记？"}
+
+    D["HAL VMM"]
+    E["ACL IPC"]
+
+    F["导出物理内存共享句柄"]
+    G["通过地址导出 IPC Key"]
+
+    H["对端导入物理句柄<br/>预留地址并映射"]
+    I["对端通过 IPC Key<br/>获得设备地址"]
+
+    J["跨进程访问设备内存"]
+
+    A --> B --> C
+    C -->|是| D --> F --> H --> J
+    C -->|否| E --> G --> I --> J
+
+    style C fill:#abebc6
+    style D fill:#abebc6
+    style E fill:#abebc6
+```
 
 ## 5.2 TRANS 其他能力
 
@@ -165,7 +338,36 @@ fork 对 TRANS 的工作可以独立归纳为一个特性方向。
 
 在 #124 合入之后，原有的 310P 专用 `HostDataOpAclMemcpy` 已被删除，当前实现复用原有的 `HostDataOpSDMA`。
 
-![Host发起SDMA](images/mf12/05.png)
+```mermaid
+flowchart TB
+    APP["应用调用 BM / TRANS 拷贝接口"]
+    ENTITY["MemEntityDefault"]
+    COMPOSE["HostComposeDataOp<br/>判断地址和拷贝方向"]
+
+    HOST["HostDataOpHostShm"]
+    SDMA["HostDataOpSDMA"]
+    HWTS["HwtsSdmaEngine"]
+
+    Q{"满足硬件队列<br/>直接提交条件？"}
+
+    DIRECT["构造 SDMA SQE<br/>批量提交硬件队列"]
+    STAGE["CopyStaged<br/>临时 CPU 缓冲区中转"]
+    ACL["ACL / HAL<br/>Host 与设备间拷贝"]
+
+    APP --> ENTITY --> COMPOSE
+    COMPOSE --> HOST
+    COMPOSE --> SDMA --> HWTS
+    HWTS --> Q
+    Q -->|满足| DIRECT
+    Q -->|设备间拷贝未满足| STAGE
+    HWTS --> ACL
+
+    style COMPOSE fill:#fcf3cf
+    style SDMA fill:#fcf3cf
+    style HWTS fill:#abebc6
+    style DIRECT fill:#abebc6
+    style STAGE fill:#fcf3cf
+```
 
 主要新增及扩展的能力：
 
@@ -195,7 +397,41 @@ fork 对 TRANS 的工作可以独立归纳为一个特性方向。
 
 ## 7.1 设备侧搬运架构
 
-![设备侧发起SDMA](images/mf12/06.png)
+```mermaid
+flowchart LR
+    subgraph HOST["Host 初始化阶段"]
+        H1["SHMEM 初始化"]
+        H2["SdmaOrchestrator"]
+        H3["建立 SDMA 队列"]
+        H4["部署并启动 AICPU Kernel"]
+
+        H1 --> H2
+        H2 --> H3
+        H2 --> H4
+    end
+
+    subgraph DEVICE["310P 设备执行阶段"]
+        AI["AICore<br/>执行计算算子"]
+        API["put / get / signal"]
+        MAIL["请求环形队列"]
+        CPU["AICPU Kernel"]
+        SQ["SDMA 提交队列"]
+        SDMA["SDMA 硬件"]
+        MEM["对端设备内存"]
+
+        AI --> API --> MAIL
+        MAIL --> CPU --> SQ --> SDMA --> MEM
+        SDMA -->|完成通知| AI
+    end
+
+    H3 -.-> SQ
+    H4 -.-> CPU
+
+    style H2 fill:#abebc6
+    style API fill:#abebc6
+    style MAIL fill:#abebc6
+    style CPU fill:#abebc6
+```
 
 ## 7.2 AICPU 编排器
 
@@ -270,7 +506,24 @@ SMEM_SHM_SDMA_OP_ADD_FP32 = 1,
 SMEM_SHM_SDMA_OP_ADD_FP16 = 2,
 ```
 
-![InlineReduce硬件归约](images/mf12/07.png)
+```mermaid
+flowchart LR
+    subgraph NORMAL["普通搬运后执行归约"]
+        A["Rank 0 数据"] --> B["SDMA 搬运"]
+        B --> C["Rank 1 临时内存"]
+        C --> D["Vector 核执行加法"]
+        E["Rank 1 原始数据"] --> D
+        D --> F["结果"]
+    end
+
+    subgraph INLINE["Inline Reduce"]
+        G["Rank 0 数据"] --> H["SDMA 搬运并求和"]
+        I["Rank 1 原始数据"] --> H
+        H --> J["结果"]
+    end
+
+    style H fill:#abebc6
+```
 
 这项能力可以减少额外的数据读写及 Vector 核参与，为 AllReduce 和通算融合提供底层支持。
 
@@ -290,7 +543,27 @@ SMEM_SHM_SDMA_OP_ADD_FP16 = 2,
 
 以 TP=2 张量并行为例。
 
-![矩阵乘与AllReduce融合](images/mf12/08.png)
+```mermaid
+flowchart TB
+    X["输入矩阵 X"]
+
+    X --> M0["Rank 0<br/>MatMul"]
+    X --> M1["Rank 1<br/>MatMul"]
+
+    W0["权重分片 W0"] --> M0
+    W1["权重分片 W1"] --> M1
+
+    M0 --> Y0["局部计算结果 Y0"]
+    M1 --> Y1["局部计算结果 Y1"]
+
+    Y0 --> AR["SHMEM + SDMA<br/>AllReduce"]
+    Y1 --> AR
+
+    AR --> R0["Rank 0<br/>Y0 + Y1"]
+    AR --> R1["Rank 1<br/>Y0 + Y1"]
+
+    style AR fill:#abebc6
+```
 
 这一层将前面新增的设备通信、通知机制和硬件归约能力用于实际模型计算。
 
