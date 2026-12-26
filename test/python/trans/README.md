@@ -1,4 +1,4 @@
-# 310P3 TRANS 模式测试
+# TRANS 模式功能测试（全阶段读写闭环）
 
 从仓库根目录执行，需要安装本次构建的 MemFabric Python 包，且 Python 环境可
 `import acl`（随 CANN / torch_npu 环境提供）。
@@ -24,8 +24,8 @@ TRANS，串行轮转执行以下阶段，任一阶段失败即以非零退出码
 ## 进程与连接模型（与原 C++ 用例的差异）
 
 - 进程模型：mpirun 改为 multiprocessing，各 rank 间用 Barrier 完成阶段同步，
-  设备内存虚拟地址经共享内存数组交换（交换后校验各 rank 地址一致，读写使用
-  对端真实地址，不依赖同地址空间假设）。
+  设备内存虚拟地址经共享内存数组交换（交换后校验各 rank 地址非空，各 rank
+  的 VA 可以不同，读写使用对端真实地址，不依赖同地址空间假设）。
 - 每个 rank 建两个 TransferEngine：`Decode` 角色（接收端，自建配置存储并注册
   本端内存，供对端连接）与 `Prefill` 角色（发起端，按对端会话地址连接对端
   配置存储后发起读写）。两种角色搭配后，读写两个方向都可覆盖；等价的单
@@ -38,13 +38,13 @@ TRANS，串行轮转执行以下阶段，任一阶段失败即以非零退出码
 ### 2-rank（同卡 die 对 dev0/dev1）
 
 ```bash
-python3 test/python/trans/trans_310p3_test.py --ranks 2
+python3 test/python/trans/trans_all_phase_test.py --ranks 2
 ```
 
 ### 4-rank（跨卡 dev0..dev3）
 
 ```bash
-python3 test/python/trans/trans_310p3_test.py --ranks 4
+python3 test/python/trans/trans_all_phase_test.py --ranks 4
 ```
 
 参数：

@@ -9,12 +9,12 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""310P3 TRANS 模式功能验证。
+"""TRANS 模式功能验证（全阶段读写闭环）。
 
 每个 rank 分配一块 16 MiB 的 VMM 设备内存并注册到 TRANS，按阶段执行同步写、
 异步写、同步读、异步读和注销，每个阶段完成后校验数据一致性。各 rank 为独立
 进程，阶段之间用 Barrier 同步；设备内存虚拟地址经共享内存数组交换，读写使用
-对端真实地址，不依赖同地址空间假设（交换后校验各 rank 地址一致）。
+对端真实地址，不依赖同地址空间假设（交换后校验各 rank 地址非空，VA 可以不同）。
 """
 
 import argparse
@@ -172,7 +172,7 @@ def destroy_stream(rank: int, stream):
         raise_failure(rank, "aclrtDestroyStream", ret)
 
 
-class Trans310P3Test:
+class TransAllPhaseTest:
     def __init__(self, rank_count: int):
         self.rank_count = rank_count
         self.barrier = multiprocessing.Barrier(rank_count)
@@ -189,22 +189,21 @@ class Trans310P3Test:
             raise_failure(rank, "barrier wait", -1, barrier_stage=stage, timeout=BARRIER_TIMEOUT, error=reason)
 
     def exchange_dev_mem_addrs(self, rank: int, dev_va: int):
-        """交换各 rank 的设备内存虚拟地址，并校验所有 rank 地址一致。"""
+        """交换各 rank 的设备内存虚拟地址；各进程独立分配，VA 可以不同，仅校验非空。"""
         self.va_array[rank] = dev_va
         self.barrier_wait(rank, "VA exchange")
         addrs = {other_rank: int(self.va_array[other_rank]) for other_rank in range(self.rank_count)}
         for other_rank, other_va in addrs.items():
-            if other_va != dev_va:
+            if other_va == 0:
                 raise_failure(
                     rank,
                     "VA exchange check",
                     -1,
                     remote_rank=other_rank,
                     remote_va=hex(other_va),
-                    local_va=hex(dev_va),
-                    reason="remote VA differs from local VA",
+                    reason="remote device address is null",
                 )
-        logging.info(f"[rank {rank}] VA exchange OK all ranks share VA:{dev_va:#x}")
+        logging.info(f"[rank {rank}] VA exchange OK local VA:{dev_va:#x}")
         return addrs
 
     def run_rank(self, rank: int):
@@ -368,7 +367,7 @@ def stop_stuck_children(children, budget: float):
 def main_process():
     logging.info("main process start ...")
 
-    test = Trans310P3Test(RANK_COUNT)
+    test = TransAllPhaseTest(RANK_COUNT)
 
     children = [
         multiprocessing.Process(name=f"Trans-Rank-{rank}", target=test.run_rank, args=(rank,))
@@ -390,7 +389,7 @@ if __name__ == "__main__":
         datefmt="%Y-%m-%d %H:%M:%S",  # 设置时间戳格式
         stream=sys.stdout,  # 指定输出流
     )
-    parser = argparse.ArgumentParser(description="310P3 TRANS 模式功能验证")
+    parser = argparse.ArgumentParser(description="TRANS 模式功能验证（全阶段读写闭环）")
     parser.add_argument(
         "--ranks",
         type=int,

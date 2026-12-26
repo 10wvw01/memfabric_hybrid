@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-import trans_310p3_test as trans
+import trans_all_phase_test as trans
 
 
 class TransEntrypointTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class TransEntrypointTest(unittest.TestCase):
             with self.subTest(codes=codes):
                 children = [self.make_child(code) for code in codes]
                 with (
-                    patch.object(trans, "Trans310P3Test"),
+                    patch.object(trans, "TransAllPhaseTest"),
                     patch.object(trans.multiprocessing, "Process", side_effect=children),
                 ):
                     self.assertEqual(trans.main_process(), expected)
