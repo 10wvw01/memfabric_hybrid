@@ -1,0 +1,864 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MemFabric 1.2 之 310P 特性总结</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f0f5f8;color:#18384b;font:17px/1.88 "Microsoft YaHei",sans-serif}
+.wrap{display:grid;grid-template-columns:255px minmax(0,1fr);max-width:1490px;margin:auto}
+aside{padding:28px 12px;position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto}
+aside b{color:#177565;display:block;padding:10px;letter-spacing:2px}
+aside a{font-size:14px;color:#365566;display:block;padding:8px 10px;line-height:1.65;text-decoration:none;border-radius:6px}
+aside a:hover,aside a.active{background:#daebe9;color:#075951}
+main{background:white;min-width:0;padding:0 4% 45px}
+header{background:#12344c;color:white;margin:0 -4.35% 35px;padding:39px 4.35%}
+header small{color:#9ee0d3;letter-spacing:2px}
+h1{font-size:clamp(24px,3vw,36px);margin:7px 0}h2{margin:54px 0 22px;border-top:2px solid #d6e4ec;padding-top:24px;color:#12344c;line-height:1.45}h3{color:#14655d}
+table{border-collapse:collapse;font-size:15px;width:100%;line-height:1.65;margin:20px 0}td,th{padding:10px 14px;text-align:left;border-bottom:1px solid #dbe6ec}th{background:#17455b;color:white}tr:nth-child(even){background:#f2f7f9}
+code,pre{background:#eef5f6;border-radius:5px;color:#115767;padding:3px 5px}pre{padding:15px;overflow:auto}a{color:#106697;text-underline-offset:4px}
+figure{margin:20px 0;cursor:zoom-in;border:1px solid #d6e4ec;border-radius:12px;overflow:hidden}svg{width:100%;height:auto;display:block}
+dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1500px);max-height:94vh;cursor:zoom-out}dialog::backdrop{background:#0d253ccc}dialog svg{min-width:1050px}
+@media(max-width:950px){.wrap{display:block}aside{position:static;max-height:210px}main{overflow-wrap:anywhere}table{display:block;overflow:auto}td,th{min-width:92px}}
+@media print{aside,dialog{display:none}.wrap{display:block}main{padding:0}header{margin:0}figure,tr{break-inside:avoid}h2,h3{break-after:avoid}body{font-size:11pt}*{print-color-adjust:exact}}
+</style><body><div class="wrap"><aside><b>章节导航</b><a href="#s1">一、整体代码变化</a><a href="#s2">二、整体特性架构图</a><a href="#s3">三、310P 内存池化能力</a><a href="#s4">四、多 rank 拓扑及 P2P 资源管理</a><a href="#s5">五、TRANS 用户内存注册和数据传输</a><a href="#s6">六、Host 发起 SDMA 数据搬运</a><a href="#s7">七、AICore 驱动 AICPU 发起 SDMA 搬运</a><a href="#s8">八、SDMA Inline Reduce 硬件归约</a><a href="#s9">九、矩阵乘与 AllReduce 通算融合</a><a href="#s10">十、推理框架及缓存系统集成</a><a href="#s11">十一、测试、性能评估及工程化能力</a><a href="#s12">十二、最终特性清单</a><a href="#s13">十三、对后续迁移到 1.5 的建议</a></aside><main><header><small>MEMFABRIC HYBRID　/　310P</small><h1>MemFabric 1.2 之 310P 特性总结</h1>trunk_for_escc_v1.2.0　·　08ea96cd　·　点击架构图放大</header><p>我重新拉取并检查了 <a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/tree/trunk_for_escc_v1.2.0">trunk_for_escc_v1.2.0</a> 最新主干，以原生 <code>v1.2.0</code> 为基线，按照最终合入的代码进行整理。</p>
+<p>整体来看，fork 后的工作可以归纳为 <strong>310P 内存池化、Host 发起数据搬运、设备侧发起数据搬运、通算融合、推理框架集成</strong> 五个主要方向。</p>
+<p>除此之外，还包括拓扑管理、资源生命周期管理、性能优化以及硬件能力验证等工作。</p>
+<h2 id="s1">一、整体代码变化</h2>
+<table>
+<thead>
+<tr>
+<th>统计项</th>
+<th style="text-align: right;">数量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>原生 v1.2.0</td>
+<td style="text-align: right;"><code>999034e9</code></td>
+</tr>
+<tr>
+<td>最新 trunk</td>
+<td style="text-align: right;"><code>08ea96cd</code></td>
+</tr>
+<tr>
+<td>新增提交</td>
+<td style="text-align: right;">464</td>
+</tr>
+<tr>
+<td>变化文件</td>
+<td style="text-align: right;">533</td>
+</tr>
+<tr>
+<td>新增代码及文档</td>
+<td style="text-align: right;">85,688 行</td>
+</tr>
+<tr>
+<td>删除代码及文档</td>
+<td style="text-align: right;">492 行</td>
+</tr>
+<tr>
+<td><code>src/</code> 变化文件</td>
+<td style="text-align: right;">78</td>
+</tr>
+<tr>
+<td><code>src/</code> 新增代码</td>
+<td style="text-align: right;">6,887 行</td>
+</tr>
+<tr>
+<td><code>src/</code> 删除代码</td>
+<td style="text-align: right;">343 行</td>
+</tr>
+</tbody>
+</table>
+<p>最新合入的是 <a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/129">PR #129</a>，主要解决 310P HWTS 硬件队列的命令对齐和资源释放问题。</p>
+<p>以下分析已经包含 #124 和 #129 的修改。</p>
+<h2 id="s2">二、整体特性架构图</h2>
+<ul>
+<li>🔵 蓝色：原生 1.2 已有模块</li>
+<li>🟡 黄色：fork 修改或扩展的模块</li>
+<li>🟢 绿色：fork 新增的模块</li>
+<li>🟣 紫色：上层应用及融合算子</li>
+</ul>
+<figure tabindex="0" role="button" aria-label="放大整体特性架构"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">01</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">310P 内存池与数据搬运的整体架构</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">从上层应用向下读。BM 与 TRANS 使用 Host 搬运路径，融合算子可在 AICore 上直接发起请求。</text><rect rx="13" x="30" y="122" width="364" height="78" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="212" y="154" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">MemCache</text><text x="212" y="185" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">分层缓存</text><rect rx="13" x="418" y="122" width="364" height="78" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="600" y="154" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">Mooncake</text><text x="600" y="185" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">注册与传输</text><rect rx="13" x="806" y="122" width="364" height="78" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="988" y="154" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">vLLM Ascend 与融合算子</text><text x="988" y="185" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">计算与通信</text><path d="M212 200 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M600 200 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M988 200 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="30" y="228" width="364" height="84" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="212" y="263" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">SMEM · BM</text><text x="212" y="294" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">创建池并加入通信组</text><rect rx="13" x="418" y="228" width="364" height="84" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="263" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">SMEM · TRANS</text><text x="600" y="294" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">注册已有内存</text><rect rx="13" x="806" y="228" width="364" height="84" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="988" y="263" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">SMEM · SHMEM</text><text x="988" y="294" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">共享地址与设备侧 API</text><path d="M212 312 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M600 312 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M988 312 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="30" y="342" width="752" height="72" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="406" y="371" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">拓扑预检</text><text x="406" y="402" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">收集设备分布，检查 P2P 资源</text><rect rx="13" x="806" y="342" width="364" height="72" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="988" y="371" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">AICore API</text><text x="988" y="402" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">put / get / quiet / signal</text><path d="M406 414 v23" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="30" y="440" width="752" height="72" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="406" y="469" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">HYBM · MemEntityDefault</text><text x="406" y="500" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">创建内存段，按配置选择传输管理器和数据操作算子</text><path d="M988 414 V437" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="806" y="440" width="364" height="72" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="988" y="469" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">设备请求环形队列</text><text x="988" y="500" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">由 AICore 写入请求</text><path d="M212 512 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M600 512 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M988 512 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="30" y="542" width="364" height="125" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="212" y="567.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">全局内存管理</text><text x="212" y="598.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">VMM / HostShm / 用户内存</text><text x="212" y="627.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">全局地址与共享句柄</text><text x="212" y="656.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HAL、ACL 与 Linux 映射</text><rect rx="13" x="418" y="542" width="364" height="125" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="567.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Host 搬运</text><text x="600" y="598.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HostComposeDataOp</text><text x="600" y="627.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HostDataOpSDMA</text><text x="600" y="656.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HwtsSdmaEngine</text><rect rx="13" x="806" y="542" width="364" height="125" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="988" y="567.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">设备侧搬运</text><text x="988" y="598.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">SdmaOrchestrator 部署内核</text><text x="988" y="627.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">AICPU 取出请求</text><text x="988" y="656.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">构造 SDMA 命令</text><path d="M212 667 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M600 667 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><path d="M988 667 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr1)"/><rect rx="13" x="30" y="697" width="364" height="80" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="212" y="730" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">内存资源</text><text x="212" y="761" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">设备内存与主机 DRAM</text><rect rx="13" x="418" y="697" width="752" height="80" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="794" y="730" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">SDMA 硬件队列</text><text x="794" y="761" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">两种发起方式都可向硬件提交设备搬运任务</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">原有 Transport Manager 继续服务相应协议。310P 设备侧 SDMA 通过实体取得独立的编排器。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">版本　v1.2.0 → trunk_for_escc_v1.2.0   ·   08ea96cd                       蓝色沿用　 黄色扩展　 绿色新增　 紫色应用</text></g></svg></figure>
+
+<h2 id="s3">三、310P 内存池化能力</h2>
+<p>这是 fork 后最基础的一部分工作，后面的 Host 搬运、设备侧搬运和通算融合都依赖内存的跨设备访问能力。</p>
+<h3>3.1 HBM 设备内存池</h3>
+<p>扩展原有 <code>HybmVmmBasedSegment</code>，支持 310P 的设备内存申请、共享和映射。</p>
+<table>
+<thead>
+<tr>
+<th>特性</th>
+<th>具体实现</th>
+<th>实用价值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>设备物理内存申请</td>
+<td>HAL VMM</td>
+<td>创建 310P 设备内存池</td>
+</tr>
+<tr>
+<td>虚拟地址预留</td>
+<td>预留连续 VA 空间</td>
+<td>统一管理多个 rank 的地址</td>
+</tr>
+<tr>
+<td>物理内存映射</td>
+<td>建立 VA 与物理页映射</td>
+<td>允许按地址访问内存</td>
+</tr>
+<tr>
+<td>共享句柄导出</td>
+<td>HAL Shareable Handle</td>
+<td>跨进程交换内存信息</td>
+</tr>
+<tr>
+<td>共享句柄导入</td>
+<td>导入对端物理内存句柄</td>
+<td>访问对端设备内存</td>
+</tr>
+<tr>
+<td>同卡双 die 共享</td>
+<td>识别同卡设备关系</td>
+<td>支持单卡双 die</td>
+</tr>
+<tr>
+<td>跨卡共享</td>
+<td>P2P_DDR 及 P2P 资源管理</td>
+<td>支持多卡场景</td>
+</tr>
+<tr>
+<td>内存释放</td>
+<td>解除映射、释放句柄及 P2P 引用</td>
+<td>支持重复创建销毁</td>
+</tr>
+</tbody>
+</table>
+<p>主要源码：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/mm/hybm_vmm_based_segment.cpp">hybm_vmm_based_segment.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/driver/hybm_gva.cpp">hybm_gva.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/mm/hybm_va_manager.cpp">hybm_va_manager.cpp</a></li>
+</ul>
+<h3>3.2 DRAM 主机内存池</h3>
+<p>扩展原有 <code>HybmHostShmSegment</code>，支持同机多个进程共享服务器内存。</p>
+<p>主要完成了：</p>
+<ul>
+<li>Linux 共享内存创建。</li>
+<li>跨进程共享信息交换。</li>
+<li>本地及对端内存映射。</li>
+<li>大页和普通页管理。</li>
+<li>双池场景下 DRAM 动态扩容。</li>
+<li>扩容失败回滚。</li>
+<li>内存映射和共享资源释放。</li>
+</ul>
+<h3>3.3 HBM + DRAM 双池</h3>
+<p>这是近期 <a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/122">PR #122</a> 和 <a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/124">PR #124</a> 重点完善的能力。</p>
+<figure tabindex="0" role="button" aria-label="放大双池架构"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">02</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">一个 BM 句柄管理 HBM 和 DRAM 两个内存段</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">以同机两个 rank 为例。每个 rank 创建一个 BM 句柄，加入通信组一次，再分别查询两类内存的地址。</text><rect rx="13" x="30" y="125" width="1140" height="79" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="600" y="157.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">应用调用 BM</text><text x="600" y="188.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">同时配置 HBM 和 DRAM 容量</text><path d="M600 204 v29" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr2)"/><rect rx="13" x="30" y="236" width="1140" height="88" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="273" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">MemEntityDefault</text><text x="600" y="304" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">InitSegment 分别调用 InitHbmSegment 与 InitDramSegment</text><path d="M600 324 v24 H309 H891" fill="none" stroke="#526d80" stroke-width="2.5" /><path d="M309 348 v21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr2)"/><path d="M891 348 v21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr2)"/><rect rx="13" x="30" y="372" width="558" height="124" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="309" y="412" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">hbmSegment_ · 设备内存</text><text x="309" y="443" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HybmVmmBasedSegment</text><text x="309" y="472" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HAL VMM 共享物理内存句柄</text><rect rx="13" x="612" y="372" width="558" height="124" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="891" y="412" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">dramSegment_ · 主机内存</text><text x="891" y="443" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">HybmHostShmSegment</text><text x="891" y="472" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">通过操作系统共享内存映射</text><path d="M309 496 v33" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr2)"/><path d="M891 496 v33" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr2)"/><rect rx="13" x="30" y="532" width="558" height="104" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="577" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">设备内存地址空间</text><text x="309" y="608" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Device 0 的内存　 ｜　 Device 1 的内存</text><rect rx="13" x="612" y="532" width="558" height="104" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="891" y="577" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">主机 DRAM 地址空间</text><text x="891" y="608" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 0 的内存　 ｜　 Rank 1 的内存</text><rect rx="13" x="30" y="678" width="1140" height="95" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="718.5" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">应用按内存类型与 rank 选择地址</text><text x="600" y="749.5" fill="#d6e8f2" font-size="21" font-weight="400" text-anchor="middle">BM 提供内存与搬运接口，缓存的淘汰、迁移时机由应用决定。</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">双池复用 HostShm 处理共享 DRAM。设备内存继续通过 VMM 管理。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　hybm_entity_default.cpp　·　hybm_vmm_based_segment.cpp　·　hybm_host_shm_segment.cpp</text></g></svg></figure>
+
+<p>目前形成了三种池化场景。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>HBM</th>
+<th>DRAM</th>
+<th>典型用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单设备内存池</td>
+<td>有</td>
+<td>无</td>
+<td>多设备数据交换、设备缓存</td>
+</tr>
+<tr>
+<td>单主机内存池</td>
+<td>无</td>
+<td>有</td>
+<td>跨进程共享缓存</td>
+</tr>
+<tr>
+<td>双池</td>
+<td>有</td>
+<td>有</td>
+<td>分层缓存、模型数据卸载与恢复</td>
+</tr>
+</tbody>
+</table>
+<p>双池提供两类内存资源和搬运能力。数据冷热判断、淘汰策略、自动分层等仍由上层应用负责。</p>
+<h2 id="s4">四、多 rank 拓扑及 P2P 资源管理</h2>
+<p>这一部分属于独立的基础能力，之前容易被归入双 die 内存池特性中。</p>
+<p>310P3 的物理结构需要区分卡和 die。</p>
+<figure tabindex="0" role="button" aria-label="放大多rank拓扑"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">03</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">4 个 rank 分布在两张双 die 物理卡上</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">实线连接同卡的两个 die。下方列出每个 rank 的跨卡对端，便于逐项核对 P2P 槽位。</text><rect rx="13" x="30" y="126" width="558" height="215" fill="#f0f6fc" stroke="#c1d6eb" stroke-width="1.5"/><rect rx="13" x="45" y="140" width="528" height="55" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="175.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">物理卡 0</text><rect rx="13" x="45" y="216" width="228" height="103" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="159" y="260.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Die 0</text><text x="159" y="291.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 0</text><rect rx="13" x="345" y="216" width="228" height="103" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="459" y="260.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Die 1</text><text x="459" y="291.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 1</text><path d="M273 257 h69" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><path d="M345 279 h-69" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><rect rx="13" x="612" y="126" width="558" height="215" fill="#f0f6fc" stroke="#c1d6eb" stroke-width="1.5"/><rect rx="13" x="627" y="140" width="528" height="55" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="891" y="175.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">物理卡 1</text><rect rx="13" x="627" y="216" width="228" height="103" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="741" y="260.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Die 2</text><text x="741" y="291.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 2</text><rect rx="13" x="927" y="216" width="228" height="103" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="1041" y="260.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Die 3</text><text x="1041" y="291.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 3</text><path d="M855 257 h69" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><path d="M927 279 h-69" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><text x="32" y="387" fill="#285470" font-size="21" font-weight="700" text-anchor="start">跨卡访问关系　每个 rank 都要导入另一张卡上的两份设备内存</text><rect rx="13" x="30" y="409" width="558" height="116" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="309" y="445" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">物理卡 0 的两个 rank</text><text x="309" y="476" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 0  ↔  Rank 2、Rank 3</text><text x="309" y="505" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 1  ↔  Rank 2、Rank 3</text><rect rx="13" x="612" y="409" width="558" height="116" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="891" y="445" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">物理卡 1 的两个 rank</text><text x="891" y="476" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 2  ↔  Rank 0、Rank 1</text><text x="891" y="505" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Rank 3  ↔  Rank 0、Rank 1</text><text x="32" y="573" fill="#285470" font-size="21" font-weight="700" text-anchor="start">每卡所需槽位　r × (N − r)，其中 N 是总 rank 数，r 是本卡 rank 数</text><rect rx="13" x="30" y="595" width="353.3333333333333" height="88" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="206.66666666666666" y="632" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">每卡 2 个 rank</text><text x="206.66666666666666" y="663" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">r = 2</text><rect rx="13" x="423.3333333333333" y="595" width="353.3333333333333" height="88" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="600" y="632" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">每个 rank 有 2 个跨卡对端</text><text x="600" y="663" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">N − r = 4 − 2</text><path d="M383.3333333333333 639 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><rect rx="13" x="816.6666666666666" y="595" width="353.3333333333333" height="88" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="993.3333333333333" y="632" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">每卡需要 4 个槽位</text><text x="993.3333333333333" y="663" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">2 × 2 = 4</text><path d="M776.6666666666666 639 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr3)"/><rect rx="13" x="30" y="711" width="1140" height="66" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="752" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">4 个槽位在每卡 8 个槽位的预检上限内</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">拓扑预检检查资源需求，实际设备映射和访问权限在后续步骤建立。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　hybm_device_topology.h　·　topology_preflight.cpp</text></g></svg></figure>
+
+<p>fork 新增和完善了以下能力。</p>
+<table>
+<thead>
+<tr>
+<th>特性</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>物理设备识别</td>
+<td>区分逻辑设备编号和物理设备编号</td>
+</tr>
+<tr>
+<td>同卡 die 判断</td>
+<td>判断两个 rank 是否位于同一张卡</td>
+</tr>
+<tr>
+<td>多 rank 拓扑收集</td>
+<td>收集整个通信组的设备分布</td>
+</tr>
+<tr>
+<td>双 die 配对检查</td>
+<td>检查要求整卡配对的 BM 场景</td>
+</tr>
+<tr>
+<td>P2P 槽位预检</td>
+<td>提前判断跨卡共享资源是否充足</td>
+</tr>
+<tr>
+<td>Peer Access 管理</td>
+<td>建立及维护跨设备访问关系</td>
+</tr>
+<tr>
+<td>P2P 引用管理</td>
+<td>避免重复释放、提前释放共享资源</td>
+</tr>
+<tr>
+<td>非法拓扑检查</td>
+<td>在初始化阶段识别不支持的组合</td>
+</tr>
+</tbody>
+</table>
+<p>例如，当前 P2P 预检代码按照以下公式计算每张卡需要的跨卡槽位。</p>
+<pre>required=r(N-r)</pre>
+
+<p>其中 <i>N</i> 为总 rank 数，<i>r</i> 为当前物理卡上的 rank 数。</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">rank 数</th>
+<th style="text-align: right;">每卡 rank 数</th>
+<th style="text-align: right;">每卡需要的跨卡槽位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">12</td>
+</tr>
+</tbody>
+</table>
+<p>当前代码按每卡 8 个槽位进行预检。这也解释了为什么 2-rank、4-rank 场景通过后，仍需要单独检查更多 rank 的配置。</p>
+<p>主要源码：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/common/hybm_device_topology.h">hybm_device_topology.h</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/smem/csrc/common/topology_preflight.cpp">topology_preflight.cpp</a></li>
+</ul>
+<h2 id="s5">五、TRANS 用户内存注册和数据传输</h2>
+<p>BM 负责管理内存池，TRANS 允许应用将已有内存注册进来。</p>
+<p>fork 对 TRANS 的工作可以独立归纳为一个特性方向。</p>
+<h3>5.1 两种设备内存共享方式</h3>
+<figure tabindex="0" role="button" aria-label="放大用户内存注册"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr4" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">04</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">TRANS 注册设备内存时如何选择共享方式</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">310P 的用户内存注册入口接收设备地址与长度。VMM 注册表决定导出哪一种共享信息。</text><rect rx="13" x="30" y="123" width="1140" height="87" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="159.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">HybmDevUserLegacySegment::RegisterMemory</text><text x="600" y="190.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">输入用户设备地址 addr 和字节数 size</text><path d="M600 210 v28" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><rect rx="13" x="30" y="241" width="1140" height="81" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="600" y="274.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">VmmHandleRegistry::ExportShareableHandle</text><text x="600" y="305.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">按地址查找登记记录，检查内存范围</text><path d="M600 322 v23 H309 H891" fill="none" stroke="#526d80" stroke-width="2.5" /><path d="M309 345 v20" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><path d="M891 345 v20" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><rect rx="13" x="30" y="368" width="558" height="91" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="309" y="406.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">已登记 · HAL VMM</text><text x="309" y="437.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">使用物理内存句柄</text><rect rx="13" x="612" y="368" width="558" height="91" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="891" y="406.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">未登记 · ACL IPC</text><text x="891" y="437.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">尝试使用设备地址和长度</text><path d="M309 459 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><path d="M891 459 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><rect rx="13" x="30" y="487" width="558" height="88" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="309" y="524" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">halMemExportToShareableHandle</text><text x="309" y="555" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">交换共享句柄 shareableHandle</text><rect rx="13" x="612" y="487" width="558" height="88" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="891" y="524" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">aclrtIpcMemGetExportKey</text><text x="891" y="555" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">交换 IPC Key</text><path d="M309 575 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><path d="M891 575 v25" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><rect rx="13" x="30" y="603" width="558" height="88" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="309" y="640" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">halMemImportFromShareableHandle</text><text x="309" y="671" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">对端预留地址，导入句柄并映射</text><rect rx="13" x="612" y="603" width="558" height="88" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="891" y="640" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">aclrtIpcMemImportByKey</text><text x="891" y="671" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">对端取得可访问的设备地址</text><path d="M309 691 v24" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><path d="M891 691 v24" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr4)"/><rect rx="13" x="30" y="718" width="1140" height="59" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="755.5" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">导入成功后，对端可通过本进程中的地址访问共享内存</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">只有查不到 VMM 登记记录才尝试 IPC。查到记录但导出失败时，会直接返回错误。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　hybm_dev_user_legacy_segment.cpp　·　hybm_vmm_handle_registry.cpp</text></g></svg></figure>
+
+<h3>5.2 TRANS 其他能力</h3>
+<table>
+<thead>
+<tr>
+<th>特性</th>
+<th>具体工作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>VMM 缓冲区申请</td>
+<td>新增 <code>hybm_alloc_vmm_buffer</code></td>
+</tr>
+<tr>
+<td>VMM 缓冲区释放</td>
+<td>新增 <code>hybm_free_vmm_buffer</code></td>
+</tr>
+<tr>
+<td>句柄注册表</td>
+<td>保存设备地址及其物理内存句柄</td>
+</tr>
+<tr>
+<td>用户地址注册</td>
+<td>支持已有设备地址接入</td>
+</tr>
+<tr>
+<td>用户地址注销</td>
+<td>根据地址查找切片并释放注册关系</td>
+</tr>
+<tr>
+<td>双向通信</td>
+<td>完善 <code>SMEM_TRANS_BOTH</code> 角色匹配</td>
+</tr>
+<tr>
+<td>多 rank 通信</td>
+<td>增加设备拓扑收集和预检</td>
+</tr>
+<tr>
+<td>异常清理</td>
+<td>注册失败及退出时清理切片</td>
+</tr>
+<tr>
+<td>跨卡 IPC</td>
+<td>根据设备关系处理 Peer Access</td>
+</tr>
+</tbody>
+</table>
+<p>主要源码：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/smem/csrc/smem_trans/smem_trans_entry.cpp">smem_trans_entry.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/mm/hybm_dev_user_legacy_segment.cpp">hybm_dev_user_legacy_segment.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/common/hybm_vmm_handle_registry.cpp">hybm_vmm_handle_registry.cpp</a></li>
+</ul>
+<h2 id="s6">六、Host 发起 SDMA 数据搬运</h2>
+<p>这是 fork 的第一条主要数据搬运路径。</p>
+<p>在 #124 合入之后，原有的 310P 专用 <code>HostDataOpAclMemcpy</code> 已被删除，当前实现复用原有的 <code>HostDataOpSDMA</code>。</p>
+<figure tabindex="0" role="button" aria-label="放大Host发起SDMA"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr5" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">05</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">Host 发起拷贝时按地址选择搬运方式</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">BM 或 TRANS 提交拷贝请求。实体把源地址、目标地址与长度交给 Host 侧的数据操作算子。</text><rect rx="13" x="30" y="125" width="353.3333333333333" height="98" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="206.66666666666666" y="167" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">BM / TRANS</text><text x="206.66666666666666" y="198" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">调用拷贝接口</text><rect rx="13" x="423.3333333333333" y="125" width="353.3333333333333" height="98" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="167" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">MemEntityDefault</text><text x="600" y="198" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">接收搬运参数</text><path d="M383.3333333333333 174 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><rect rx="13" x="816.6666666666666" y="125" width="353.3333333333333" height="98" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="993.3333333333333" y="167" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">HostComposeDataOp</text><text x="993.3333333333333" y="198" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">识别地址类型和方向</text><path d="M776.6666666666666 174 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><path d="M993 223 V242 H309 V263" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><path d="M891 242 v21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><rect rx="13" x="30" y="266" width="558" height="91" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="309" y="304.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">HostDataOpHostShm</text><text x="309" y="335.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">共享 DRAM 与本地缓冲区等方向</text><rect rx="13" x="612" y="266" width="558" height="91" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="891" y="304.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">HostDataOpSDMA</text><text x="891" y="335.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">设备间或 Host 与设备间的搬运</text><path d="M891 357 v32" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><rect rx="13" x="612" y="392" width="558" height="94" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="891" y="432" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">HwtsSdmaEngine</text><text x="891" y="463" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">检查端点类型、映射、队列、标志和长度</text><rect rx="13" x="30" y="392" width="558" height="94" fill="#f0f2f5" stroke="#c7d1db" stroke-width="1.5"/><text x="309" y="432" fill="#596878" font-size="24" font-weight="700" text-anchor="middle">共享 DRAM 与全局设备地址之间</text><text x="309" y="463" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">将共享 DRAM 地址转换为本地 Host 地址后走 SDMA</text><path d="M588 439 h21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><path d="M891 486 V515 H212 V545" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><path d="M600 515 V545" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><path d="M891 515 H988 V545" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr5)"/><rect rx="13" x="30" y="548" width="364" height="137" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="212" y="579.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">设备间直接提交</text><text x="212" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">构造 SDMA 队列条目</text><text x="212" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">批量提交硬件队列</text><text x="212" y="668.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">等待任务完成</text><rect rx="13" x="418" y="548" width="364" height="137" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="600" y="579.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">设备间分块中转</text><text x="600" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">地址有效但不满足直传条件</text><text x="600" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">CopyStaged 使用临时 CPU 内存</text><text x="600" y="668.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">设备 → 主机 → 设备</text><rect rx="13" x="806" y="548" width="364" height="137" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="988" y="579.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Host 与设备之间</text><text x="988" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">按接口和内存类型选择</text><text x="988" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">ACL 或 HAL 拷贝</text><text x="988" y="668.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">部分批量操作使用流</text><rect rx="13" x="30" y="713" width="1140" height="64" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="753" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">解除地址映射和释放资源前，先确认相关拷贝已经完成</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">硬件队列直传必须满足对应条件。无效地址会返回错误。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　hybm_compose_data_op.cpp　·　hybm_data_op_sdma.cpp　·　hybm_hwts_sdma_engine.cpp</text></g></svg></figure>
+
+<p>主要新增及扩展的能力：</p>
+<ul>
+<li>Host 发起同卡双 die 数据搬运。</li>
+<li>满足条件时通过硬件队列直接提交设备间拷贝。</li>
+<li>批量构造和提交 SDMA 命令。</li>
+<li>Host 与设备之间的数据搬运。</li>
+<li>双池不同地址类型之间的拷贝选择。</li>
+<li>未满足直接搬运条件时的 CPU 中转。</li>
+<li>异步任务完成检查。</li>
+<li>解除内存映射前等待搬运完成。</li>
+<li>HWTS 命令对齐及资源安全释放。</li>
+</ul>
+<p>主要源码：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/data_operation/host/hybm_compose_data_op.cpp">hybm_compose_data_op.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/data_operation/host/hybm_data_op_sdma.cpp">hybm_data_op_sdma.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/data_operation/host/hybm_hwts_sdma_engine.cpp">hybm_hwts_sdma_engine.cpp</a></li>
+</ul>
+<p>关键 PR：<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/124"> #124</a>、<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/129">#129</a>。</p>
+<h2 id="s7">七、AICore 驱动 AICPU 发起 SDMA 搬运</h2>
+<p>这是整个 fork 中架构改动较大、相对独立的一项能力。</p>
+<p>允许正在执行的 AICore 算子主动发起数据传输。</p>
+<h3>7.1 设备侧搬运架构</h3>
+<figure tabindex="0" role="button" aria-label="放大设备侧发起SDMA"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr6" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">06</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">AICore 发起请求，AICPU 编排 SDMA 搬运</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">Host 在初始化阶段准备资源。运行时，AICore 在计算过程中调用设备侧 API。</text><text x="32" y="139" fill="#285470" font-size="21" font-weight="700" text-anchor="start">① Host 初始化</text><rect rx="13" x="30" y="161" width="353.3333333333333" height="103" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="206.66666666666666" y="205.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">SHMEM 初始化</text><text x="206.66666666666666" y="236.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">准备共享内存和对端信息</text><rect rx="13" x="423.3333333333333" y="161" width="353.3333333333333" height="103" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="600" y="205.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">SdmaOrchestrator</text><text x="600" y="236.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">建立控制流和硬件提交队列</text><path d="M383.3333333333333 212.5 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><rect rx="13" x="816.6666666666666" y="161" width="353.3333333333333" height="103" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="993.3333333333333" y="205.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">部署并启动内核</text><text x="993.3333333333333" y="236.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">AICPU 等待搬运请求</text><path d="M776.6666666666666 212.5 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><text x="32" y="316" fill="#285470" font-size="21" font-weight="700" text-anchor="start">② 设备侧提交请求</text><rect rx="13" x="30" y="341" width="353.3333333333333" height="109" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="206.66666666666666" y="388.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">AICore 执行算子</text><text x="206.66666666666666" y="419.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">产生待传输的数据</text><rect rx="13" x="423.3333333333333" y="341" width="353.3333333333333" height="109" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="600" y="388.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">设备侧 API</text><text x="600" y="419.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">put / get / signal</text><path d="M383.3333333333333 395.5 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><rect rx="13" x="816.6666666666666" y="341" width="353.3333333333333" height="109" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="993.3333333333333" y="388.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">环形队列</text><text x="993.3333333333333" y="419.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">写入请求并更新队尾</text><path d="M776.6666666666666 395.5 h37" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><path d="M993 450 v93" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><text x="32" y="505" fill="#285470" font-size="21" font-weight="700" text-anchor="start">③ 从右向左读取硬件执行顺序</text><rect rx="13" x="30" y="546" width="364" height="111" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="212" y="579.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">SDMA 执行</text><text x="212" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">读写对端设备内存</text><text x="212" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">根据请求发送通知</text><rect rx="13" x="418" y="546" width="364" height="111" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="600" y="579.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">硬件提交队列 SQ</text><text x="600" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">写入命令并通知硬件</text><text x="600" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">支持批量提交</text><rect rx="13" x="806" y="546" width="364" height="111" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="988" y="579.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">AICPU Kernel</text><text x="988" y="610.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">轮询生产者队列</text><text x="988" y="639.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">取出请求并构造命令</text><path d="M806 601 h-21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><path d="M418 601 h-21" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><path d="M212 657 v39" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr6)"/><rect rx="13" x="30" y="699" width="1140" height="78" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="731" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">AICore 通过 quiet 等待本地完成，通过 signal 协调对端</text><text x="600" y="762" fill="#d6e8f2" font-size="21" font-weight="400" text-anchor="middle">数据搬运由 SDMA 硬件执行，Host 负责管理内核生命周期。</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">默认有 8 个生产者。2 rank 每个 rank 有 8 条请求队列，4 rank 时为 24 条。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　smem_shm_aicore_base_sdma.h　·　hybm_sdma_orchestrator.cpp　·　hybm_sdma_orch_kernel.cc</text></g></svg></figure>
+
+<h3>7.2 AICPU 编排器</h3>
+<p>新增 <code>SdmaOrchestrator</code>，负责：</p>
+<ul>
+<li>创建控制流和 SDMA 提交队列。</li>
+<li>申请设备侧工作区。</li>
+<li>部署和加载 AICPU Kernel。</li>
+<li>配置各个 rank 的通信信息。</li>
+<li>启动 AICPU Kernel。</li>
+<li>管理 Kernel 运行周期。</li>
+<li>检查运行状态及心跳。</li>
+<li>停止 Kernel 并回收资源。</li>
+</ul>
+<h3>7.3 AICore 设备侧通信 API</h3>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>功能</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>smem_shm_sdma_put</code></td>
+<td>向对端写入数据</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_get</code></td>
+<td>从对端读取数据</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_put_nbi</code></td>
+<td>非阻塞写入</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_get_nbi</code></td>
+<td>非阻塞读取</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_quiet</code></td>
+<td>等待本地提交的操作完成</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_put_signal</code></td>
+<td>写入数据并发送通知</td>
+</tr>
+<tr>
+<td><code>smem_shm_sdma_signal_set</code></td>
+<td>更新对端通知值</td>
+</tr>
+<tr>
+<td><code>smem_shm_signal_test</code></td>
+<td>判断通知条件是否满足</td>
+</tr>
+<tr>
+<td><code>smem_shm_signal_wait_until</code></td>
+<td>等待指定通知条件</td>
+</tr>
+</tbody>
+</table>
+<h3>7.4 设备侧性能优化</h3>
+<p>这部分后续又经过多轮优化，包含：</p>
+<table>
+<thead>
+<tr>
+<th>优化项</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>环形请求队列</td>
+<td>允许多个搬运请求排队</td>
+</tr>
+<tr>
+<td>Producer Mask</td>
+<td>指定哪些 AICore 可以提交请求</td>
+</tr>
+<tr>
+<td>Round Robin</td>
+<td>轮询不同生产者队列</td>
+</tr>
+<tr>
+<td>空闲轮询优化</td>
+<td>降低无请求时的轮询开销</td>
+</tr>
+<tr>
+<td>批量提交</td>
+<td>减少硬件队列提交次数</td>
+</tr>
+<tr>
+<td>Doorbell 批处理</td>
+<td>合并硬件通知</td>
+</tr>
+<tr>
+<td>同步等待优化</td>
+<td>减少等待和重复检查</td>
+</tr>
+<tr>
+<td>多 rank 调度</td>
+<td>支持多个对端的请求处理</td>
+</tr>
+</tbody>
+</table>
+<p>主要源码：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/csrc/entity/hybm_sdma_orchestrator.cpp">hybm_sdma_orchestrator.cpp</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/hybm/ops/hybm_kernel/hybm_sdma_orch_kernel.cc">hybm_sdma_orch_kernel.cc</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/blob/08ea96cd/src/smem/include/device/smem_shm_aicore_base_sdma.h">smem_shm_aicore_base_sdma.h</a></li>
+</ul>
+<p>关键 PR：<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/26"> #26</a>、<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/61">#61</a>、<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/72">#72</a>、<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/85">#85</a>、<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/117">#117</a>。</p>
+<h2 id="s8">八、SDMA Inline Reduce 硬件归约</h2>
+<p>这个特性值得单独列出来，因为它已经超出了普通数据拷贝的范畴。</p>
+<p>普通 SDMA 搬运执行：</p>
+<pre>dst[i] = src[i]</pre>
+
+<p>Inline Reduce 可以在数据搬运过程中完成：</p>
+<pre>dst[i] = dst[i] + src[i]</pre>
+
+<p>当前设备侧代码定义了：</p>
+<pre><code class="language-cpp">SMEM_SHM_SDMA_OP_ADD_FP32 = 1,
+SMEM_SHM_SDMA_OP_ADD_FP16 = 2,
+</code></pre>
+<figure tabindex="0" role="button" aria-label="放大InlineReduce硬件归约"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr7" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">07</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">Inline Reduce 在搬运数据时完成逐元素求和</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">以两个 rank 的 FP32 数组为例。两种方法都要把 Rank 0 的源数据加到 Rank 1 的目标数据上。</text><rect rx="13" x="30" y="125" width="558" height="93" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="164.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">普通 SDMA 搬运后求和</text><text x="309" y="195.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">数据搬运和求和分两步完成</text><rect rx="13" x="612" y="125" width="558" height="93" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="891" y="164.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">SDMA Inline Reduce</text><text x="891" y="195.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">搬运时直接累加到目标数组</text><path d="M309 218 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><path d="M891 218 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><rect rx="13" x="30" y="248" width="558" height="84" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="283" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">Rank 0 · 源数组</text><text x="309" y="314" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">src = [ 1, 2, 3 ]</text><rect rx="13" x="612" y="248" width="558" height="84" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="891" y="283" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">Rank 0 · 源数组</text><text x="891" y="314" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">src = [ 1, 2, 3 ]</text><path d="M309 332 v30" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><path d="M891 332 v30" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><rect rx="13" x="30" y="365" width="558" height="93" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="309" y="404.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">SDMA 写入 Rank 1 临时内存</text><text x="309" y="435.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">tmp = [ 1, 2, 3 ]</text><rect rx="13" x="612" y="365" width="558" height="93" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="891" y="404.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">Rank 1 · 目标数组初值</text><text x="891" y="435.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">dst = [ 10, 20, 30 ]</text><path d="M309 458 v29" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><path d="M891 458 v29" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><rect rx="13" x="30" y="490" width="558" height="105" fill="#fff1d7" stroke="#e7b759" stroke-width="1.5"/><text x="309" y="535.5" fill="#8a4c08" font-size="24" font-weight="700" text-anchor="middle">Vector 核读取临时内存和目标数组</text><text x="309" y="566.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">dst = [ 10, 20, 30 ] + tmp</text><rect rx="13" x="612" y="490" width="558" height="105" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="891" y="535.5" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">SDMA 在传输时执行加法</text><text x="891" y="566.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">dst[i] = dst[i] + src[i]</text><path d="M309 595 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><path d="M891 595 v27" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr7)"/><rect rx="13" x="30" y="625" width="558" height="84" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="660" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">Rank 1 · 结果</text><text x="309" y="691" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">[ 11, 22, 33 ]</text><rect rx="13" x="612" y="625" width="558" height="84" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="891" y="660" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">Rank 1 · 结果</text><text x="891" y="691" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">[ 11, 22, 33 ]</text><rect rx="13" x="30" y="731" width="1140" height="53" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="765.5" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">右侧路径省去了单独的 Vector 核求和步骤</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">设备侧操作类型包含 ADD_FP32 与 ADD_FP16。示例数值用于说明逐元素加法。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　smem_shm_aicore_base_sdma.h　·　hybm_sdma_orch_kernel.cc</text></g></svg></figure>
+
+<p>这项能力可以减少额外的数据读写及 Vector 核参与，为 AllReduce 和通算融合提供底层支持。</p>
+<p>关键 PR：<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/18"> #18</a>。</p>
+<h2 id="s9">九、矩阵乘与 AllReduce 通算融合</h2>
+<p>这一部分虽然放在 <code>examples/fused_ops</code> 下，但包含实际可构建和执行的算子实现，应当作为独立功能统计。</p>
+<p>目前已经合入三个 310P3 算子工程。</p>
+<table>
+<thead>
+<tr>
+<th>算子</th>
+<th>功能</th>
+<th>PR</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>smem_mm_ar_310p3</code></td>
+<td>MatMul + AllReduce，Vector 核求和</td>
+<td><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/106">#106</a></td>
+</tr>
+<tr>
+<td><code>smem_mm_iar_310p3</code></td>
+<td>MatMul + AllReduce，SDMA 求和</td>
+<td><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/107">#107</a></td>
+</tr>
+<tr>
+<td><code>smem_mm_iar_310p3_B</code></td>
+<td>SDMA 归约的另一种融合算子实现</td>
+<td><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/pull/108">#108</a></td>
+</tr>
+</tbody>
+</table>
+<p>以 TP=2 张量并行为例。</p>
+<figure tabindex="0" role="button" aria-label="放大矩阵乘与AllReduce融合"><svg xmlns="http://www.w3.org/2000/svg" width="1200" height="890" viewBox="0 0 1200 890"><defs><marker id="arr8" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#526d80" d="M0 0 L8 4 L0 8Z"/></marker></defs><rect width="1200" height="890" fill="#ffffff"/><g font-family="Microsoft YaHei, sans-serif"><rect rx="13" x="30" y="22" width="66" height="58" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="63" y="61" fill="white" font-size="28" font-weight="700" text-anchor="middle">08</text><text x="115" y="53" fill="#11344d" font-size="34" font-weight="700" text-anchor="start">TP = 2 时的矩阵乘与 AllReduce 融合</text><text x="115" y="87" fill="#4a6677" font-size="20" font-weight="400" text-anchor="start">以沿归约维度切分矩阵乘为例。两个 rank 各自计算一个局部结果，随后交换并求和。</text><rect rx="13" x="30" y="126" width="1140" height="83" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="600" y="160.5" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">输入 X 与权重 W</text><text x="600" y="191.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">沿矩阵乘的公共维度将输入分成 X₀、X₁，将权重分成 W₀、W₁</text><path d="M600 209 v21 H309 H891" fill="none" stroke="#526d80" stroke-width="2.5" /><path d="M309 230 v18" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><path d="M891 230 v18" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><rect rx="13" x="30" y="251" width="558" height="82" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="309" y="285" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">Rank 0 · 矩阵乘</text><text x="309" y="316" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">X₀ × W₀</text><rect rx="13" x="612" y="251" width="558" height="82" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="891" y="285" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">Rank 1 · 矩阵乘</text><text x="891" y="316" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">X₁ × W₁</text><path d="M309 333 v28" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><path d="M891 333 v28" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><rect rx="13" x="30" y="364" width="558" height="76" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="309" y="395" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">局部结果 Y₀</text><text x="309" y="426" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">与 Y₁ 形状相同</text><rect rx="13" x="612" y="364" width="558" height="76" fill="#e8f1ff" stroke="#92b6e5" stroke-width="1.5"/><text x="891" y="395" fill="#144f95" font-size="24" font-weight="700" text-anchor="middle">局部结果 Y₁</text><text x="891" y="426" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">与 Y₀ 形状相同</text><path d="M309 440 v29" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><path d="M891 440 v29" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><rect rx="13" x="30" y="472" width="1140" height="106" fill="#dff6ed" stroke="#72c4ac" stroke-width="1.5"/><text x="600" y="503" fill="#09624e" font-size="24" font-weight="700" text-anchor="middle">SHMEM + SDMA · AllReduce</text><text x="600" y="534" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">交换局部结果，使用 Vector 核求和或 SDMA Inline Reduce</text><text x="600" y="563" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Y = Y₀ + Y₁</text><path d="M600 578 v21.5 H309 H891" fill="none" stroke="#526d80" stroke-width="2.5" /><path d="M309 599.5 v18.5" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><path d="M891 599.5 v18.5" fill="none" stroke="#526d80" stroke-width="2.5" marker-end="url(#arr8)"/><rect rx="13" x="30" y="621" width="558" height="87" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="309" y="657.5" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">Rank 0 得到完整结果</text><text x="309" y="688.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Y₀ + Y₁</text><rect rx="13" x="612" y="621" width="558" height="87" fill="#eee8fb" stroke="#bba8df" stroke-width="1.5"/><text x="891" y="657.5" fill="#603d90" font-size="24" font-weight="700" text-anchor="middle">Rank 1 得到完整结果</text><text x="891" y="688.5" fill="#24465a" font-size="21" font-weight="400" text-anchor="middle">Y₀ + Y₁</text><rect rx="13" x="30" y="730" width="1140" height="52" fill="#12344c" stroke="#12344c" stroke-width="1.5"/><text x="600" y="764" fill="#ffffff" font-size="24" font-weight="700" text-anchor="middle">两个 rank 均可继续使用归约后的结果执行下一步计算</text><rect rx="13" x="28" y="803" width="1144" height="62" fill="#f1f6f8" stroke="#f1f6f8" stroke-width="1.5"/><text x="48" y="830" fill="#344e62" font-size="19" font-weight="400" text-anchor="start">vLLM Ascend 通过适配补丁接入融合算子，算子工程独立构建。</text><text x="48" y="855" fill="#4c697d" font-size="17" font-weight="400" text-anchor="start">源码　examples/fused_ops/　·　smem_mm_ar_310p3　·　smem_mm_iar_310p3　·　smem_mm_iar_310p3_B</text></g></svg></figure>
+
+<p>这一层将前面新增的设备通信、通知机制和硬件归约能力用于实际模型计算。</p>
+<p>源码目录：<a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/tree/08ea96cd/examples/fused_ops">examples/fused_ops</a>。</p>
+<h2 id="s10">十、推理框架及缓存系统集成</h2>
+<table>
+<thead>
+<tr>
+<th>集成对象</th>
+<th>完成的工作</th>
+<th>代码性质</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vLLM Ascend</td>
+<td>310P3 融合算子框架适配</td>
+<td>框架补丁</td>
+</tr>
+<tr>
+<td>vLLM + MemCache</td>
+<td>KV Cache、前缀缓存复用场景</td>
+<td>集成及测试代码</td>
+</tr>
+<tr>
+<td>Mooncake</td>
+<td>310P 数据传输相关集成</td>
+<td>集成及测试代码</td>
+</tr>
+<tr>
+<td>Qwen 模型</td>
+<td>不同前缀复用比例的验证</td>
+<td>推理测试</td>
+</tr>
+<tr>
+<td>Python</td>
+<td>设备侧 SDMA 相关配置暴露</td>
+<td>Python 接口修改</td>
+</tr>
+</tbody>
+</table>
+<p>主要目录：</p>
+<ul>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/tree/08ea96cd/examples/fused_ops/vllm-ascend-patch">vllm-ascend-patch</a></li>
+<li><a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/tree/08ea96cd/examples/vllm_test">examples/vllm_test</a></li>
+</ul>
+<p>这些工作说明 fork 已经从底层内存共享和通信，进一步延伸到实际大模型推理场景。</p>
+<h2 id="s11">十一、测试、性能评估及工程化能力</h2>
+<p>除上述运行时功能外，fork 还积累了大量测试和工程化资产。</p>
+<table>
+<thead>
+<tr>
+<th>方向</th>
+<th>主要内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>310P 硬件能力矩阵</td>
+<td>17 组硬件能力实验</td>
+</tr>
+<tr>
+<td>BM Benchmark</td>
+<td>内存池双 die、多 rank 带宽</td>
+</tr>
+<tr>
+<td>Memory Copy Benchmark</td>
+<td>不同地址和拷贝路径的性能对比</td>
+</tr>
+<tr>
+<td>SHMEM Benchmark</td>
+<td>设备侧通信性能</td>
+</tr>
+<tr>
+<td>AllReduce Benchmark</td>
+<td>集合通信及归约性能</td>
+</tr>
+<tr>
+<td>Signal Benchmark</td>
+<td>设备通知性能</td>
+</tr>
+<tr>
+<td>AICPU 部署工具</td>
+<td>Kernel 部署、检查、诊断</td>
+</tr>
+<tr>
+<td>稳定性测试</td>
+<td>长时间执行、请求丢失、重复初始化</td>
+</tr>
+<tr>
+<td>安装包测试</td>
+<td>构建、安装和部署验证</td>
+</tr>
+<tr>
+<td>Python 测试</td>
+<td>Python 接口及功能验证</td>
+</tr>
+</tbody>
+</table>
+<p>其中 <a href="https://gitcode.com/GDD_ESCC/memfabric_hybrid/tree/08ea96cd/310p-capability_matrix">310p-capability_matrix</a> 比较有价值，包含 IPC、VMM、跨卡共享、P2P、虚拟地址预留、搬运带宽等底层能力探索，能够解释很多设计决策的来源。</p>
+<h2 id="s12">十二、最终特性清单</h2>
+<p>如果我们只关注功能模块，排除文档、测试、Benchmark 和普通示例，可以整理成以下清单。</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">编号</th>
+<th>所属模块</th>
+<th>特性</th>
+<th>实现方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">1</td>
+<td>Global Memory Manager</td>
+<td>310P HBM VMM 内存池</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">2</td>
+<td>Global Memory Manager</td>
+<td>DRAM 跨进程共享</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td>BM</td>
+<td>HBM + DRAM 双池</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">4</td>
+<td>BM</td>
+<td>双池内存扩容及回滚</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">5</td>
+<td>Global Memory Manager</td>
+<td>多 rank 全局地址管理</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">6</td>
+<td>Common</td>
+<td>物理卡和 die 拓扑识别</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">7</td>
+<td>Common</td>
+<td>多 rank P2P 资源预检</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">8</td>
+<td>Global Memory Manager</td>
+<td>P2P 访问及引用管理</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td>TRANS</td>
+<td>VMM 用户缓冲区管理</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">10</td>
+<td>TRANS</td>
+<td>VMM 共享句柄注册表</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">11</td>
+<td>TRANS</td>
+<td>ACL IPC 用户内存共享</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">12</td>
+<td>TRANS</td>
+<td>用户内存注册、注销及清理</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">13</td>
+<td>TRANS</td>
+<td>双向通信及多 rank 适配</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">14</td>
+<td>Data Operation</td>
+<td>Host 发起 310P SDMA 搬运</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">15</td>
+<td>Data Operation</td>
+<td>HWTS 硬件队列执行引擎</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">16</td>
+<td>Data Operation</td>
+<td>双池拷贝选择及批量搬运</td>
+<td>扩展</td>
+</tr>
+<tr>
+<td style="text-align: right;">17</td>
+<td>SHMEM</td>
+<td>AICore 设备侧 SDMA API</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">18</td>
+<td>Entity</td>
+<td>AICPU 编排器</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">19</td>
+<td>HYBM OPS</td>
+<td>AICPU SDMA Kernel</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">20</td>
+<td>SHMEM</td>
+<td>AICPU 自动部署和运行管理</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">21</td>
+<td>SHMEM</td>
+<td>设备侧异步请求队列</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">22</td>
+<td>SHMEM</td>
+<td>设备侧 Signal 通知和同步</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">23</td>
+<td>SHMEM</td>
+<td>Producer Mask 和多队列调度</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">24</td>
+<td>SHMEM</td>
+<td>FP16、FP32 Inline Reduce</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">25</td>
+<td>融合算子</td>
+<td>MatMul + AllReduce</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">26</td>
+<td>融合算子</td>
+<td>MatMul + SDMA Inline Reduce</td>
+<td>新增</td>
+</tr>
+<tr>
+<td style="text-align: right;">27</td>
+<td>推理框架</td>
+<td>vLLM Ascend 融合算子适配</td>
+<td>新增</td>
+</tr>
+</tbody>
+</table>
+<h2 id="s13">十三、对后续迁移到 1.5 的建议</h2>
+<p>如果以此为依据重新规划 1.5 的迁移工作，我建议按照功能依赖关系拆分。</p>
+<table>
+<thead>
+<tr>
+<th>优先级</th>
+<th>迁移内容</th>
+<th>对应工作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0</td>
+<td>310P 内存池化及 Host 搬运</td>
+<td>#119 已开展，需要核对 #122、#124、#129 后续改动</td>
+</tr>
+<tr>
+<td>P0</td>
+<td>AICore + AICPU + SDMA</td>
+<td>#121 已开展</td>
+</tr>
+<tr>
+<td>P0</td>
+<td>TRANS 注册、注销、双向通信</td>
+<td>单独迁移并适配 1.5 的 TRANS 架构</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>多 rank 拓扑及 P2P 管理</td>
+<td>核查覆盖情况，补充真机验收</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>通算融合算子</td>
+<td>独立迁移三个算子工程</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>vLLM Ascend 框架适配</td>
+<td>随融合算子迁移</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>MemCache、Mooncake 集成</td>
+<td>验证上层实际使用场景</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>Benchmark 和能力矩阵</td>
+<td>建立迁移前后的性能及能力对照</td>
+</tr>
+</tbody>
+</table>
+<p>特别需要注意，<strong>最新 1.2 主干已经发生了 #124 和 #129 两次重要的 Host 搬运架构及资源管理调整</strong>。之前完成的 #119 需要重新对照这两个 PR，才能判断其功能和实现是否与最新 1.2 主干一致。</p>
+<p>另外，当前 <code>src/hybm/csrc/transport/</code> 目录与原生 1.2 仍然没有源码差异。此次 fork 的主要技术积累集中在内存管理、SDMA 数据操作、设备侧编排和融合算子，没有发现新增的 310P 专用 RDMA 传输管理器。</p>
+<p>以上是本次基于最新主干的源码盘点，未将尚未合入的实验分支计入，也没有重新执行真机测试。</p></main></div>
+<dialog aria-label="架构图放大预览"></dialog><script>
+const modal=document.querySelector('dialog');
+for (const f of document.querySelectorAll('figure')){
+ f.onclick=()=>{modal.replaceChildren(f.querySelector('svg').cloneNode(true));modal.showModal();modal.scrollTop=0;modal.scrollLeft=0};
+ f.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();f.click()}};
+}
+modal.onclick=()=>modal.close();modal.onclose=()=>modal.replaceChildren();
+const headings=[...document.querySelectorAll('h2')],links=document.querySelectorAll('aside a');
+function update(){let k=headings.filter(h=>h.getBoundingClientRect().top<130).length-1;links.forEach((a,i)=>a.classList.toggle('active',i===k))}
+addEventListener('scroll',update,{passive:true});update();
+</script></body></html>
