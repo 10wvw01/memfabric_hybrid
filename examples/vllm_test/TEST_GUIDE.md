@@ -1,6 +1,6 @@
 # 测试用例与指标说明
 
-本目录包含 MemCache 和 Mooncake 两条接入方案。阅读结果时，先确认测试对象、模型、源码版本、设备和请求长度，再比较延迟或吞吐。
+本目录包含 MemCache、Mooncake 和 PyPTO 三种集成测试。阅读结果时，先确认测试对象、模型、源码版本、设备和请求长度，再比较延迟或吞吐。
 MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm_024_migration_results.md)，
 运行方法见[部署说明](memcache/docs/vllm_deployment_flow.md)。Mooncake 的记录属于另一套历史环境，
 其测试脚本的当前状态见[Mooncake 说明](mooncake/README.md)。
@@ -13,6 +13,7 @@ MemCache 的 vLLM 0.24 实测条件与结果见[迁移报告](memcache/docs/vllm
 | vLLM 集成测试（integration） | vllm + memcache + memfabric | 启动模型服务，通过 HTTP 发送推理请求 | 接入缓存后的首 token 延迟、命中来源和生成结果是否符合预期？ |
 | Mooncake PD 传输测试 | mooncake + memfabric | 双进程之间通过 `protocol="mf"` 传输缓冲区，校验数据完整性 | 传输功能是否正确、数据是否一致？ |
 | Mooncake vLLM 集成测试 | vllm + mooncake + memfabric | 启动 vLLM serve 接入 MooncakeConnector/MooncakeStoreConnector，发送推理请求并用 streaming API 度量首 token 延迟 | connector 初始化、KV cache 注册到 MemFabric、推理功能及外部缓存命中降低首 token 延迟的收益？ |
+| [PyPTO TP2 推理](pypto/README.md) | vLLM-Ascend + PyPTO + SHMEM | 在 310P 同板运行 Qwen3.6-35B-A3B | 双 rank 推理输出与原生后端是否一致？ |
 
 存储操作的耗时与模型请求的 TTFT 是不同的测量对象。工作负载测试即使在函数名中使用 `ttft`，
 也只测模拟 KV 读写；模型集成测试还包含调度、计算和响应传输。
