@@ -27,7 +27,7 @@
 
 ## 5. Example 与实机验收（P5）
 
-- [x] 5.1 新增 `examples/memory_pool/01_basic/07_single_entity_dual_pool/`（.cpp 双进程双池三阶段逐字校验 + .py spawn 版 + README 六段），不挂 run_all_examples.sh（commit 77a8fde1/5ec0e75a；实机运行双方各 18 步 OK、三 Phase mismatch=0、FAIL 数=0）
+- [x] 5.1 新增 `examples/memory_pool/01_basic/09_single_dual_die_card_dual_pool/`（.cpp 双进程双池三阶段逐字校验 + .py spawn 版 + README 六段；C++ 版后由 Python 版替代），不挂 run_all_examples.sh（commit 77a8fde1/5ec0e75a；实机运行双方各 18 步 OK、三 Phase mismatch=0、FAIL 数=0）
 - [x] 5.2 实机验收 3/3 轮稳定复跑全绿，`npu-smi info` 确认无残留进程/占用（开发计划第一节状态记录）
 
 ## 6. 回归与文档（P6）
