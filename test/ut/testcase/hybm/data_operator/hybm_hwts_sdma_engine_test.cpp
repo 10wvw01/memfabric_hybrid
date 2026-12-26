@@ -189,6 +189,7 @@ TEST_F(HybmHwtsSdmaEngineTest, OtherSocTypesKeepSdmaBatchBehavior)
         auto sdma = dynamic_cast<HostDataOpSDMA *>(op.get());
         ASSERT_NE(sdma, nullptr);
         EXPECT_FALSE(sdma->sdmaHwts_.has_value()) << soc;
+        EXPECT_EQ(sdma->WaitBeforeUnmap(), BM_OK) << soc;
         hybm_batch_copy_params empty{};
         EXPECT_EQ(sdma->BatchDataCopy(empty, H2D, {}), BM_OK) << soc;
         EXPECT_EQ(sdma->BatchDataCopy(empty, D2H, {}), BM_OK) << soc;
@@ -385,6 +386,7 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedWaitKeepsEntityAndMappingsUntilRetry)
     hybm_destroy_entity(entity.get(), 0);
     EXPECT_EQ(factory.FindEngineByPtr(entity.get()), entity);
     EXPECT_TRUE(entity->initialized_);
+    EXPECT_EQ(entity->Initialize(&entity->options_), BM_ERROR);
     EXPECT_EQ(entity->dataOperator_.get(), &op_);
     EXPECT_FALSE(segment.expired());
     EXPECT_EQ(hybm_create_entity(ENTITY_ID, &entity->options_, 0), nullptr);
@@ -397,6 +399,33 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedWaitKeepsEntityAndMappingsUntilRetry)
     EXPECT_EQ(entity->dataOperator_, nullptr);
     EXPECT_TRUE(segment.expired());
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+}
+
+TEST_F(HybmHwtsSdmaEngineTest, FactoryShutdownChecksPendingMarkerOnce)
+{
+    InstallPeer();
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    static uint32_t reads;
+    reads = 0;
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) {
+        ++reads;
+        return COPY_ERROR;
+    };
+
+    // 保留实体引用，单独检查工厂析构时的等待次数。
+    EngineImplPtr entity;
+    {
+        MemEntityFactory factory;
+        entity = factory.GetOrCreateEngine(ENTITY_ID, 0);
+        entity->initialized_ = true;
+        entity->dataOperator_ = std::shared_ptr<DataOperator>(&op_, [](DataOperator *) {});
+    }
+    EXPECT_EQ(reads, 1U);
+    EXPECT_TRUE(entity->IsReleasePending());
+    DlHalApi::pHalMemCpyAsync = submit_;
+    entity->UnInitialize();
+    EXPECT_FALSE(entity->IsReleasePending());
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsRecoveredEntityCanBeRecreatedOnFirstAttempt)

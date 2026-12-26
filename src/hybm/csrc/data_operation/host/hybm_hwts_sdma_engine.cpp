@@ -32,7 +32,7 @@ namespace {
 constexpr size_t STAGING_LIMIT = 4UL * 1024UL * 1024UL;
 
 // 310P DC Runtime 的 HWTS memcpy 命令，字段位置由设备 ABI 定义。
-// AArch64 的 memcpy 可能按源地址对齐后写入 SQ，源和目标必须同为 16 字节对齐。
+// 命令数组与 SQ 按 16 字节对齐，避免部分 memcpy 实现按源地址调整写入位置后触发非对齐访问。
 struct alignas(16) HwtsMemcpy {
     uint16_t stream;
     uint16_t task;

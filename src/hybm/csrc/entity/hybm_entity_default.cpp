@@ -115,8 +115,10 @@ bool MemEntityDefault::UseHostShmForDualPool(const hybm_options &options) noexce
 
 int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
 {
-    BM_ASSERT_LOG_AND_RETURN(!releasePending_, "entity is waiting for DMA completion, id:" << id_, BM_ERROR);
-    BM_ASSERT_LOG_AND_RETURN(!initialized_, "the object is initialized.", BM_OK);
+    if (initialized_) {
+        BM_ASSERT_LOG_AND_RETURN(!releasePending_, "entity release pending, id:" << id_, BM_ERROR);
+        return BM_OK;
+    }
     BM_ASSERT_LOG_AND_RETURN((id_ >= 0 && (uint32_t)(id_) < HYBM_ENTITY_NUM_MAX),
                              "input entity id is invalid, input: " << id_
                                                                    << " must be less than: " << HYBM_ENTITY_NUM_MAX,
@@ -1559,9 +1561,9 @@ void MemEntityDefault::ReleaseResources()
     if (!initialized_) {
         return;
     }
-    // 310P 由算子持有 HWTS 完成标记，解除映射前必须保留算子以便再次确认。
-    releasePending_ = WaitBeforeUnmap() != BM_OK;
-    if (releasePending_) {
+    // 保留算子和映射，直到算子确认在途拷贝已经完成。
+    if (WaitBeforeUnmap() != BM_OK) {
+        releasePending_ = true;
         return;
     }
     dataOperator_.reset();
@@ -1590,6 +1592,7 @@ void MemEntityDefault::ReleaseResources()
     tagManager_.reset();
     transportPrepared_ = false;
     initialized_ = false;
+    releasePending_ = false;
 }
 } // namespace mf
 } // namespace ock
