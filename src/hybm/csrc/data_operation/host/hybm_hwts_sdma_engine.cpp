@@ -202,7 +202,10 @@ Result HwtsSdmaEngine::Initialize() noexcept
 void HwtsSdmaEngine::UnInitialize() noexcept
 {
     std::lock_guard<std::mutex> guard(mutex_);
-    (void)FinishPending();
+    if (FinishPending() != BM_OK && pending_ == Pending::HWTS) {
+        // 设备仍可能写入完成标记，保留队列供后续等待和清理。
+        return;
+    }
     failed_ = CloseQueue() != BM_OK;
     staging_.reset();
     stagingSize_ = 0;
@@ -233,19 +236,24 @@ Result HwtsSdmaEngine::CloseQueue() noexcept
 Result HwtsSdmaEngine::FinishPending() noexcept
 {
     if (pending_ == Pending::HWTS) {
+        const auto ret = WaitMarker(expected_);
+        if (ret != BM_OK) {
+            failed_ = true;
+            return ret;
+        }
         pending_ = Pending::NONE;
         queuedGroups_ = 0;
-        auto ret = WaitMarker(expected_);
-        failed_ = ret != BM_OK;
-        return ret;
     }
-    return pending_ == Pending::HAL ? FinishHal() : BM_OK;
+    if (pending_ == Pending::HAL) {
+        // HAL 在等待时回收句柄，即使等待失败也不能再次使用。
+        pending_ = Pending::NONE;
+        return FinishHal();
+    }
+    return BM_OK;
 }
 
 Result HwtsSdmaEngine::FinishHal() noexcept
 {
-    // 驱动在等待时回收句柄，包括等待失败的情况。
-    pending_ = Pending::NONE;
     const auto ret = DlHalApi::HalMemCpyAsyncWaitFinish(copyFd_);
     if (ret != BM_OK) {
         BM_LOG_ERROR("halMemCpyAsyncWaitFinish failed, rankId:" << rankId_ << " copyFd:" << copyFd_ << " ret:" << ret);
@@ -308,6 +316,11 @@ Result HwtsSdmaEngine::WaitMarker(uint64_t expected) noexcept
         }
         if (value == expected) {
             return BM_OK;
+        }
+        // 首次失败后队列已停用，清理时只复查一次，避免持有实体工厂锁反复轮询。
+        if (failed_) {
+            BM_LOG_ERROR("HWTS still pending, deviceId:" << deviceId_ << " sqId:" << sqId_ << " expected:" << expected);
+            return BM_TIMEOUT;
         }
         std::this_thread::yield();
     } while (Clock::now() < deadline);
@@ -406,8 +419,12 @@ Result HwtsSdmaEngine::CopyDevice(uint64_t dst, uint64_t src, size_t size, bool 
                                                       << " ret:" << ret);
         return ret;
     }
+    // 同步读取完成标记时，HAL 句柄只用于这一次读取，不能覆盖在途的 HWTS 状态。
+    if (!async) {
+        return FinishHal();
+    }
     pending_ = Pending::HAL;
-    return async ? BM_OK : FinishHal();
+    return BM_OK;
 }
 
 Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool async) noexcept
@@ -445,16 +462,16 @@ Result HwtsSdmaEngine::CopyStaged(const hybm_copy_params &params, bool async) no
 Result HwtsSdmaEngine::CopyOne(hybm_copy_params params, hybm_data_copy_direction direction, bool async,
                                HwtsBatch *batch, HostBatch &host) noexcept
 {
+    if (failed_) {
+        BM_LOG_ERROR("HWTS queue failed, deviceId:" << deviceId_ << " sqId:" << sqId_);
+        return BM_ERROR;
+    }
     const bool g2g = batch != nullptr && direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE;
     // 同步和外部流只在本次批内排队，不能把前一次调用的等待延后到本批末尾。
     const bool canQueue = g2g && (async || batch->count != 0);
     auto ret = canQueue && queuedGroups_ != 0 ? BM_OK : FinishPending();
     if (ret != BM_OK) {
         return ret;
-    }
-    if (failed_) {
-        BM_LOG_ERROR("HWTS queue failed, deviceId:" << deviceId_ << " sqId:" << sqId_);
-        return BM_ERROR;
     }
     // L2G/G2L 的本地设备指针可由调用者直接分配，全局端须有完整的设备映射。
     DeviceEndpoint src{direction == HYBM_LOCAL_DEVICE_TO_GLOBAL_DEVICE, rankId_};
