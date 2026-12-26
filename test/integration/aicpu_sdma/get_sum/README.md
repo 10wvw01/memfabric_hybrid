@@ -8,10 +8,10 @@
 
 ```bash
 bash script/build_and_pack_run.sh --build_python OFF
-bash test/integration/310p_get_sum/run.sh --build-only
+bash test/integration/aicpu_sdma/get_sum/run.sh --build-only
 # 确认所选同板设备空闲；为本次测试设置独立的 TCP store 端口。
 DEVICE_BASE=6 STORE_URL=tcp://127.0.0.1:30383 \
-  bash test/integration/310p_get_sum/run.sh --run-only
+  bash test/integration/aicpu_sdma/get_sum/run.sh --run-only
 ```
 
 两个 rank 均输出最终 PASS 且进程退出码为 0，表示本组验证通过。
