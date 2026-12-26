@@ -6,7 +6,7 @@
 跨 rank 8MB 逐字校验(mismatch=0): H2GH 写对端 -> GH2H 读回本校验。
 DRAM 池走 HOST_SHM(同节点共享内存, 纯 POSIX 链路); HOST_SHM 要求纯 DRAM
 池且禁与其他 opType 混用, 须为独立 entity。
-HBM 池场景(host 侧 H2G/G2H/G2G + device 侧 L2G/G2L)见 10 号示例。
+HBM 池场景(host 侧 H2G/G2H/G2G + device 侧 L2G/G2L)见 08 号示例。
 """
 
 import os

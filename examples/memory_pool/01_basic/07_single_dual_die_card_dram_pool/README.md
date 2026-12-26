@@ -6,6 +6,8 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank DRAM
 
 - **DRAM 池**：每 rank 贡献 32MB host 内存，走 **HOST_SHM**（同节点共享内存，纯 POSIX 链路）
 - HOST_SHM 要求纯 DRAM 池且禁与其他 opType 混用，须为独立 entity
+- HOST_SHM 池为固定容量（`local_dram_size` 必须等于 `max_dram_size`，不支持按内存类型扩容）；
+  DRAM 段扩容是 SDMA 位双池形态的能力，见 09 号示例
 
 ## 目标
 
@@ -46,8 +48,9 @@ python3 07_single_dual_die_card_dram_pool.py
 ## Q&A
 
 - **Q：HBM 池场景在哪里？**
-  A：见 `examples/memory_pool/01_basic/10_single_dual_die_card_hbm_pool`
-  （HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L 全方向闭环）。
+  A：见 `examples/memory_pool/01_basic/08_single_dual_die_card_hbm_pool`
+  （HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L 全方向闭环）；
+  单实体同时管理 HBM+DRAM 的双池场景见 `examples/memory_pool/01_basic/09_single_dual_die_card_dual_pool`。
 - **Q：join 后为什么还要同步一次才开始拷贝？**
   A：join 为动态成员语义——先 join 的 rank 在组内只有一个成员时立即返回，
     peer 的内存在其 join 完成后才完成 import/映射（对称池地址按算术即时可见，但映射就绪需对端 join）。

@@ -121,7 +121,7 @@ def _rank_main(rank: int, joined: mp.Barrier, phase: mp.Barrier):
     cfg.start_store = rank == 0
     assert bm.initialize(STORE_URL, WORLD_SIZE, dev, cfg) == 0, "bm.initialize failed"
 
-    # SDMA 位在 310P 上按 SoC 分派为 HAL VMM 段 + aclrtMemcpyAsync D2D 搬运
+    # SDMA 位在 310P 上分派为 HAL VMM 段 + HostDataOpSDMA 搬运(同步 G2G 优先 HWTS 直发)
     handle = bm.create2(
         id=0,
         local_dram_size=0,
@@ -159,7 +159,7 @@ def main():
     for p in procs:
         p.join()
     assert all(p.exitcode == 0 for p in procs), "rank process failed"
-    print("10_single_dual_die_card_hbm_pool ok")
+    print("08_single_dual_die_card_hbm_pool ok")
 
 
 if __name__ == "__main__":
