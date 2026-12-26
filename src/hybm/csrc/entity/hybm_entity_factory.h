@@ -41,7 +41,16 @@ public:
         std::lock_guard<std::mutex> guard(enginesMutex_);
         auto iter = engines_.find(id);
         if (iter != engines_.end()) {
-            return iter->second;
+            if (!iter->second->IsReleasePending()) {
+                return iter->second;
+            }
+            // 销毁失败后，调用方只保留 ID。确认旧任务完成后，在本次创建中替换旧实体。
+            iter->second->UnInitialize();
+            if (iter->second->IsReleasePending()) {
+                return nullptr;
+            }
+            enginesFromAddress_.erase(iter->second.get());
+            engines_.erase(iter);
         }
 
         /* create new engine */

@@ -12,6 +12,7 @@
 #ifndef MEM_FABRIC_HYBRID_HYBM_ENGINE_IMPL_H
 #define MEM_FABRIC_HYBRID_HYBM_ENGINE_IMPL_H
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include "hybm_common_include.h"
@@ -51,6 +52,10 @@ public:
 
     int32_t Initialize(const hybm_options *options) noexcept override;
     void UnInitialize() noexcept override;
+    bool IsReleasePending() const noexcept
+    {
+        return releasePending_;
+    }
 
     int32_t ReserveMemorySpace() noexcept override;
     int32_t UnReserveMemorySpace() noexcept override;
@@ -113,6 +118,7 @@ private:
 private:
     static thread_local int32_t isSetDevice_;
     bool initialized_{false};
+    std::atomic<bool> releasePending_{false};
     const int32_t id_; /* id of the engine */
     hybm_options options_{};
     void *hbmGva_{nullptr};  // the hbm medium, started gva, no rankId offset

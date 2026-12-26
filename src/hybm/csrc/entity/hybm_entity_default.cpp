@@ -115,7 +115,10 @@ bool MemEntityDefault::UseHostShmForDualPool(const hybm_options &options) noexce
 
 int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
 {
-    BM_ASSERT_LOG_AND_RETURN(!initialized_, "the object is initialized.", BM_OK);
+    if (initialized_) {
+        BM_ASSERT_LOG_AND_RETURN(!releasePending_, "entity release pending, id:" << id_, BM_ERROR);
+        return BM_OK;
+    }
     BM_ASSERT_LOG_AND_RETURN((id_ >= 0 && (uint32_t)(id_) < HYBM_ENTITY_NUM_MAX),
                              "input entity id is invalid, input: " << id_
                                                                    << " must be less than: " << HYBM_ENTITY_NUM_MAX,
@@ -1558,6 +1561,11 @@ void MemEntityDefault::ReleaseResources()
     if (!initialized_) {
         return;
     }
+    // 保留算子和映射，直到算子确认在途拷贝已经完成。
+    if (WaitBeforeUnmap() != BM_OK) {
+        releasePending_ = true;
+        return;
+    }
     dataOperator_.reset();
     if (orchAcquired_) { // 本 entity 曾 Acquire 协同资源
         /* 与 InitTransManager 的 Acquire 对称(进程级单例引用计数, 归零才真正释放) */
@@ -1584,6 +1592,7 @@ void MemEntityDefault::ReleaseResources()
     tagManager_.reset();
     transportPrepared_ = false;
     initialized_ = false;
+    releasePending_ = false;
 }
 } // namespace mf
 } // namespace ock
