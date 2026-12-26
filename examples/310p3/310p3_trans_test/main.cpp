@@ -2,7 +2,7 @@
  * 310P3 TRANS Mode Functional Verification
  *
  * TRANS注册HAL分配的VMM设备内存，通过config store交换64位NONE共享句柄。
- * 对端保持本地上下文完成HAL导入，读写通过aclrtMemcpyAsync及stream同步执行。
+ * 对端保持本地上下文完成HAL导入，读写通过SDMA执行，带流的提交在校验前同步。
  *
  * Tests:
  *   1. register_mem -> sync write -> verify（串行 round-robin 避免并发写竞争）
@@ -88,12 +88,18 @@ std::vector<void *> ExchangeDevMemAddrs(int rank, void *devMem)
 {
     int worldSize = MpSize();
     std::vector<void *> addrs(worldSize, nullptr);
-    MPI_Allgather(&devMem, static_cast<int>(sizeof(void *)), MPI_BYTE,
-                  addrs.data(), static_cast<int>(sizeof(void *)), MPI_BYTE, MPI_COMM_WORLD);
-    for (int i = 0; i < worldSize; i++) {
-        assert(addrs[i] == devMem && "remote VA differs from local VA, same address space assumption broken");
+    int ret = MPI_Allgather(&devMem, sizeof(devMem), MPI_BYTE, addrs.data(), sizeof(devMem), MPI_BYTE, MPI_COMM_WORLD);
+    if (ret != MPI_SUCCESS) {
+        AbortTest(rank, "MPI_Allgather", ret);
     }
-    printf("[rank %d] VA exchange OK all ranks share VA:%p\n", rank, devMem);
+    // 各进程独立分配 VA，读写时按对端 rank 使用它注册的地址。
+    for (int i = 0; i < worldSize; i++) {
+        if (addrs[i] == nullptr) {
+            fprintf(stderr, "[rank %d ERROR] missing device address for rank %d\n", rank, i);
+            AbortTest(rank, "ExchangeDevMemAddrs", -1);
+        }
+    }
+    printf("[rank %d] VA exchange OK local VA:%p\n", rank, devMem);
     return addrs;
 }
 

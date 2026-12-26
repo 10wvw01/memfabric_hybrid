@@ -106,6 +106,30 @@ typedef enum tagDrvSqCqPropType {
     DRV_SQCQ_PROP_MAX
 } drvSqCqPropType_t;
 
+struct halSqMemGetInput {
+    drvSqCqType_t type;
+    uint32_t tsId;
+    uint32_t sqId;
+    uint32_t cmdCount;
+    uint32_t res[SQCQ_RESV_LENGTH];
+};
+
+struct halSqMemGetOutput {
+    uint32_t cmdCount;
+    volatile void *cmdPtr;
+    uint32_t pos;
+    uint32_t res[SQCQ_RESV_LENGTH - 1];
+};
+
+struct halSqMsgInfo {
+    drvSqCqType_t type;
+    uint32_t tsId;
+    uint32_t sqId;
+    uint32_t cmdCount;
+    uint32_t reportCount;
+    uint32_t res[SQCQ_RESV_LENGTH];
+};
+
 struct halTaskSendInfo {
     drvSqCqType_t type;
     uint32_t tsId;

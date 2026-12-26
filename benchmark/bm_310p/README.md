@@ -1,7 +1,7 @@
 # 310P 单节点 BM SDMA 带宽测试
 
 按[上游 BM](https://gitcode.com/Ascend/memfabric_hybrid/tree/master/benchmark/bm)的 SDMA 用例选择内存端点、地址偏移、批量大小和计时方式。
-设备池使用 SDMA 数据操作，经 310P HAL VMM 和 ACL 拷贝执行；Host 池使用独立的 HOST_SHM 实体。
+设备池使用 SDMA 数据操作，通过 HAL 管理内存，主机侧按地址类型选择搬运接口。同一实体的 Host 段由 HOST_SHM 访问，每个 rank 只 Join 一次。
 程序支持单节点的两种设备拓扑：
 
 - TP2：一张 Duo 卡上的两个不同 die。
@@ -40,8 +40,8 @@ output/smem/bin/bm_perf_benchmark_310p -bw -t all -s 16777216 -cc 1000 \
 | 对象 | 当前 SDMA 用例的分配或取址方式 | 用途 |
 |---|---|---|
 | Host 缓冲区（pinned） | `aclrtMallocHost` 独立分配 | 本地 Host 端点；另有独立的 pinned 校验读回缓冲区 |
-| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照；TP4 跨卡 pinned Host 拷贝使用普通 Host 中转 |
-| Host 内存池 | `smem_bm_create` 创建 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
+| Host 缓冲区（pageable） | 普通堆内存，如临时 `std::vector` | 初始化及校验对照 |
+| Host 内存池 | 同一 BM 句柄的 HOST_SHM 共享内存 | 提供本机和对端 Host 池地址 |
 | Device 缓冲区 | 设备池 GVA 经 `smem_bm_gva_to_va` 转换的本地映射 | 本地 Device 端点，与设备池属于同一分配对象 |
 | Device 内存池 | `smem_bm_create` 创建，310P HAL 分配设备 DDR | 提供本机和对端设备池地址 |
 
@@ -65,24 +65,25 @@ TP4 要求两张完整的 Duo 卡，各 rank 使用 P2P_DDR，并通过共享描
 |---|---|
 | H2D | rank i pinned Host 缓冲区 → rank i【设备内存池 len 区间】 |
 | D2H | rank i【设备内存池首区间映射】→ rank i【Host 内存池 len 区间】 |
-| H2RD | rank i pinned Host 缓冲区 → rank j【设备内存池 len 区间】，跨卡经普通 Host 中转 |
+| H2RD | rank i pinned Host 缓冲区 → rank j【设备内存池 len 区间】 |
 | H2RH | rank i pinned Host 缓冲区 → rank j【Host 内存池 len 区间】 |
 | D2RD | rank i【设备内存池首区间映射】→ rank j【设备内存池 len 区间】 |
 | D2RH | rank i【设备内存池首区间映射】→ rank j【Host 内存池 len 区间】 |
 | RH2D | rank j【Host 内存池 len 区间】→ rank i【设备内存池首区间映射】 |
 | RH2H | rank j【Host 内存池 len 区间】→ rank i pinned Host 缓冲区 |
 | RD2D | rank j【设备内存池 len 区间】→ rank i【设备内存池首区间映射】 |
-| RD2H | rank j【设备内存池 len 区间】→ rank i pinned Host 缓冲区，跨卡经普通 Host 中转 |
+| RD2H | rank j【设备内存池 len 区间】→ rank i pinned Host 缓冲区 |
 
 表中的“首区间”为 `[0,len)`，“len 区间”为 `[len,2×len)`。
 R 表示另一个 rank；TP2 的对端位于同一卡的另一 die，TP4 的对端可能位于同卡或另一张卡。
 例如 rank 0/1 位于卡 A、rank 2/3 位于卡 B 时，0→1 与 2→3 为同卡传输，
 1→2 与 3→0 为跨卡传输。
 输出中的 HBM 表示设备池类别，310P 实际使用 P2P_DDR 或普通设备 DDR。
-TP2 同卡和 TP4 同卡的 pinned Host 拷贝直接使用 ACL。
-TP4 跨卡的 pinned Host 拷贝复用普通 Host 中转，并等待完成；
-H2RD、RD2H 的跨卡中转耗时计入测量，实现见
-[`HostDataOpAclMemcpy`](../../src/hybm/csrc/data_operation/host/hybm_data_op_acl_memcpy.cpp)。
+同卡和跨卡的 pinned Host 同步批量项均直接调用 `aclrtMemcpy`。
+设备间的 L2G、G2L、G2G 在全局端完整映射、单项长度不超过 UINT32_MAX 且驱动提供队列接口时优先走 HWTS。
+跨卡直传不根据带宽切换路径。建议按发起端和读写方向分别查看各 rank 的带宽。
+中转耗时计入测量，带宽仍按业务数据量计算。实现见
+[`HostDataOpSDMA 的 310P 实现`](../../src/hybm/csrc/data_operation/host/hybm_hwts_sdma_engine.cpp)。
 
 ## 计时与重复采集
 
@@ -116,7 +117,7 @@ python3 benchmark/bm_310p/run_perf.py --binary output/smem/bin/bm_perf_benchmark
 | 计时 | 预热 10 次，逐次计时后累加 | 相同 |
 | all 范围 | 跳过 H2D、D2H，单独指定这两个方向 | 相同 |
 | 校验读回 | pinned 校验缓冲区，读回失败标记 -1 | 相同 |
-| 建池后端 | 单实体 SDMA Host/Device 池 | 设备池 SDMA、Host 池 HOST_SHM，分别创建 |
-| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡直接 ACL 拷贝；TP4 跨卡经普通 Host 中转 |
+| 建池后端 | 单实体 SDMA Host/Device 池 | 单实体，设备段走 SDMA，Host 段走 HOST_SHM |
+| pinned 对端设备访问 | 由目标硬件后端执行 | 同卡和跨卡同步拷贝直接调用 ACL |
 
 直接 ACL 与 BM 的分层诊断见 [310P Host 直接拷贝 demo](../../test/integration/310p_host_direct/README.md)。

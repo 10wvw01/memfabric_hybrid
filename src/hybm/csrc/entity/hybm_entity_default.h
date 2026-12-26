@@ -101,6 +101,8 @@ private:
     Result InitTransManager();
     Result InitDataOperator();
     Result InitTagManager();
+    static bool UseHostShmForDualPool(const hybm_options &options) noexcept;
+    Result WaitBeforeUnmap() noexcept;
 
     void ReleaseResources();
     int32_t SetThreadAclDevice();

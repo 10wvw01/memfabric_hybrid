@@ -104,7 +104,7 @@ int UnmapImported(void *)
 }
 } // namespace
 
-class Hybm310PHalVmmTest : public testing::Test {
+class HybmHalVmmSharingTest : public testing::Test {
 protected:
     int savedDevice = 0, savedLogic = 0, savedPhysical = 0;
     AscendSocType savedSoc{};
@@ -206,7 +206,7 @@ protected:
     }
 };
 
-TEST_F(Hybm310PHalVmmTest, ExportPreservesUint64WireHandleAndSharingPolicy)
+TEST_F(HybmHalVmmSharingTest, ExportPreservesUint64WireHandleAndSharingPolicy)
 {
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     auto slice = PrepareExport(segment);
@@ -223,7 +223,7 @@ TEST_F(Hybm310PHalVmmTest, ExportPreservesUint64WireHandleAndSharingPolicy)
     segment.slices_.clear();
 }
 
-TEST_F(Hybm310PHalVmmTest, ExportAttributeFailureDoesNotPublishHandle)
+TEST_F(HybmHalVmmSharingTest, ExportAttributeFailureDoesNotPublishHandle)
 {
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     auto slice = PrepareExport(segment);
@@ -234,7 +234,7 @@ TEST_F(Hybm310PHalVmmTest, ExportAttributeFailureDoesNotPublishHandle)
     segment.slices_.clear();
 }
 
-TEST_F(Hybm310PHalVmmTest, ImportUsesDriverIdWithoutContextSwitch)
+TEST_F(HybmHalVmmSharingTest, ImportUsesDriverIdWithoutContextSwitch)
 {
     auto info = PrepareImport();
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
@@ -245,7 +245,7 @@ TEST_F(Hybm310PHalVmmTest, ImportUsesDriverIdWithoutContextSwitch)
     EXPECT_EQ(releaseCount, 0U);
 }
 
-TEST_F(Hybm310PHalVmmTest, ImportFailureDoesNotSwitchContextOrReleaseUnownedHandle)
+TEST_F(HybmHalVmmSharingTest, ImportFailureDoesNotSwitchContextOrReleaseUnownedHandle)
 {
     auto info = PrepareImport();
     importResult = BM_ERROR;
@@ -257,7 +257,7 @@ TEST_F(Hybm310PHalVmmTest, ImportFailureDoesNotSwitchContextOrReleaseUnownedHand
     EXPECT_EQ(releaseCount, 0U);
 }
 
-TEST_F(Hybm310PHalVmmTest, MapFailureReleasesImportedHandle)
+TEST_F(HybmHalVmmSharingTest, MapFailureReleasesImportedHandle)
 {
     auto info = PrepareImport();
     mapResult = BM_ERROR;
@@ -268,7 +268,7 @@ TEST_F(Hybm310PHalVmmTest, MapFailureReleasesImportedHandle)
     EXPECT_EQ(unmapCount, 0U);
 }
 
-TEST_F(Hybm310PHalVmmTest, DeviceTranslationFailureUnmapsBeforeReleasingHandle)
+TEST_F(HybmHalVmmSharingTest, DeviceTranslationFailureUnmapsBeforeReleasingHandle)
 {
     auto info = PrepareImport();
     translateResult = BM_ERROR;
@@ -279,7 +279,7 @@ TEST_F(Hybm310PHalVmmTest, DeviceTranslationFailureUnmapsBeforeReleasingHandle)
     EXPECT_EQ(releaseCount, 1U);
 }
 
-TEST_F(Hybm310PHalVmmTest, MissingUint64SymbolsReturnUnloaded)
+TEST_F(HybmHalVmmSharingTest, MissingUint64SymbolsReturnUnloaded)
 {
     auto exportFn = DlHalApi::pHalMemExportToShareableHandle;
     auto importFn = DlHalApi::pHalMemImportFromShareableHandle;
@@ -293,7 +293,7 @@ TEST_F(Hybm310PHalVmmTest, MissingUint64SymbolsReturnUnloaded)
     DlHalApi::pHalMemImportFromShareableHandle = importFn;
 }
 
-TEST_F(Hybm310PHalVmmTest, AccessFailureUnmapsAndReleasesImportedHandle)
+TEST_F(HybmHalVmmSharingTest, AccessFailureUnmapsAndReleasesImportedHandle)
 {
     auto info = PrepareImport();
     accessResult = BM_ERROR;
@@ -305,7 +305,7 @@ TEST_F(Hybm310PHalVmmTest, AccessFailureUnmapsAndReleasesImportedHandle)
     EXPECT_EQ(handle, nullptr);
 }
 
-TEST_F(Hybm310PHalVmmTest, LocalPoolAccessFailureRollsBackAllocation)
+TEST_F(HybmHalVmmSharingTest, LocalPoolAccessFailureRollsBackAllocation)
 {
     PrepareImport();
     accessResult = BM_ERROR;
@@ -336,7 +336,7 @@ TEST_F(Hybm310PHalVmmTest, LocalPoolAccessFailureRollsBackAllocation)
     segment.localVirtualAddress_ = segment.globalVirtualAddress_ = nullptr;
 }
 
-TEST_F(Hybm310PHalVmmTest, LegacyDescriptorRejectsCrossCardBeforePeerEnable)
+TEST_F(HybmHalVmmSharingTest, LegacyDescriptorRejectsCrossCardBeforePeerEnable)
 {
     MemSegmentOptions options{};
     options.segType = HYBM_MST_HBM;
@@ -357,7 +357,7 @@ TEST_F(Hybm310PHalVmmTest, LegacyDescriptorRejectsCrossCardBeforePeerEnable)
     EXPECT_TRUE(segment.imports_.empty());
 }
 
-TEST_F(Hybm310PHalVmmTest, TwoRanksRejectCrossCardP2pDdrBeforePeerEnable)
+TEST_F(HybmHalVmmSharingTest, TwoRanksRejectCrossCardP2pDdrBeforePeerEnable)
 {
     MemSegmentOptions options{};
     options.rankCnt = 2;
@@ -367,7 +367,16 @@ TEST_F(Hybm310PHalVmmTest, TwoRanksRejectCrossCardP2pDdrBeforePeerEnable)
     EXPECT_TRUE(segment.imports_.empty());
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksImportTwoCompleteCards)
+TEST_F(HybmHalVmmSharingTest, TwoRanksAcceptBothMemoryTypesOnSameCard)
+{
+    MemSegmentOptions options{};
+    options.rankCnt = 2;
+    HybmVmmBasedSegment segment(options, 0);
+    EXPECT_EQ(segment.Validate310PSharing({Encode(SharingInfo(5, false))}), BM_OK);
+    EXPECT_EQ(segment.Validate310PSharing({Encode(SharingInfo(5, true))}), BM_OK);
+}
+
+TEST_F(HybmHalVmmSharingTest, FourRanksImportTwoCompleteCards)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -389,7 +398,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksImportTwoCompleteCards)
     EXPECT_EQ(segment.SameCardPeerRank(), 1U);
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksFindSameCardPeerByPhysicalDevice)
+TEST_F(HybmHalVmmSharingTest, FourRanksFindSameCardPeerByPhysicalDevice)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -402,7 +411,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksFindSameCardPeerByPhysicalDevice)
     EXPECT_EQ(segment.SameCardPeerRank(), 2U);
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksAcceptCompleteCardsWithReorderedRanksAndRepeatedSlices)
+TEST_F(HybmHalVmmSharingTest, FourRanksAcceptCompleteCardsWithReorderedRanksAndRepeatedSlices)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -415,7 +424,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksAcceptCompleteCardsWithReorderedRanksAndRepe
               BM_OK);
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksRejectThreeOrFourCardsBeforePeerEnable)
+TEST_F(HybmHalVmmSharingTest, FourRanksRejectThreeOrFourCardsBeforePeerEnable)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -432,7 +441,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksRejectThreeOrFourCardsBeforePeerEnable)
     EXPECT_TRUE(segment.imports_.empty());
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksRejectDuplicateDieAndInconsistentRankDevices)
+TEST_F(HybmHalVmmSharingTest, FourRanksRejectDuplicateDieAndInconsistentRankDevices)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -448,7 +457,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksRejectDuplicateDieAndInconsistentRankDevices
     EXPECT_TRUE(segment.imports_.empty());
 }
 
-TEST_F(Hybm310PHalVmmTest, FourRanksValidateTopologyAcrossIncrementalImports)
+TEST_F(HybmHalVmmSharingTest, FourRanksValidateTopologyAcrossIncrementalImports)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -461,7 +470,7 @@ TEST_F(Hybm310PHalVmmTest, FourRanksValidateTopologyAcrossIncrementalImports)
     EXPECT_EQ(segment.imports_.size(), 1U);
 }
 
-TEST_F(Hybm310PHalVmmTest, EmptyDevicePoolsStillValidateTopology)
+TEST_F(HybmHalVmmSharingTest, EmptyDevicePoolsStillValidateTopology)
 {
     MemSegmentOptions options{};
     options.rankCnt = 2;
@@ -472,7 +481,7 @@ TEST_F(Hybm310PHalVmmTest, EmptyDevicePoolsStillValidateTopology)
     EXPECT_EQ(segment.Import({Encode(info)}, nullptr), BM_NOT_SUPPORTED);
 }
 
-TEST_F(Hybm310PHalVmmTest, CrossCardRejectsRemoteDdrAndMixedDescriptorsBeforePeerEnable)
+TEST_F(HybmHalVmmSharingTest, CrossCardRejectsRemoteDdrAndMixedDescriptorsBeforePeerEnable)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -486,7 +495,7 @@ TEST_F(Hybm310PHalVmmTest, CrossCardRejectsRemoteDdrAndMixedDescriptorsBeforePee
     EXPECT_TRUE(segment.imports_.empty());
 }
 
-TEST_F(Hybm310PHalVmmTest, CrossCardRejectsLocalDdrBeforePeerEnable)
+TEST_F(HybmHalVmmSharingTest, CrossCardRejectsLocalDdrBeforePeerEnable)
 {
     MemSegmentOptions options{};
     options.rankCnt = 4;
@@ -499,7 +508,7 @@ TEST_F(Hybm310PHalVmmTest, CrossCardRejectsLocalDdrBeforePeerEnable)
     segment.slices_.clear();
 }
 
-TEST_F(Hybm310PHalVmmTest, SameCardAcceptsDdrAndLegacyDescriptors)
+TEST_F(HybmHalVmmSharingTest, SameCardAcceptsDdrAndLegacyDescriptors)
 {
     MemSegmentOptions options{};
     options.rankCnt = 2;
@@ -510,7 +519,7 @@ TEST_F(Hybm310PHalVmmTest, SameCardAcceptsDdrAndLegacyDescriptors)
     EXPECT_EQ(segment.Validate310PSharing({Encode(info)}), BM_OK);
 }
 
-TEST_F(Hybm310PHalVmmTest, SharingRejectsSameDeviceRemoteHostAndInvalidDescriptor)
+TEST_F(HybmHalVmmSharingTest, SharingRejectsSameDeviceRemoteHostAndInvalidDescriptor)
 {
     MemSegmentOptions options{};
     options.rankCnt = 2;
@@ -522,7 +531,7 @@ TEST_F(Hybm310PHalVmmTest, SharingRejectsSameDeviceRemoteHostAndInvalidDescripto
     EXPECT_EQ(segment.Validate310PSharing({"invalid"}), BM_INVALID_PARAM);
 }
 
-TEST_F(Hybm310PHalVmmTest, ExportDdrRecordsSameCardRequirement)
+TEST_F(HybmHalVmmSharingTest, ExportDdrRecordsSameCardRequirement)
 {
     HybmVmmBasedSegment segment(MemSegmentOptions{}, 0);
     auto slice = PrepareExport(segment);

@@ -32,6 +32,7 @@ public:
     ock::mf::Result Wait(int32_t waitId) noexcept override;
     void Reset() noexcept;
 
+    hybm_data_copy_direction lastDirection{HYBM_DATA_COPY_DIRECTION_AUTO};
     uint64_t initializeCount{0};
     uint64_t uninitializeCount{0};
     uint64_t dataCopyCount{0};
@@ -61,6 +62,7 @@ void DataOperatorMock::UnInitialize() noexcept
 ock::mf::Result DataOperatorMock::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                            const ock::mf::ExtOptions &options) noexcept
 {
+    lastDirection = direction;
     dataCopyCount++;
     return dataCopyResult;
 }
@@ -68,6 +70,7 @@ ock::mf::Result DataOperatorMock::DataCopy(hybm_copy_params &params, hybm_data_c
 ock::mf::Result DataOperatorMock::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                                 const ock::mf::ExtOptions &options) noexcept
 {
+    lastDirection = direction;
     batchDataCopyCount++;
     return batchDataCopyResult;
 }
@@ -75,6 +78,7 @@ ock::mf::Result DataOperatorMock::BatchDataCopy(hybm_batch_copy_params &params, 
 ock::mf::Result DataOperatorMock::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                                 const ock::mf::ExtOptions &options) noexcept
 {
+    lastDirection = direction;
     dataCopyAsyncCount++;
     return dataCopyAsyncResult;
 }
@@ -744,6 +748,17 @@ TEST_F(HybmComposeDataOpTest, data_copy_async_all_sdma_failed_dev_rdma_success)
     ASSERT_EQ(1UL, sdmaDataOpMock->uninitializeCount);
 }
 
+TEST_F(HybmComposeDataOpTest, HostShmWaitCompletesWithoutSdma)
+{
+    hybm_options options{};
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    ock::mf::HostComposeDataOp dataOp(options, nullptr, nullptr);
+    ASSERT_EQ(dataOp.Initialize(), BM_OK);
+    EXPECT_EQ(dataOp.Wait(0), BM_OK);
+    dataOp.UnInitialize();
+}
+
 TEST_F(HybmComposeDataOpTest, dwait_sdma_success)
 {
     hybm_options options{};
@@ -833,4 +848,46 @@ TEST_F(HybmComposeDataOpTest, dwait_no_sdma_failed)
     dataOp.UnInitialize();
     ASSERT_EQ(1UL, devRdmaDataOpMock->uninitializeCount);
     ASSERT_EQ(1UL, hostRdmaDataOpMock->uninitializeCount);
+}
+
+TEST_F(HybmComposeDataOpTest, DualPoolRoutesSingleAndBatchByGlobalMemoryType)
+{
+    using namespace ock::mf;
+    hybm_options options{};
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_SHM);
+    auto tag = std::make_shared<HybmEntityTagInfo>();
+    ASSERT_EQ(tag->AddRankTag(0, "local"), BM_OK);
+    ASSERT_EQ(tag->AddRankTag(1, "local"), BM_OK);
+    ASSERT_EQ(tag->AddTagOpInfo("local:DEVICE_SDMA:local,local:HOST_SHM:local"), BM_OK);
+    MOCKER(DataOperatorFactory::CreateSdmaDataOperator).stubs().will(invoke(CreateSdmaDataOperator));
+    MOCKER(DataOperatorFactory::CreateHostShmDataOperator).stubs().will(
+        returnValue(std::static_pointer_cast<DataOperator>(hostRdmaDataOpMock)));
+    HostComposeDataOp op(options, nullptr, tag);
+    ASSERT_EQ(op.Initialize(), BM_OK);
+    ExtOptions ext{};
+    ext.destRankId = 1;
+    ext.groupMap[{0, 1}] = {0};
+    hybm_copy_params one{};
+    void *src = nullptr;
+    void *dst = nullptr;
+    size_t length = 8;
+    hybm_batch_copy_params batch{&src, &dst, &length, 1};
+    EXPECT_EQ(op.DataCopy(one, HYBM_LOCAL_HOST_TO_GLOBAL_HOST, ext), BM_OK);
+    EXPECT_EQ(op.BatchDataCopy(batch, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(hostRdmaDataOpMock->dataCopyCount, 1UL);
+    EXPECT_EQ(hostRdmaDataOpMock->batchDataCopyCount, 1UL);
+    EXPECT_EQ(sdmaDataOpMock->dataCopyCount, 0UL);
+    EXPECT_EQ(sdmaDataOpMock->batchDataCopyCount, 0UL);
+    EXPECT_EQ(op.DataCopy(one, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(op.BatchDataCopy(batch, HYBM_GLOBAL_DEVICE_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(sdmaDataOpMock->dataCopyCount, 1UL);
+    EXPECT_EQ(sdmaDataOpMock->batchDataCopyCount, 1UL);
+    EXPECT_EQ(op.DataCopy(one, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(sdmaDataOpMock->lastDirection, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE);
+    EXPECT_EQ(op.BatchDataCopy(batch, HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST, ext), BM_OK);
+    EXPECT_EQ(sdmaDataOpMock->lastDirection, HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST);
+    EXPECT_GE(op.DataCopyAsync(one, HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE, ext), BM_OK);
+    EXPECT_EQ(sdmaDataOpMock->lastDirection, HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE);
+    op.UnInitialize();
 }

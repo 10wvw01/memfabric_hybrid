@@ -39,3 +39,26 @@ TEST_F(TopologyPreflightTest, ReceiverChecksPreviouslyPublishedSender)
     ASSERT_EQ(PublishTopologyRecord(store_, 0, 0, "TRANS"), SM_OK);
     EXPECT_EQ(CheckTopologyP2PSlots(store_, 1, 1, 2, 1000, "TRANS"), SM_OK);
 }
+
+TEST_F(TopologyPreflightTest, DevicePoolRequiresDistinctDiesOnOneCard)
+{
+    ASSERT_EQ(PublishTopologyRecord(store_, 0, 4, "BM"), SM_OK);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 1, 4, 2, 1000, "BM", true), SM_INVALID_PARAM);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 1, 6, 2, 1000, "BM", true), SM_INVALID_PARAM);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 1, 5, 2, 1000, "BM", true), SM_OK);
+}
+
+TEST_F(TopologyPreflightTest, FourRanksRequireTwoFullCardsInAnyOrder)
+{
+    ASSERT_EQ(PublishTopologyRecord(store_, 0, 7, "BM"), SM_OK);
+    ASSERT_EQ(PublishTopologyRecord(store_, 1, 2, "BM"), SM_OK);
+    ASSERT_EQ(PublishTopologyRecord(store_, 2, 6, "BM"), SM_OK);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 3, 4, 4, 1000, "BM", true), SM_INVALID_PARAM);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 3, 3, 4, 1000, "BM", true), SM_OK);
+}
+
+TEST_F(TopologyPreflightTest, TransDoesNotRequireCompleteCards)
+{
+    ASSERT_EQ(PublishTopologyRecord(store_, 0, 0, "TRANS"), SM_OK);
+    EXPECT_EQ(CheckTopologyP2PSlots(store_, 1, 2, 2, 1000, "TRANS"), SM_OK);
+}

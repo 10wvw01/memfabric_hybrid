@@ -16,6 +16,7 @@
 
 #include "hybm_ex_info_transfer.h"
 #include "hybm_vmm_based_segment.h"
+#include "hybm_device_topology.h"
 #include "dl_acl_api.h"
 #include "hybm_types.h"
 #include "hybm_va_manager.h"
@@ -540,7 +541,7 @@ Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info
                                                     << " peer_phy:" << info.devicePhyId);
         return BM_NOT_SUPPORTED;
     }
-    if ((options_.rankCnt == 2 || options_.rankCnt == 4) && info.rankId >= options_.rankCnt) {
+    if (RequiresDiePairs(options_.rankCnt) && info.rankId >= options_.rankCnt) {
         BM_LOG_ERROR("310P设备池rank超出范围 rank:" << info.rankId << " rankCnt:" << options_.rankCnt);
         return BM_INVALID_PARAM;
     }
@@ -555,25 +556,9 @@ Result HybmVmmBasedSegment::Collect310PRankDevice(const HostSdmaExportInfo &info
 
 Result HybmVmmBasedSegment::Validate310PTopology(const std::map<uint32_t, uint32_t> &rankDevices) const noexcept
 {
-    if (options_.rankCnt != 2 && options_.rankCnt != 4) {
-        return BM_OK;
-    }
-    std::set<uint32_t> devices;
-    std::map<uint32_t, uint32_t> cardRanks;
-    for (const auto &[rank, device] : rankDevices) {
-        if (!devices.insert(device).second) {
-            BM_LOG_ERROR("310P不同rank要求不同die rank:" << rank << " devicePhyId:" << device);
-            return BM_NOT_SUPPORTED;
-        }
-        ++cardRanks[PhysicalCardId(device)];
-    }
-    // 增量导入允许暂时缺少rank，完整组必须由每卡两个不同die组成。
-    const auto expectedCards = options_.rankCnt / 2;
-    if (cardRanks.size() > expectedCards ||
-        (rankDevices.size() == options_.rankCnt && cardRanks.size() != expectedCards)) {
-        BM_LOG_ERROR("310P BM要求TP2使用同卡两个die，TP4使用两张卡且每卡两个die rankCnt:"
-                     << options_.rankCnt << " ranks:" << rankDevices.size() << " cards:" << cardRanks.size()
-                     << " local_phy:" << devicePhyId_);
+    if (RequiresDiePairs(options_.rankCnt) && !IsValidDiePairTopology(options_.rankCnt, rankDevices)) {
+        BM_LOG_ERROR("310P拓扑要求每张卡使用两个不同的die rankCnt:" << options_.rankCnt
+                     << " ranks:" << rankDevices.size() << " local_phy:" << devicePhyId_);
         return BM_NOT_SUPPORTED;
     }
     return BM_OK;

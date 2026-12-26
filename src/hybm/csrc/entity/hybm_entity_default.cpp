@@ -104,6 +104,15 @@ Result MemEntityDefault::InitTagManager()
     return BM_OK;
 }
 
+bool MemEntityDefault::UseHostShmForDualPool(const hybm_options &options) noexcept
+{
+    return options.scene == HYBM_SCENE_DEFAULT && options.bmType == HYBM_TYPE_HOST_INITIATE &&
+           options.bmDataOpType == HYBM_DOP_TYPE_SDMA && options.tagOpInfo[0] == '\0' &&
+           options.memType == (HYBM_MEM_TYPE_DEVICE | HYBM_MEM_TYPE_HOST) && options.deviceVASpace > 0 &&
+           options.maxHBMSize > 0 && options.hostVASpace > 0 && options.hostVASpace <= options.maxDRAMSize &&
+           !(options.flags & HYBM_FLAG_CREATE_WITH_SHM) && DlAclApi::GetAscendSocType() == ASCEND_310P;
+}
+
 int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(!initialized_, "the object is initialized.", BM_OK);
@@ -117,7 +126,16 @@ int32_t MemEntityDefault::Initialize(const hybm_options *options) noexcept
         options_.dramShmFd = -1;
     }
 
-    // init tag info
+    // 同机双池共用成员关系。仅在实体内部为 DRAM 增加共享内存算子。
+    if (UseHostShmForDualPool(options_)) {
+        // 310P 按导出的 GVA 固定映射对端 HBM，56 位 GVA 不在本端设备窗口内。
+        if (options_.enable56BitsGva) {
+            BM_LOG_ERROR("310P dual pool requires fixed device addresses, disable 56-bit GVA, rankId: "
+                         << options_.rankId);
+            return BM_INVALID_PARAM;
+        }
+        options_.bmDataOpType = DUAL_POOL_OPS;
+    }
     BM_ASSERT_LOG_AND_RETURN(InitTagManager() == BM_OK, "Failed to init tag manager.", BM_ERROR);
     // load dlopen lib
     BM_ASSERT_LOG_AND_RETURN(LoadExtendLibrary() == BM_OK, "Failed to load extend library.", BM_ERROR);
@@ -173,10 +191,19 @@ int32_t MemEntityDefault::ReserveMemorySpace() noexcept
     return BM_OK;
 }
 
+Result MemEntityDefault::WaitBeforeUnmap() noexcept
+{
+    return dataOperator_ ? dataOperator_->WaitBeforeUnmap() : BM_OK;
+}
+
 int32_t MemEntityDefault::UnReserveMemorySpace() noexcept
 {
     if (!initialized_) {
         return BM_OK;
+    }
+    const auto waitRet = WaitBeforeUnmap();
+    if (waitRet != BM_OK) {
+        return waitRet;
     }
 
     if (orchAcquired_) {
@@ -348,6 +375,10 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
         BM_LOG_ERROR("FreeLocalMemory: cannot resolve slice id="
                      << slice << ", neither hbmSegment_ nor dramSegment_ owns it; VaManager entry may leak");
         return BM_OK;
+    }
+    const auto waitRet = WaitBeforeUnmap();
+    if (waitRet != BM_OK) {
+        return waitRet;
     }
 
     if (orchAcquired_ && orchConfigured_ && orchSlice_ == slice) {
@@ -776,6 +807,9 @@ void MemEntityDefault::Unmap() noexcept
         return;
     }
 
+    if (WaitBeforeUnmap() != BM_OK) {
+        return;
+    }
     if (hbmSegment_ != nullptr) {
         hbmSegment_->Unmap();
     }
@@ -819,6 +853,10 @@ int32_t MemEntityDefault::RemoveImported(const std::vector<uint32_t> &ranks) noe
         return BM_NOT_INITIALIZED;
     }
 
+    const auto waitRet = WaitBeforeUnmap();
+    if (waitRet != BM_OK) {
+        return waitRet;
+    }
     if (transportManager_ != nullptr) {
         auto ret = transportManager_->RemoveRanks(ranks);
         if (ret != BM_OK) {
@@ -855,6 +893,33 @@ int32_t MemEntityDefault::RemoveImported(const std::vector<uint32_t> &ranks) noe
     return BM_OK;
 }
 
+// 双池扩容前，预留窗口中未映射的部分不可访问。不能只校验拷贝首地址。
+static bool CoversSharedDram(const void *ptr, uint64_t size) noexcept
+{
+    const auto addr = reinterpret_cast<uint64_t>(ptr);
+    auto [info, found] = HybmVaManager::GetInstance().FindAllocByVa(addr);
+    if (!found || info.base.memType != HYBM_MEM_TYPE_HOST || info.base.va[HVM_HVA] != info.base.va[HVM_GVA]) {
+        return false;
+    }
+    return size <= info.base.size - (addr - info.base.va[HVM_GVA]);
+}
+
+static Result CheckDualPoolRange(const void *src, const void *dst, uint64_t size,
+                                 hybm_data_copy_direction direction) noexcept
+{
+    if (direction >= HYBM_DATA_COPY_DIRECTION_AUTO) {
+        BM_LOG_ERROR("Invalid dual pool direction:" << direction);
+        return BM_INVALID_PARAM;
+    }
+    auto mask = HybmVaManager::dirMask[direction];
+    if (((mask & HybmVaManager::BIT_GLOBAL_HOST) && !CoversSharedDram(src, size)) ||
+        (((mask >> 4) & HybmVaManager::BIT_GLOBAL_HOST) && !CoversSharedDram(dst, size))) {
+        BM_LOG_ERROR("Unmapped shared DRAM range src:" << src << " dst:" << dst << " size:" << size);
+        return BM_INVALID_PARAM;
+    }
+    return BM_OK;
+}
+
 int32_t MemEntityDefault::CopyData(hybm_copy_params &params, hybm_data_copy_direction direction, void *stream,
                                    uint32_t flags) noexcept
 {
@@ -874,6 +939,9 @@ int32_t MemEntityDefault::CopyData(hybm_copy_params &params, hybm_data_copy_dire
 
     ret = BM_OK;
     std::pair<uint32_t, uint32_t> p2pInfo;
+    if (IsLocalDualPool(options_) && CheckDualPoolRange(params.src, params.dest, params.dataSize, direction) != BM_OK) {
+        return BM_INVALID_PARAM;
+    }
     ret = LocateAddrAndRank(params.src, params.dest, p2pInfo);
     if (ret != BM_OK) {
         BM_LOG_ERROR("failed to locate addr and rank, ret:" << ret << ", src:" << VaToStr(params.src) << ", dest:"
@@ -916,6 +984,10 @@ int32_t MemEntityDefault::BatchCopyData(hybm_batch_copy_params &params, hybm_dat
     // 将所有地址按srcRank - dstRank分组，并且转换地址
     for (uint32_t i = 0; i < params.batchSize; ++i) {
         std::pair<uint32_t, uint32_t> p2pInfo;
+        if (IsLocalDualPool(options_) &&
+            CheckDualPoolRange(params.sources[i], params.destinations[i], params.dataSizes[i], direction) != BM_OK) {
+            return BM_INVALID_PARAM;
+        }
         ret = LocateAddrAndRank(params.sources[i], params.destinations[i], p2pInfo);
         if (ret != BM_OK) {
             BM_LOG_ERROR("failed to locate addr and rank, ret:"
@@ -1266,7 +1338,7 @@ Result MemEntityDefault::InitHbmSegment()
     segmentOptions.devId = HybmGetInitDeviceId();
     segmentOptions.rankId = options_.rankId;
     segmentOptions.rankCnt = options_.rankCount;
-    segmentOptions.dataOpType = options_.bmDataOpType;
+    segmentOptions.dataOpType = IsLocalDualPool(options_) ? HYBM_DOP_TYPE_SDMA : options_.bmDataOpType;
     segmentOptions.flags = options_.flags;
     segmentOptions.enable56BitsGva = options_.enable56BitsGva;
     if (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_DEVICE_URMA | HYBM_DOP_TYPE_DEVICE_UBOE)) {
@@ -1294,7 +1366,8 @@ Result MemEntityDefault::InitDramSegment()
     segmentOptions.segType = HYBM_MST_DRAM;
     segmentOptions.rankId = options_.rankId;
     segmentOptions.rankCnt = options_.rankCount;
-    segmentOptions.dataOpType = options_.bmDataOpType;
+    // 共享 DRAM 只由 HostShm 访问，无需将 HVA 声明为 SDMA 可达。
+    segmentOptions.dataOpType = IsLocalDualPool(options_) ? HYBM_DOP_TYPE_HOST_SHM : options_.bmDataOpType;
     segmentOptions.flags = options_.flags;
     segmentOptions.shmFd = options_.dramShmFd;
     segmentOptions.enable56BitsGva = options_.enable56BitsGva;
@@ -1306,7 +1379,7 @@ Result MemEntityDefault::InitDramSegment()
         BM_LOG_ERROR("Failed to create dram segment");
         return BM_ERROR;
     }
-    if (options_.scene != HYBM_SCENE_TRANS && (options_.bmDataOpType & HYBM_DOP_TYPE_SDMA) != 0U &&
+    if (options_.scene != HYBM_SCENE_TRANS && (segmentOptions.dataOpType & HYBM_DOP_TYPE_SDMA) != 0U &&
         !dramSegment_->CheckSdmaReaches(options_.rankId)) {
         BM_LOG_ERROR("dram segment does not support sdma in current environment, rankId: " << options_.rankId);
         return BM_ERROR;

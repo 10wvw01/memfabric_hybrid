@@ -20,6 +20,7 @@
 #include "smem_bm_entry.h"
 #undef private
 
+#include "hybm.h"
 #include "hybm_big_mem.h"
 #include "hybm_data_op.h"
 #include "smem_config_store.h"
@@ -157,6 +158,16 @@ protected:
     static constexpr uint64_t HOST_GVA_BASE = 0x1000000000ULL;
     static constexpr uint64_t DEVICE_GVA_BASE = 0x2000000000ULL;
 };
+
+TEST_F(SmemBmEntryTest, HostPoolDoesNotRequireDeviceTopology)
+{
+    MOCKER(hybm_get_soc_type).stubs().will(returnValue(static_cast<int32_t>(HYBM_SOC_TYPE_310P)));
+    entry_->coreOptions_.maxHBMSize = 0;
+    entry_->coreOptions_.bmDataOpType = HYBM_DOP_TYPE_HOST_SHM;
+    EXPECT_EQ(entry_->TopologyPreflight(), SM_OK);
+    entry_->coreOptions_.bmDataOpType = HYBM_DOP_TYPE_SDMA;
+    EXPECT_EQ(entry_->TopologyPreflight(), SM_OK);
+}
 
 // ======================== AddrInHostGva Tests ========================
 

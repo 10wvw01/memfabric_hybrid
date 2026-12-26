@@ -320,6 +320,20 @@ class BmDataOpType(Enum):
 
 #### BigMemory类
 
+310P 同机 BM 仅创建 DRAM 池时使用 `BmDataOpType.HOST_SHM`。创建设备池或双池时使用 `BmDataOpType.SDMA`。
+一次创建时同时指定非零的 HBM、DRAM 容量，即可用同一句柄 Join 一次，按内存类型查询两段地址。
+双池支持全局 DRAM 与全局 HBM 之间的双向 G2G。共享 DRAM 映射为本进程的 Host 地址，设备端由 SDMA 算子访问。
+双池可分别扩容 HBM 和 DRAM。各 rank 须使用相同的容量上限，拷贝范围须完整落在已映射的单个切片内。
+独立 HOST_SHM 池仍为固定容量。双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。
+纯 Host 池无需按物理卡配对。含 HBM 的池在 Join 前检查物理拓扑，TP2 要求同卡两个不同 die，
+TP4 要求两张卡各两个不同 die，跨卡共享还需支持 P2P_DDR。
+
+310P 的 `copy_data` 和 `copy_data_batch` 都按全局端的内存类型选择算子。
+Host 与设备同步互拷时，单项和 pinned 项使用 ACL Memcpy，普通 Host 批量项在同一流提交并统一等待。
+未传入外部流的异步拷贝需要调用 `wait()` 后再复用缓冲区。启用外部流时，
+接口会先等待流中已有任务结束，再完成拷贝并返回。同卡和跨卡的 L2G、G2L、HBM 间 G2G（含批量）
+满足[直发条件](310p/使用指南.md)时固定通过 HWTS 搬运，不根据带宽切换路径。
+
 ```python
 class BigMemory:
     def join(flags = 0) -> int:
@@ -494,6 +508,9 @@ class ShmDataOpType(Enum):
 ### 1. 常用类型
 
 #### TransferEngine类
+
+在 310P 上使用 `TransDataOpType.SDMA` 时，带外部流的单次和批量异步读写提交接口会阻塞调用线程。
+接口先等待外部流中已有任务结束，再执行同步拷贝，成功返回后即可使用数据。
 
 ```python
 class TransferEngine:

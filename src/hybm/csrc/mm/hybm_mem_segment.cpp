@@ -44,6 +44,11 @@ uint32_t MemSegment::bootIdHead_{0};
 AscendSocType MemSegment::socType_{AscendSocType::ASCEND_UNKNOWN};
 bool MemSegment::atforkRegistered_{false};
 
+int32_t HybmGetPhysicalDeviceId() noexcept
+{
+    return MemSegment::devicePhyId_;
+}
+
 void MemSegment::ResetDeviceInfoInChild() noexcept
 {
     MemSegment::deviceInfoReady_ = false;

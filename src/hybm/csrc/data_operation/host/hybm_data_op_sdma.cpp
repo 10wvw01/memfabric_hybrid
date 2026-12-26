@@ -32,7 +32,12 @@ constexpr uint64_t HYBM_PARAM_META_IDX_BASE = 8; // 8 * 8B = 64B, aicore cacheli
 constexpr uint32_t HYBM_EXTEND_CONCURRENT = 32;
 constexpr uint32_t HYBM_QUANT_COPY_PARAM_SIZE = 40; // 5 param: src, dest, len, scale, offset
 
-HostDataOpSDMA::HostDataOpSDMA() noexcept {};
+HostDataOpSDMA::HostDataOpSDMA(uint32_t rankId) noexcept
+{
+    if (DlAclApi::GetAscendSocType() == AscendSocType::ASCEND_310P) {
+        sdmaHwts_.emplace(rankId);
+    }
+}
 
 HostDataOpSDMA::~HostDataOpSDMA()
 {
@@ -41,6 +46,11 @@ HostDataOpSDMA::~HostDataOpSDMA()
 
 Result HostDataOpSDMA::Initialize() noexcept
 {
+    if (sdmaHwts_) {
+        auto ret = sdmaHwts_->Initialize();
+        inited_ = ret == BM_OK;
+        return ret;
+    }
     if (inited_) {
         return BM_OK;
     }
@@ -77,6 +87,10 @@ Result HostDataOpSDMA::Initialize() noexcept
 
 void HostDataOpSDMA::UnInitialize() noexcept
 {
+    if (sdmaHwts_) {
+        inited_ = false;
+        return sdmaHwts_->UnInitialize();
+    }
     if (!inited_) {
         return;
     }
@@ -93,6 +107,9 @@ Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_directi
                                 const ExtOptions &options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
+    if (sdmaHwts_) {
+        return sdmaHwts_->Submit(params, direction, options);
+    }
 
     if (options.flags & ASYNC_COPY_FLAG || options.stream != nullptr) {
         return DataCopyAsync(params, direction, options);
@@ -237,6 +254,11 @@ Result HostDataOpSDMA::CopyGD2LH(void *hostAddr, const void *gvaAddr, size_t cou
 Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    if (sdmaHwts_) {
+        auto ret = sdmaHwts_->Submit(params, direction, options);
+        // 异步接口的正返回值保留给等待 ID，不能把 HAL 的正错误码当作提交成功。
+        return ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
+    }
     Result ret;
     TransformVa(params.src, params.dest, direction);
     switch (direction) {
@@ -339,6 +361,9 @@ void HostDataOpSDMA::TransformVa(void *&src, void *&dst, hybm_data_copy_directio
 
 Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 {
+    if (sdmaHwts_) {
+        return sdmaHwts_->Wait();
+    }
     auto hStream = HybmStreamManager::GetThreadHybmStream(HybmGetInitedLogicDeviceId());
     BM_ASSERT_LOG_AND_RETURN(hStream != nullptr, "hStream is nullptr", BM_ERROR);
     return hStream->Synchronize();
@@ -346,7 +371,9 @@ Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 
 void HostDataOpSDMA::CleanUp() noexcept
 {
-    HybmStreamManager::DestroyAllThreadHybmStream();
+    if (!sdmaHwts_) {
+        HybmStreamManager::DestroyAllThreadHybmStream();
+    }
 }
 
 Result HostDataOpSDMA::CopyLH2GH(void *destVA, const void *srcVA, uint64_t length, void *stream) noexcept
@@ -654,6 +681,10 @@ Result HostDataOpSDMA::BatchCopyExtend(hybm_batch_copy_params &params, void *str
 
 Result HostDataOpSDMA::QuantCopy(hybm_quant_copy_params &params) noexcept
 {
+    if (sdmaHwts_) {
+        BM_LOG_ERROR("310P does not support quant copy");
+        return BM_NOT_SUPPORTED;
+    }
     BM_VALIDATE_RETURN(paramSpace_ != nullptr, "not support quant copy.", BM_ERROR);
     void *st = (params.stream != nullptr) ? params.stream : HybmStreamManager::GetThreadAclStream();
     uint32_t singleBatchMax = HYBM_SINGLE_PARAM_SIZE / HYBM_QUANT_COPY_PARAM_SIZE;
@@ -748,6 +779,10 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
 Result HostDataOpSDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    // HWTS 需要原始 GVA 判断所属 rank 和切片，必须在批量转换地址前提交。
+    if (sdmaHwts_) {
+        return sdmaHwts_->Submit(params, direction, options);
+    }
     auto ret = 0;
     for (uint32_t i = 0; i < params.batchSize; i++) {
         TransformVa(params.sources[i], params.destinations[i], direction);

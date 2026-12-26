@@ -59,6 +59,8 @@ halGetIdleVaNodeInRangeFunc DlHalApi::pGetIdleVaNodeInRange = nullptr;
 halInsertAllocedTreeFunc DlHalApi::pInsertAllocedTree = nullptr;
 halFreeRbtreeNodeFunc DlHalApi::pFreeRbtreeNode = nullptr;
 
+HalSqMemGetFunc DlHalApi::pHalSqMemGet = nullptr;
+HalSqMsgSendFunc DlHalApi::pHalSqMsgSend = nullptr;
 halSqTaskSendFunc DlHalApi::pHalSqTaskSend = nullptr;
 halCqReportRecvFunc DlHalApi::pHalCqReportRecv = nullptr;
 halSqCqAllocateFunc DlHalApi::pHalSqCqAllocate = nullptr;
@@ -87,7 +89,60 @@ halMemTransShareableHandleFunc DlHalApi::pHalMemTransShareableHandle = nullptr;
 halMemGetAllocationGranularityFunc DlHalApi::pHalMemGetAllocationGranularity = nullptr;
 halMemAllocFunc DlHalApi::pHalMemAlloc = nullptr;
 halMemFreeFunc DlHalApi::pHalMemFree = nullptr;
+HalMemCpyAsyncFunc DlHalApi::pHalMemCpyAsync = nullptr;
+HalMemCpyAsyncWaitFinishFunc DlHalApi::pHalMemCpyAsyncWaitFinish = nullptr;
 drvMemGetAttributeFunc DlHalApi::pDrvMemGetAttribute = nullptr;
+
+Result DlHalApi::HalSqMemGet(uint32_t deviceId, halSqMemGetInput &in, halSqMemGetOutput &out) noexcept
+{
+    if (!HasHwtsQueue()) {
+        BM_LOG_ERROR("HWTS queue API unavailable, deviceId:" << deviceId << " sqId:" << in.sqId);
+        return BM_UNDER_API_UNLOAD;
+    }
+    auto ret = pHalSqMemGet(deviceId, &in, &out);
+    if (ret == HWTS_NO_SLOTS) {
+        return HWTS_NO_SLOTS;
+    }
+    if (ret != 0 || out.cmdPtr == nullptr || out.cmdCount != in.cmdCount) {
+        BM_LOG_ERROR("halSqMemGet failed, deviceId:" << deviceId << " sqId:" << in.sqId << " requested:" << in.cmdCount
+                                                    << " count:" << out.cmdCount << " ret:" << ret);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
+Result DlHalApi::HalSqMsgSend(uint32_t deviceId, halSqMsgInfo &send) noexcept
+{
+    if (pHalSqMsgSend == nullptr) {
+        BM_LOG_ERROR("halSqMsgSend unavailable, deviceId:" << deviceId << " sqId:" << send.sqId);
+        return BM_UNDER_API_UNLOAD;
+    }
+    auto ret = pHalSqMsgSend(deviceId, &send);
+    if (ret != 0) {
+        BM_LOG_ERROR("halSqMsgSend failed, deviceId:" << deviceId << " sqId:" << send.sqId << " ret:" << ret);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
+Result DlHalApi::HalMemCpyAsync(DVdeviceptr dst, DVdeviceptr src, size_t size, uint64_t &copyFd) noexcept
+{
+    // 驱动只允许等待一次，提交前必须确认能回收句柄。
+    if (!HasAsyncMemcpy()) {
+        BM_LOG_ERROR("halMemCpyAsync 或 halMemCpyAsyncWaitFinish 未加载，size:" << size);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pHalMemCpyAsync(dst, size, src, size, &copyFd);
+}
+
+Result DlHalApi::HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept
+{
+    if (pHalMemCpyAsyncWaitFinish == nullptr) {
+        BM_LOG_ERROR("halMemCpyAsyncWaitFinish 未加载，copyFd:" << copyFd);
+        return BM_UNDER_API_UNLOAD;
+    }
+    return pHalMemCpyAsyncWaitFinish(copyFd);
+}
 
 Result DlHalApi::LoadDcmiLibrary()
 {
@@ -246,6 +301,8 @@ Result DlHalApi::LoadLibrary(uint32_t gvaVersion)
         return ret;
     }
 
+    DL_LOAD_SYM_OPTIONAL(pHalSqMemGet, HalSqMemGetFunc, halHandle, "halSqMemGet");
+    DL_LOAD_SYM_OPTIONAL(pHalSqMsgSend, HalSqMsgSendFunc, halHandle, "halSqMsgSend");
     DL_LOAD_SYM(pHalSqTaskSend, halSqTaskSendFunc, halHandle, "halSqTaskSend");
     DL_LOAD_SYM(pHalCqReportRecv, halCqReportRecvFunc, halHandle, "halCqReportRecv");
     DL_LOAD_SYM(pHalSqCqAllocate, halSqCqAllocateFunc, halHandle, "halSqCqAllocate");
@@ -258,6 +315,9 @@ Result DlHalApi::LoadLibrary(uint32_t gvaVersion)
     DL_LOAD_SYM(pHalHostUnregisterEx, halHostUnregisterExFunc, halHandle, "halHostUnregisterEx");
     DL_LOAD_SYM(pDrvNotifyIdAddrOffset, drvNotifyIdAddrOffsetFunc, halHandle, "drvNotifyIdAddrOffset");
     DL_LOAD_SYM_OPTIONAL(pDrvMemGetAttribute, drvMemGetAttributeFunc, halHandle, "drvMemGetAttribute");
+    DL_LOAD_SYM_OPTIONAL(pHalMemCpyAsync, HalMemCpyAsyncFunc, halHandle, "halMemCpyAsync");
+    DL_LOAD_SYM_OPTIONAL(pHalMemCpyAsyncWaitFinish, HalMemCpyAsyncWaitFinishFunc, halHandle,
+                         "halMemCpyAsyncWaitFinish");
 
     gLoaded = true;
     return BM_OK;
@@ -291,6 +351,8 @@ void DlHalApi::CleanupHalApi()
     pInsertAllocedTree = nullptr;
     pFreeRbtreeNode = nullptr;
 
+    pHalSqMemGet = nullptr;
+    pHalSqMsgSend = nullptr;
     pHalSqTaskSend = nullptr;
     pHalCqReportRecv = nullptr;
     pHalSqCqAllocate = nullptr;
@@ -319,6 +381,8 @@ void DlHalApi::CleanupHalApi()
     pHalMemTransShareableHandle = nullptr;
     pHalMemAlloc = nullptr;
     pHalMemFree = nullptr;
+    pHalMemCpyAsync = nullptr;
+    pHalMemCpyAsyncWaitFinish = nullptr;
     pDrvMemGetAttribute = nullptr;
 }
 

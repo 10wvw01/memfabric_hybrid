@@ -409,6 +409,29 @@ int32_t smem_bm_extend_local_mem(smem_bm_t handle, smem_bm_mem_type_t memType, u
 
 ### 4. 拷贝/批量拷贝数据对象
 
+310P 同机 BM 仅创建 DRAM 池时使用 `SMEMB_DATA_OP_HOST_SHM`。创建设备池或双池时使用 `SMEMB_DATA_OP_SDMA`。
+一次创建时同时指定非零的 HBM、DRAM 容量，即可用同一句柄 Join 一次，按内存类型查询两段地址。
+双池支持全局 DRAM 与全局 HBM 之间的双向 G2G。共享 DRAM 映射为本进程的 Host 地址，设备端由 SDMA 算子访问。
+双池可分别扩容 HBM 和 DRAM。各 rank 须使用相同的容量上限，拷贝范围须完整落在已映射的单个切片内。
+独立 HOST_SHM 池仍为固定容量。双池不支持 56 位 GVA、外部 DRAM fd 和自定义标签路由。
+纯 Host 池无需按物理卡配对。含 HBM 的池在 Join 前检查物理拓扑，TP2 要求同卡两个不同 die，
+TP4 要求两张卡各两个不同 die，跨卡共享还需支持 P2P_DDR。
+
+在 310P 上使用 SDMA 时，同卡与跨卡的 L2G、G2L、HBM 间 G2G（含批量）可通过 HWTS 直接搬运。
+要求全局地址已登记并完整映射、本地地址位于当前设备、单项长度不超过 `UINT32_MAX`，且驱动提供队列接口。
+支持同步、异步和外部流。不同 rank 间的批量拷贝按原顺序分组。源和目标各自在同一已映射切片内连续时，可合并成一条 HWTS 命令。
+Host 与设备同步互拷时，单项及 SVM 地址区间内的 pinned 项使用 `aclrtMemcpy`。
+普通 Host 批量项使用同流异步提交，在同步项之前或批末等待。显式异步且未传入外部流时使用 HAL 句柄。
+Host 池通过 HOST_SHM 支持 H2GH、GH2H、L2GH、GH2L 和全局 Host 间的拷贝。具体条件见[310P 使用指南](310p/使用指南.md)。
+同卡不同 rank 间的 HBM G2G 可在同一方向上连续提交最多 8 组 HWTS 命令。
+切换方向、改用中转或再提交第 9 组前，算子会等待已提交的组完成。
+同步调用和外部流调用只在批内排队，返回前等待本批完成。
+只设置 `ASYNC_COPY_FLAG` 时，同卡同方向可跨调用排队，应在 `smem_bm_wait` 成功返回后读取结果或复用缓冲区。
+满足直传条件时固定使用 HWTS，不根据带宽切换路径。中转时只有最后一块写入设备可延后等待。
+
+如果设置 `SMEM_BM_FLAG_USE_EXTERNAL_STREAM` 并传入非空流，BM 会先等待该流已提交的任务完成，
+再执行同步拷贝。即使同时指定 `ASYNC_COPY_FLAG`，调用线程也会等待拷贝完成。
+
 #### smem_bm_copy
 
 拷贝数据对象。
@@ -1072,6 +1095,10 @@ int32_t smem_trans_batch_write(smem_trans_t handle, const void *localAddrs[], co
 |返回值|成功返回0，其他为错误码|
 
 ### 5. 异步读/写提交
+
+在 310P 上使用 SDMA 并传入外部流时，拷贝不会加入该流。
+TRANS 会先等待流中已提交的任务完成，再执行同步拷贝。
+这种情况下，提交接口会阻塞调用线程，成功返回时数据已就绪。
 
 #### smem_trans_read_submit
 

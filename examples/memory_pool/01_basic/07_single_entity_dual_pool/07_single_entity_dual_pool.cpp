@@ -12,8 +12,9 @@
 
 /*
  * P5 实机端到端验收: 310P 单卡双 die(dev0/dev1) 2-rank BM 双池
- * 每个 rank 使用同一个 SDMA 实体管理 HBM 和 DRAM，只加入一次。
- * 校验流: HBM 池 H2G(peer) -> G2H(own) 读回; G2G peer->own 读回; DRAM 池 H2GH/GH2H
+ * HBM 池(SDMA 位 -> HybmVmmBasedSegment HAL 内存 + HostDataOpSDMA) +
+ * DRAM 池(HOST_SHM -> HybmHostShmSegment)
+ * 校验流: HBM 池 H2G(peer) -> G2H(own) 读回; G2G peer->own 读回; DRAM 池 H2GH/GH2H 和异构 G2G 往返
  * 用法: ./p5_e2e 0 &  ./p5_e2e 1 &  wait
  */
 #include <cstdio>
@@ -109,40 +110,31 @@ static void PrepareWorkDir(void)
     exit(1);
 }
 
-static int CopyCheck(smem_bm_t h, void *dst, const void *src, size_t len, smem_bm_copy_type_t t, uint64_t tag,
-                     const char *label)
+// 两个方向使用不同的目标区，避免第一个方向失败后误读旧数据。
+static void VerifyMixedCopies(smem_bm_t pool, void *ownHbm, void *peerDram, uint64_t *readback)
 {
-    smem_copy_params_t p;
-    p.src = src;
-    p.dest = dst;
-    p.dataSize = len;
-    p.stream = nullptr;
-    auto ret = smem_bm_copy(h, &p, t, 0);
-    if (ret != 0) {
-        printf("[r%d FAIL] copy(%s) ret=%d\n", g_rank, label, ret);
-        return -1;
-    }
-    uint64_t *buf = static_cast<uint64_t *>(malloc(len));
-    p.src = dst;
-    p.dest = buf;
-    p.dataSize = len;
-    p.stream = nullptr;
-    ret = smem_bm_copy(h, &p, SMEMB_COPY_G2H, 0);
-    if (ret != 0) {
-        printf("[r%d FAIL] copy back(%s) ret=%d\n", g_rank, label, ret);
-        free(buf);
-        return -1;
-    }
+    auto *device = static_cast<char *>(ownHbm) + 2 * TEST_LEN;
+    auto *host = static_cast<char *>(peerDram) + TEST_LEN;
+    smem_copy_params_t toDevice{peerDram, device, TEST_LEN, nullptr};
+    smem_copy_params_t toHost{device, host, TEST_LEN, nullptr};
+    Step("G2G peer DRAM to own HBM", smem_bm_copy(pool, &toDevice, SMEMB_COPY_G2G, 0));
+    Step("G2G own HBM to peer DRAM", smem_bm_copy(pool, &toHost, SMEMB_COPY_G2G, 0));
+    memset(readback, 0, TEST_LEN);
+    smem_copy_params_t read{host, readback, TEST_LEN, nullptr};
+    Step("GH2H read peer DRAM", smem_bm_copy(pool, &read, SMEMB_COPY_GH2H, 0));
+
+    // 阶段 C 写入对端 DRAM 的数据来自本 rank。
     uint64_t mismatch = 0;
-    for (uint64_t i = 0; i < len / sizeof(uint64_t); i++) {
-        if (buf[i] != tag + (uint64_t)g_rank * 0x10000ULL + i) {
-            mismatch++;
+    for (uint64_t i = 0; i < TEST_LEN / sizeof(uint64_t); ++i) {
+        if (readback[i] != TAG_DRAM + static_cast<uint64_t>(g_rank) * 0x10000ULL + i) {
+            ++mismatch;
         }
     }
-    free(buf);
-    printf("[r%d %s] %-36s mismatch=%llu\n", g_rank, mismatch == 0 ? "OK" : "FAIL", label,
-           (unsigned long long)mismatch);
-    return mismatch == 0 ? 0 : -1;
+    printf("[r%d %s] PhaseD DRAM -> HBM -> DRAM mismatch=%llu\n", g_rank, mismatch == 0 ? "OK" : "FAIL",
+           static_cast<unsigned long long>(mismatch));
+    if (mismatch != 0) {
+        exit(1);
+    }
 }
 
 int main(int argc, char *argv[])
@@ -160,8 +152,6 @@ int main(int argc, char *argv[])
     cfg.autoRanking = false;
     cfg.rankId = static_cast<uint32_t>(g_rank);
     cfg.startConfigStoreServer = (g_rank == 0);
-    char buf[256];
-    (void)snprintf(buf, sizeof(buf), "smem_bm_init");
     Step("smem_bm_init", smem_bm_init(STORE_URL, 2, static_cast<uint16_t>(g_rank), &cfg));
 
     // 同一 rank 只入组一次，通过内存类型选择同一实体的 HBM 或 DRAM 段。
@@ -178,6 +168,10 @@ int main(int argc, char *argv[])
     }
     Step("smem_bm_join(HBM+DRAM)", smem_bm_join(pool, 0));
 
+    // 先入组的 rank 需要等待对端加入，才能访问两个段的对端映射。
+    WriteDone("joined");
+    WaitPeerDone("joined");
+
     void *ownHbm = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(g_rank));
     void *peerHbm = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_DEVICE, static_cast<uint16_t>(1 - g_rank));
     printf("[r%d INFO] HBM own=%p peer=%p\n", g_rank, ownHbm, peerHbm);
@@ -193,10 +187,6 @@ int main(int argc, char *argv[])
         printf("[r%d FAIL] DRAM gva null\n", g_rank);
         return 1;
     }
-
-    /* 双方 join 完成后再开始拷贝(join 为动态成员语义, 先 join 者需等后 join 者) */
-    WriteDone("joined");
-    WaitPeerDone("joined");
 
     /* ---- 校验 Phase A: HBM 池 H2G 写 peer -> 对端 G2H 读回校验 ---- */
     uint64_t *hostSrc = static_cast<uint64_t *>(malloc(TEST_LEN));
@@ -279,9 +269,12 @@ int main(int argc, char *argv[])
     if (mm != 0) {
         return 1;
     }
+    VerifyMixedCopies(pool, ownHbm, peerDram, hostSrc);
     free(hostSrc);
 
-    /* ---- 销毁 ---- */
+    // 两个 rank 都完成读回后再释放共享映射。
+    WriteDone("verified");
+    WaitPeerDone("verified");
     smem_bm_destroy(pool);
     smem_bm_uninit(0);
     Step("smem_bm_uninit", 0);

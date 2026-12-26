@@ -84,6 +84,44 @@ protected:
     std::shared_ptr<HostDataOpHostShm> dataOp_;
 };
 
+TEST_F(HybmDataOpHostShmTest, ExternalStreamWaitsBeforeCopyAndStopsOnFailure)
+{
+    MOCKER(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_310P));
+    MOCKER(DlHybridApi::SynchronizeStream)
+        .expects(exactly(4))
+        .will(returnValue(BM_OK))
+        .then(returnValue(BM_OK))
+        .then(returnValue(BM_ERROR))
+        .then(returnValue(BM_ERROR));
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    uint64_t src = 1UL;
+    uint64_t dst = 0UL;
+    hybm_copy_params one{&src, &dst, sizeof(src)};
+    hybm_batch_copy_params batch{&one.src, &one.dest, &one.dataSize, 1U};
+    ExtOptions options{};
+    options.stream = &src;
+    EXPECT_EQ(dataOp_->DataCopy(one, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
+    EXPECT_EQ(dataOp_->BatchDataCopy(batch, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
+    EXPECT_EQ(g_memCpyState.callCount, 2U);
+    EXPECT_EQ(dataOp_->DataCopy(one, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_ERROR);
+    EXPECT_EQ(dataOp_->BatchDataCopy(batch, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_ERROR);
+    EXPECT_EQ(g_memCpyState.callCount, 2U);
+}
+
+TEST_F(HybmDataOpHostShmTest, OtherDevicesKeepSynchronousHostCopy)
+{
+    MOCKER(DlAclApi::GetAscendSocType).stubs().will(returnValue(ASCEND_910B));
+    MOCKER(DlHybridApi::SynchronizeStream).expects(never());
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    uint64_t src = 1UL;
+    uint64_t dst = 0UL;
+    hybm_copy_params one{&src, &dst, sizeof(src)};
+    ExtOptions options{};
+    options.stream = &src;
+    EXPECT_EQ(dataOp_->DataCopy(one, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, options), BM_OK);
+    EXPECT_EQ(g_memCpyState.callCount, 1U);
+}
+
 TEST_F(HybmDataOpHostShmTest, InitializeUnInitializeAndWait_BasicBehavior)
 {
     EXPECT_EQ(dataOp_->Wait(0), BM_NOT_INITIALIZED);

@@ -14,7 +14,6 @@
 
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "hybm_mem_segment.h"
@@ -71,7 +70,10 @@ private:
     std::string GetShmFilePath(uint32_t rankId) const noexcept;
     std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept;
     Result MapLocalShm() noexcept;
-    Result MapImportedShm(uint32_t rankId) noexcept;
+    Result MapImportedShm(const ShmExportInfo &info) noexcept;
+    Result OpenImportedShm(uint32_t rankId, int &fd) noexcept;
+    Result GrowLocalShm(uint64_t size) noexcept;
+    void RollbackGrowth(uint64_t offset, uint64_t size) noexcept;
     Result RemapRemoteAsReserved(uint32_t rankId) noexcept;
     void CloseImportedShmFds() noexcept;
     bool TryHugetlbfsAvailable() noexcept;
@@ -87,7 +89,8 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::unordered_set<uint32_t> mappedRemoteRanks_;
+    // 每个 rank 独立记录切片的文件偏移和长度，导入可以乱序或重复。
+    std::unordered_map<uint32_t, std::map<uint64_t, uint64_t>> remoteSlices_;
     std::unordered_map<uint32_t, int> importedShmFds_;
     std::unordered_map<uint32_t, bool> importedHugetlbfsFlags_;
     int localShmFd_{-1};

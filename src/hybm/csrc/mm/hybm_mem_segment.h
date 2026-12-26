@@ -164,6 +164,7 @@ protected:
     const MemSegmentOptions options_;
     const int entityId_;
 
+    friend int32_t HybmGetPhysicalDeviceId() noexcept;
     static bool deviceInfoReady_;
     static int deviceId_;
     static int logicDeviceId_;
