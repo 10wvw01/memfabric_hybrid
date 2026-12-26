@@ -7,9 +7,10 @@ put/get/signal/quiet 请求）相关的集成用例。
 
 | 目录 | 测试内容 |
 |---|---|
-| shmem_signal | kernel 内 signal 通知：全部比较算子、同步/NBI、零长度通知、非法参数 |
+| shmem_signal | kernel 内 signal 通知：全部比较算子、同步/NBI、零长度通知、GET ADD 与两阶段 AllReduce、非法参数 |
 | kernel_get | kernel 内 get 与 ready 通知协议、跨轮源缓冲复用，兼验证 AICPU kernel 自动发现 |
 | shmem_vector | Vector 队列生产者掩码、每队列游标与完成序号、未授权队列拒绝提交、epoch 重启观察 |
+| get_sum | GET 的 COPY 与 FP16/FP32 ADD 及 PUT 既有语义回归，同步/NBI/上下文与 GVA 接口、非法请求拒绝 |
 | mail_loss_repro | 批量 put NBI 与 quiet 完成语义、跨轮缓冲复用、epoch 重启 |
 
 安装测试：

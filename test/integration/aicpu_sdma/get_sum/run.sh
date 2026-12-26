@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-GET_SUM_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+GET_SUM_ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 GET_SUM_BUILD="${GET_SUM_BUILD:-$GET_SUM_ROOT/build}"
-GET_SUM_BINARY="$GET_SUM_BUILD/310p_get_sum"
+GET_SUM_BINARY="$GET_SUM_BUILD/get_sum"
 : "${ASCEND_HOME_PATH:?Load the matching CANN environment first}"
 if [[ -z "${GET_SUM_MPI_ROOT:-}" ]]; then
     if [[ -d /usr/local/openmpi/include ]]; then
@@ -17,7 +17,7 @@ else
     GET_SUM_MPI_RUN=$(command -v mpirun)
 fi
 if [[ "${1:---build-only}" == --build-only ]]; then
-    bisheng --npu-arch=dav-2002 -O2 -std=c++17 -x asc "$GET_SUM_ROOT/test/integration/310p_get_sum/main.asc" \
+    bisheng --npu-arch=dav-2002 -O2 -std=c++17 -x asc "$GET_SUM_ROOT/test/integration/aicpu_sdma/get_sum/main.asc" \
         -x none -o "$GET_SUM_BINARY" -DOMPI_SKIP_MPICXX \
         -I"$GET_SUM_MPI_ROOT/include" -I"$ASCEND_HOME_PATH/include" \
         -I"$GET_SUM_ROOT/src/smem/include/host" -I"$GET_SUM_ROOT/src/smem/include/device" \

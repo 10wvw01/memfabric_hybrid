@@ -9,7 +9,7 @@ test/integration/
 ├── decrypt/              # 自定义解密库示例
 ├── etcd_backend/         # Etcd 后端测试工具
 ├── config_store/         # 配置存储与集群发现测试
-├── aicpu_sdma/           # 310P AICPU SDMA 相关用例（7 个，见组内 README）
+├── aicpu_sdma/           # 310P AICPU SDMA 相关用例（8 个，见组内 README）
 ├── bm_host_direct/       # 310P Host 与对端设备内存直接拷贝（ACL 直连与 BM 接口对比）
 └── bm_pool_fallback/     # 310P BM 设备内存分配回退验证
 ```
@@ -28,8 +28,9 @@ test/integration/
 | aicpu_deploy | AICPU 自动部署、失败后重新启动与设备文件清理 | [aicpu_deploy](./aicpu_sdma/aicpu_deploy/README.md) |
 | package_install | 安装包及 wheel 的 Python SHMEM 通信验证 | [package_install](./aicpu_sdma/package_install/README.md) |
 | kernel_get | kernel 内生产数据、ready 通知、get 校验与跨轮缓冲复用 | [kernel_get](./aicpu_sdma/kernel_get/README.md) |
-| shmem_signal | kernel 内 signal 通知：全部比较算子、同步/NBI、零长度通知 | [shmem_signal](./aicpu_sdma/shmem_signal/README.md) |
+| shmem_signal | kernel 内 signal 通知：全部比较算子、同步/NBI、零长度通知、GET ADD 与两阶段 AllReduce | [shmem_signal](./aicpu_sdma/shmem_signal/README.md) |
 | shmem_vector | Vector 请求队列与生产者掩码验证 | [shmem_vector](./aicpu_sdma/shmem_vector/README.md) |
+| get_sum | GET 接口 COPY 与 FP16/FP32 ADD、PUT 既有语义回归，非法请求拒绝 | [get_sum](./aicpu_sdma/get_sum/README.md) |
 
 ## 运行步骤
 
