@@ -165,6 +165,7 @@ class TP2Reduce:
             "mixed": dict(self.mixed),
             "skipped": dict(self.skipped),
             "status": self.session.status.cpu().tolist() if self.session is not None else [],
+            "wait_diagnostics": self.session.wait_diagnostics() if self.session is not None else [],
             "parts": self.parts,
             "moe_min_rows": self.moe_min_rows,
         }

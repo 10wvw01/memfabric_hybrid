@@ -18,6 +18,7 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
     auto peer = pool + td.symm * (1 - td.rank);
     auto status = reinterpret_cast<__gm__ uint8_t*>(td.status);
     const uint64_t epoch = next_epoch(own + kTailEpoch + core * kFlagSlotBytes);
+    const WaitContext waitCtx{own, status, epoch, td.waitWindows, true};
     auto ctx = smem_shm_sdma_ctx(pool);
     check(parts >= 1 && parts <= kCores && parts <= chunksPerCore, status, ProtocolError::SignalDataFail);
     GlobalTensor<float16_t> gate;
@@ -59,7 +60,7 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
                     publish(done + core * kFlagSlotBytes, epoch);
                 } else {
                     wait_value(done + owner * kFlagSlotBytes, SMEM_SHM_CMP_EQ, epoch,
-                               status, ProtocolError::QuietFail);
+                               waitCtx, ProtocolError::QuietFail);
                 }
                 flush(y + offset);
             }
@@ -109,12 +110,12 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
             for (uint32_t other = 0; other < kCores; ++other) {
                 if (other == core) continue;
                 wait_value(progress + other * kFlagSlotBytes, SMEM_SHM_CMP_GE, stamp,
-                           status, ProtocolError::SchedLoopTimeout);
+                           waitCtx, ProtocolError::SchedLoopTimeout);
             }
             const uint64_t flag = flags + owner * kFlagSlotBytes;
             auto mark = reinterpret_cast<__gm__ uint64_t*>(peer + flag);
             check(smem_shm_sdma_signal_set_nbi_at(ctx, mark, epoch), status, ProtocolError::SignalMarkFail);
-            wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, status, ProtocolError::GdoneWaitTimeout);
+            wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::GdoneWaitTimeout);
             const uint32_t from = kCores * begin * chunkBytes;
             check(get_packet(ctx, peer + sendOff + from, y + from,
                              kCores * len * sizeof(float16_t), kTp2GetAdd),

@@ -165,6 +165,7 @@ class SmemSession:
         api = _SmemApi(_smem_lib_path())
         self._api = api
         acl = ctypes.CDLL("libascendcl.so", mode=ctypes.RTLD_GLOBAL | _RTLD_NOW)
+        self._acl = acl
         lib = api.lib
 
         rc = lib.smem_init(0)
@@ -310,6 +311,27 @@ class SmemSession:
     def epoch(self) -> int:
         """最近一次已发射的调度批次编号。"""
         return self._epoch
+
+    def wait_diagnostics(self) -> list[dict]:
+        """同一计算流同步后读取各核的首次长等待与最终超时，诊断记录随会话保留。"""
+        if not self._pool:
+            raise RuntimeError("MemFabric session is closed")
+        offset, size, cores = native_ops.wait_log_layout()
+        data = (ctypes.c_uint64 * (size // 8))()
+        copy = self._acl.aclrtMemcpy
+        copy.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        src = self._gva + self.rank * self._symm + offset
+        rc = copy(data, size, src, size, 2)  # ACL_MEMCPY_DEVICE_TO_HOST
+        if rc:
+            raise RuntimeError(f"read wait diagnostics rank={self.rank} rc={rc}")
+        result = []
+        for slot in range(2 * cores):
+            code, epoch, expected, observed, flag, windows, moe = data[8 * slot : 8 * slot + 7]
+            if code:
+                result.append(dict(rank=self.rank, core=slot % cores, terminal=slot >= cores,
+                                   op="moe" if moe else "matmul", code=code, epoch=epoch,
+                                   expected=expected, observed=observed, flag_offset=flag, windows=windows))
+        return result
 
     @property
     def status(self) -> torch.Tensor:

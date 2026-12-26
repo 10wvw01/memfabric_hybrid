@@ -2,6 +2,7 @@
 
 import argparse
 import socket
+import time
 from datetime import timedelta
 
 import torch
@@ -16,7 +17,34 @@ def endpoint():
         return f"tcp://127.0.0.1:{sock.getsockname()[1]}"
 
 
-def check(rank, devices, pg, store):
+def check_delayed_peer(session, rank, x, packed, shared, gate):
+    """两个方向各延迟一次，分别覆盖两个算子并核对恢复后的输出。"""
+    stream = torch.npu.current_stream()
+    result = torch.empty_like(x)
+    for slow_rank, op in enumerate(("matmul", "moe")):
+        ref = torch.nn.functional.linear(x, packed) if op == "matmul" else x + gate * shared
+        dist.all_reduce(ref)
+        stream.synchronize()
+        session.barrier()
+        if rank == slow_rank:
+            time.sleep(1)
+        if op == "matmul":
+            session.launch(x, packed, len(x), out=result)
+        else:
+            torch.ops.custom.memfabric_moe_all_reduce(
+                x, shared, gate, result, session.gva, session.symm, session.status.data_ptr(), rank, 8, False
+            )
+        stream.synchronize()
+        torch.testing.assert_close(result, ref, atol=0, rtol=0)
+        records = session.wait_diagnostics()
+        if any(session.status.cpu().tolist()) or any(row["terminal"] for row in records):
+            raise RuntimeError(f"rank={rank} {op} failed, waits={records}")
+        if rank != slow_rank and not any(row["op"] == op and row["code"] == 155 for row in records):
+            raise RuntimeError(f"rank={rank} missing delayed READY for {op}, waits={records}")
+        print(f"rank={rank} delayed {op} exact, diagnostic cores={len(records)}", flush=True)
+
+
+def check(rank, devices, pg, store, check_wait):
     device = int(devices.split(",")[rank])
     torch.npu.set_device(device)
     torch.npu.set_compile_mode(jit_compile=False)
@@ -52,6 +80,8 @@ def check(rank, devices, pg, store):
             if any(session.status.cpu().tolist()):
                 raise RuntimeError(f"device error rank={rank} rows={n}")
             print(f"rank={rank} rows={n} MC2, projection and MoE exact", flush=True)
+        if check_wait:
+            check_delayed_peer(session, rank, x, packed, shared, gate)
     finally:
         session.teardown()
         dist.destroy_process_group()
@@ -60,8 +90,9 @@ def check(rank, devices, pg, store):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--devices", default="0,1")
+    parser.add_argument("--check-wait", action="store_true", help="Delay each rank once before a fused call")
     args = parser.parse_args()
     pg, store = endpoint(), endpoint()
     while store == pg:
         store = endpoint()
-    torch.multiprocessing.spawn(check, args=(args.devices, pg, store), nprocs=2)
+    torch.multiprocessing.spawn(check, args=(args.devices, pg, store, args.check_wait), nprocs=2)

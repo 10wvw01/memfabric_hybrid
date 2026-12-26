@@ -1,6 +1,7 @@
 
 #include "../op_kernel/memfabric_matmul_all_reduce_inline_layout.h"
 #include "register/op_def_registry.h"
+#include "wait_windows.h"
 
 
 namespace optiling {
@@ -10,7 +11,7 @@ static ge::graphStatus TilingFunc(gert::TilingContext* context)
 {
   MemfabricMatmulAllReduceTilingData *tiling = context->GetTilingData<MemfabricMatmulAllReduceTilingData>();
   const auto* attrs = context->GetAttrs();
-  if (attrs == nullptr) {
+  if (!tiling || attrs == nullptr) {
     return ge::GRAPH_FAILED;
   }
   const int64_t* v[7] = {};
@@ -32,6 +33,7 @@ static ge::graphStatus TilingFunc(gert::TilingContext* context)
       v[1][0] < static_cast<int64_t>(kInlinePoolFloor)) {
     return ge::GRAPH_FAILED;
   }
+  if (!ReadWaitWindows(tiling->waitWindows)) return ge::GRAPH_FAILED;
   context->SetBlockDim(kInlineCores);
   size_t *currentWorkspace = context->GetWorkspaceSizes(1);
   currentWorkspace[0] = 0;

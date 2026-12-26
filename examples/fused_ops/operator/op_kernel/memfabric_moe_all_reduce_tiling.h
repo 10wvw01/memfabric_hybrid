@@ -9,6 +9,7 @@ struct MemfabricMoeAllReduceTilingData {
     uint32_t rows;
     uint32_t parts;
     uint32_t prepared;
+    uint32_t waitWindows;
 };
 
 // One SDMA producer per physical AICore. Keep flag lines and receive

@@ -30,6 +30,7 @@ struct MemfabricMatmulAllReduceTilingData {
     uint32_t epoch;      // 调度批次编号，随每次真实调用递增，用于标记防重
     uint32_t rows;       // 本次矩阵乘的行数 M，kInlineRowsAlign 对齐且在
                          // [kMinRows, kMaxRows] 内
+    uint32_t waitWindows;
 };
 
 #endif // MEMFABRIC_MATMUL_ALL_REDUCE_TILING_H

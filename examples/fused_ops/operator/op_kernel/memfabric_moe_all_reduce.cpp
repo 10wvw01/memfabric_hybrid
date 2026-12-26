@@ -23,6 +23,7 @@ __aicore__ inline void reduce_tail(const MemfabricMoeAllReduceTilingData& td, GM
     auto peer = pool + td.symm * (1 - td.rank);
     auto status = reinterpret_cast<__gm__ uint8_t*>(td.status);
     const uint64_t epoch = next_epoch(own + kTailEpoch + core * kFlagSlotBytes);
+    const WaitContext waitCtx{own, status, epoch, td.waitWindows, true};
     const uint64_t bank = kTailBase + (epoch & 1) * kDataBytes + base;
     const uint64_t control = kTailFlag + ((epoch & 1) * kCores + core) * kFlagSlotBytes;
     auto ctx = smem_shm_sdma_ctx(pool);
@@ -45,7 +46,7 @@ __aicore__ inline void reduce_tail(const MemfabricMoeAllReduceTilingData& td, GM
             const uint64_t off = uint64_t{begin} * chunk * sizeof(float16_t);
             const uint64_t flag = control + p * sizeof(uint64_t);
             if (phase == 1) {
-                wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, status, ProtocolError::GdoneWaitTimeout);
+                wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::GdoneWaitTimeout);
                 flush(own + bank + off);
             }
             GlobalTensor<float16_t> a, b, c;

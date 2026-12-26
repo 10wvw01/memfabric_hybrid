@@ -35,15 +35,45 @@ __aicore__ inline uint64_t next_epoch(__gm__ uint8_t* addr)
     return value;
 }
 
+struct WaitContext {
+    __gm__ uint8_t* own;
+    __gm__ uint8_t* status;
+    uint64_t epoch;
+    uint32_t windows;
+    bool moe;
+};
+
+// 正常路径只轮询信号。超过一个窗口才访问诊断区，避免其他核的后续错误覆盖首次长等待。
+__aicore__ inline void record_wait(const WaitContext& ctx, __gm__ uint8_t* addr, uint64_t expected,
+                                   ProtocolError code, uint32_t windows, bool terminal)
+{
+    const uint32_t slot = GetBlockIdx() + (terminal ? kCores : 0);
+    auto log = ctx.own + kWaitLogOff + slot * kFlagSlotBytes;
+    if (SdmaReadCell(log, 0) != 0) return;
+    auto words = reinterpret_cast<__gm__ volatile uint64_t*>(log);
+    words[1] = ctx.epoch;
+    words[2] = expected;
+    words[3] = SdmaReadCell(addr, 0);
+    words[4] = static_cast<uint64_t>(addr - ctx.own);
+    words[5] = windows;
+    words[6] = ctx.moe;
+    publish(log, static_cast<uint64_t>(code));
+}
+
 __aicore__ inline void wait_value(__gm__ uint8_t* addr, smem_shm_cmp_t cmp, uint64_t value,
-                                 __gm__ uint8_t* status, ProtocolError code)
+                                 const WaitContext& ctx, ProtocolError code)
 {
     auto flag = reinterpret_cast<__gm__ uint64_t*>(addr);
-    // 保留紧轮询以缩短首块等待。轮询上限用于对端异常时返回可定位的错误。
-    for (uint32_t i = 0; i < (1u << 22); ++i) {
-        if (smem_shm_signal_test(flag, cmp, value)) return;
+    // 310P 不支持 GetSystemCycle。窗口限制轮询次数，持续检查原信号，绝不重复发起 GET ADD。
+    for (uint32_t window = 1; window <= ctx.windows; ++window) {
+        for (uint32_t i = 0; i < (1u << 22); ++i) {
+            if (smem_shm_signal_test(flag, cmp, value)) return;
+        }
+        if (window == 1) record_wait(ctx, addr, value, code, window, false);
     }
-    check(false, status, code);
+    if (smem_shm_signal_test(flag, cmp, value)) return;
+    record_wait(ctx, addr, value, code, ctx.windows, true);
+    check(false, ctx.status, code);
 }
 
 
@@ -91,6 +121,7 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
     auto peer = pool + td.symm * (1 - td.rank);
     auto status = reinterpret_cast<__gm__ uint8_t*>(td.statusPtr);
     const uint64_t epoch = next_epoch(own + kInlineEpochOff + core * kFlagSlotBytes);
+    const WaitContext waitCtx{own, status, epoch, td.waitWindows, false};
     // 源区隔次复用。对端发出 e+1 的通知前，同一条流上的 e 已完成所有 GET。
     // 本端须收到 e+1 的通知才能结束 e+1，因此进入 e+2 时对端已读完 e。
     const uint64_t sendOff = (epoch & 1) * kDataBytes;
@@ -208,13 +239,13 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
         const uint32_t limit = firstCore + (stop - start) * kInlineLanes;
         for (uint32_t other = firstCore; other < limit; ++other) {
             if (other == core) continue;
-            wait_value(progress + other * kFlagSlotBytes, SMEM_SHM_CMP_GE, position, status,
+            wait_value(progress + other * kFlagSlotBytes, SMEM_SHM_CMP_GE, position, waitCtx,
                        ProtocolError::SchedLoopTimeout);
         }
         const uint64_t flag = flagsOff + owner * kFlagSlotBytes;
         auto mark = reinterpret_cast<__gm__ uint64_t*>(peer + flag);
         check(smem_shm_sdma_signal_set_nbi_at(ctx, mark, epoch), status, ProtocolError::SignalMarkFail);
-        wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, status, ProtocolError::GdoneWaitTimeout);
+        wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::GdoneWaitTimeout);
         const uint64_t from = uint64_t{start} * tileBytes;
         const uint32_t count = stop == tiles ? td.rows - start * tileM : (stop - start) * tileM;
         check(get_packet(ctx, peer + sendOff + from, recv + from, count * kRowBytes, accumulate),
@@ -240,7 +271,7 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
         const uint32_t skip = partialRound && round < leadCores ? leadCores - round : 0;
         const uint32_t slot = core - firstCore;
         if (slot < skip) continue;
-        if (core != owner) wait_value(done, SMEM_SHM_CMP_EQ, epoch, status, ProtocolError::QuietFail);
+        if (core != owner) wait_value(done, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::QuietFail);
         const uint32_t pos = (round * kInlinePairs + firstPair) * tileM;
         const uint32_t remain = td.rows - pos;
         const uint32_t rows = remain < packetTiles * tileM ? remain : packetTiles * tileM;

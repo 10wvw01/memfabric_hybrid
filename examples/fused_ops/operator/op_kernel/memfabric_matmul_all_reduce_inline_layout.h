@@ -21,4 +21,9 @@ constexpr uint64_t kInlineUsableBytes = kInlineRecvOff + kDataBytes;
 // SDMA 的队列位于物理段末端，设备侧用 SDK 的常量做编译期核对。
 constexpr uint64_t kInlinePoolFloor = kInlineUsableBytes + (2ULL << 20);
 
+// 第二组 READY 通知之后的空闲区，每核分别保留首次长等待和最终超时。
+constexpr uint64_t kWaitLogOff = kCtrlOff + kInlineFlagsBytes + kInlineCores * 64;
+constexpr uint64_t kWaitLogBytes = 2 * kInlineCores * 64;
+static_assert(kWaitLogOff + kWaitLogBytes <= kSeatsOff, "wait logs overlap progress");
+
 #endif

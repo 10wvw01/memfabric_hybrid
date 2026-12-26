@@ -1,5 +1,6 @@
 #include "../op_kernel/memfabric_moe_all_reduce_tiling.h"
 #include "register/op_def_registry.h"
+#include "wait_windows.h"
 
 namespace {
 ge::graphStatus TileTail(gert::TilingContext* context)
@@ -20,6 +21,7 @@ ge::graphStatus TileTail(gert::TilingContext* context)
     if (!tiling->gva || tiling->symm < kTailFloor || !tiling->status || tiling->rank > 1 ||
         tiling->rows < 1024 || tiling->rows > kMaxRows || tiling->rows % 64 ||
         tiling->parts == 0 || tiling->parts > 8 || tiling->prepared > 1) return ge::GRAPH_FAILED;
+    if (!ReadWaitWindows(tiling->waitWindows)) return ge::GRAPH_FAILED;
     context->SetBlockDim(kInlineCores);
     context->GetWorkspaceSizes(1)[0] = 0;
     return ge::GRAPH_SUCCESS;

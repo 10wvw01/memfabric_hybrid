@@ -19,6 +19,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     custom::bindPrefill(m);
     m.def("pool_floor_bytes", []() { return static_cast<int64_t>(kInlinePoolFloor); },
           "Minimum per-rank symmetric pool bytes required by this operator");
+    m.def("wait_log_layout", []() { return pybind11::make_tuple(kWaitLogOff, kWaitLogBytes, kInlineCores); });
     m.def("control_offset", []() { return kCtrlOff; });
     m.def("control_bytes", []() { return kInlineControlBytes; });
     m.def("producer_mask", []() { return kInlineProducerMask; });
