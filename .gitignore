@@ -22,6 +22,8 @@ __pycache__
 
 # 构建产物(二进制),由各目录 Makefile 生成,勿提交
 *.o
+# 示例运行产物(memory_pool 310P 示例的数据核验输出)
+fusion_result.json
 test*
 !test*.c
 !benchmark/bm_310p/test_exit_status.py
