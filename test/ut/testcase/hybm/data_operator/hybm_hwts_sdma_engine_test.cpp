@@ -26,11 +26,13 @@
 #include "hybm_entity_default.h"
 #undef private
 
+#include "hybm_entity_factory.h"
 #include "hybm_stream_manager.h"
 #include "hybm_compose_data_op.h"
 #include "hybm_data_op.h"
 #include "hybm_data_op_factory.h"
 #include "hybm_va_manager.h"
+#include "hybm_vmm_based_segment.h"
 
 namespace ock {
 namespace mf {
@@ -78,6 +80,10 @@ protected:
     void TearDown() override
     {
         if (op_.sdmaHwts_->markers_ == markers_) {
+            // 故障用例可能留下未确认的完成标记，先恢复读取，再移除测试用的队列。
+            DlHalApi::pHalMemCpyAsync = submit_;
+            DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
+            EXPECT_EQ(op_.WaitBeforeUnmap(), BM_OK);
             op_.sdmaHwts_->markers_ = nullptr;
             op_.sdmaHwts_->stream_ = nullptr;
         }
@@ -321,6 +327,159 @@ TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedSubmissionDrainsPreviousMarker)
     EXPECT_EQ(engine.queuedGroups_, 0U);
     EXPECT_EQ(op_.DataCopy(params, D2D, async_), BM_ERROR);
     EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+}
+
+TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedMarkerReadKeepsLastGroupUntilConfirmed)
+{
+    InstallPeer();
+    auto &engine = *op_.sdmaHwts_;
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    const auto expected = engine.expected_;
+
+    // 模拟标记读取已提交，但 HAL 等待失败并回收了本次读操作的句柄。
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *fd) {
+        *fd = 0;
+        return BM_OK;
+    };
+    DlHalApi::pHalMemCpyAsyncWaitFinish = [](uint64_t) { return COPY_ERROR; };
+    EXPECT_EQ(op_.Wait(0), COPY_ERROR);
+    EXPECT_EQ(op_.WaitBeforeUnmap(), COPY_ERROR);
+    EXPECT_EQ(engine.pending_, HwtsSdmaEngine::Pending::HWTS);
+    EXPECT_EQ(engine.queuedGroups_, 2U);
+    EXPECT_EQ(engine.expected_, expected);
+    EXPECT_EQ(op_.DataCopy(put, D2D, async_), BM_ERROR);
+
+    DlHalApi::pHalMemCpyAsync = submit_;
+    DlHalApi::pHalMemCpyAsyncWaitFinish = wait_;
+    // HAL 恢复可读时可能仍是上一组的标记，不能据此释放当前组。
+    markers_[COMPLETED] = expected - 1;
+    EXPECT_EQ(op_.WaitBeforeUnmap(), BM_TIMEOUT);
+    EXPECT_EQ(engine.pending_, HwtsSdmaEngine::Pending::HWTS);
+    markers_[COMPLETED] = expected;
+    EXPECT_EQ(op_.Wait(0), BM_OK);
+    EXPECT_EQ(engine.pending_, HwtsSdmaEngine::Pending::NONE);
+    EXPECT_EQ(engine.queuedGroups_, 0U);
+    EXPECT_EQ(op_.DataCopy(put, D2D, async_), BM_ERROR);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U, 2U}));
+}
+
+TEST_F(HybmHwtsSdmaEngineTest, HwtsFailedWaitKeepsEntityAndMappingsUntilRetry)
+{
+    InstallPeer(true);
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    auto &factory = MemEntityFactory::Instance();
+    auto entity = factory.GetOrCreateEngine(ENTITY_ID, 0);
+    ASSERT_NE(entity, nullptr);
+    entity->initialized_ = true;
+    entity->hbmSegment_ = std::make_shared<HybmVmmBasedSegment>(MemSegmentOptions{}, ENTITY_ID);
+    std::weak_ptr<MemSegment> segment = entity->hbmSegment_;
+    entity->dataOperator_ = std::shared_ptr<DataOperator>(&op_, [](DataOperator *) {});
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
+
+    EXPECT_EQ(op_.Wait(0), COPY_ERROR);
+    EXPECT_EQ(entity->RemoveImported({PEER_RANK}), COPY_ERROR);
+    EXPECT_EQ(entity->UnReserveMemorySpace(), COPY_ERROR);
+    hybm_destroy_entity(entity.get(), 0);
+    EXPECT_EQ(factory.FindEngineByPtr(entity.get()), entity);
+    EXPECT_TRUE(entity->initialized_);
+    EXPECT_EQ(entity->dataOperator_.get(), &op_);
+    EXPECT_FALSE(segment.expired());
+    EXPECT_EQ(hybm_create_entity(ENTITY_ID, &entity->options_, 0), nullptr);
+    EXPECT_EQ(factory.FindEngineByPtr(entity.get()), entity);
+
+    DlHalApi::pHalMemCpyAsync = submit_;
+    hybm_destroy_entity(entity.get(), 0);
+    EXPECT_EQ(factory.FindEngineByPtr(entity.get()), nullptr);
+    EXPECT_FALSE(entity->initialized_);
+    EXPECT_EQ(entity->dataOperator_, nullptr);
+    EXPECT_TRUE(segment.expired());
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+}
+
+TEST_F(HybmHwtsSdmaEngineTest, HwtsRecoveredEntityCanBeRecreatedOnFirstAttempt)
+{
+    hybm_options options{};
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.memType = HYBM_MEM_TYPE_DEVICE;
+    options.bmDataOpType = HYBM_DOP_TYPE_SDMA;
+    options.rankCount = 2;
+    options.rankId = LOCAL_RANK;
+    options.devId = DEVICE_ID;
+    options.role = HYBM_ROLE_PEER;
+    options.maxHBMSize = options.deviceVASpace = 32UL * 1024 * 1024;
+    options.scene = HYBM_SCENE_DEFAULT;
+
+    auto &factory = MemEntityFactory::Instance();
+    auto handle = hybm_create_entity(ENTITY_ID, &options, 0);
+    auto entity = factory.FindEngineByPtr(handle);
+    ASSERT_NE(entity, nullptr);
+    InstallPeer();
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    entity->dataOperator_ = std::shared_ptr<DataOperator>(&op_, [](DataOperator *) {});
+    std::weak_ptr<MemSegment> segment = entity->hbmSegment_;
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) { return COPY_ERROR; };
+    hybm_destroy_entity(handle, 0);
+    EXPECT_EQ(hybm_create_entity(ENTITY_ID, &options, 0), nullptr);
+    EXPECT_EQ(factory.FindEngineByPtr(handle), entity);
+    EXPECT_FALSE(segment.expired());
+
+    // BM 销毁后不再持有旧句柄，恢复时只能用原 ID 直接创建。
+    DlHalApi::pHalMemCpyAsync = submit_;
+    auto replacement = hybm_create_entity(ENTITY_ID, &options, 0);
+    EXPECT_NE(replacement, nullptr);
+    EXPECT_EQ(factory.FindEngineByPtr(handle), nullptr);
+    EXPECT_TRUE(segment.expired());
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+    if (replacement != nullptr) {
+        EXPECT_EQ(hybm_create_entity(ENTITY_ID, &options, 0), replacement);
+        hybm_destroy_entity(replacement, 0);
+    }
+}
+
+TEST_F(HybmHwtsSdmaEngineTest, HwtsTimeoutDefersQueueReleaseUntilMarkerIsReadable)
+{
+    InstallPeer();
+    hybm_copy_params put{reinterpret_cast<void *>(DEVICE_GVA), reinterpret_cast<void *>(PEER_GVA), COPY_BYTES};
+    ASSERT_EQ(op_.DataCopy(put, D2D, async_), BM_OK);
+    auto &engine = *op_.sdmaHwts_;
+    auto destroy = DlAclApi::pAclrtDestroyStream;
+    auto freeMarker = DlAclApi::pAclrtFree;
+    static uint32_t destroyed;
+    static uint32_t freed;
+    destroyed = 0;
+    freed = 0;
+    DlAclApi::pAclrtDestroyStream = [](void *) {
+        ++destroyed;
+        return 0;
+    };
+    DlAclApi::pAclrtFree = [](void *) {
+        ++freed;
+        return 0;
+    };
+    DlHalApi::pHalMemCpyAsync = [](DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *) {
+        return static_cast<int>(BM_TIMEOUT);
+    };
+    EXPECT_EQ(op_.Wait(0), BM_TIMEOUT);
+    op_.UnInitialize();
+    EXPECT_EQ(destroyed, 0U);
+    EXPECT_EQ(freed, 0U);
+    EXPECT_EQ(engine.markers_, markers_);
+    EXPECT_EQ(engine.stream_, markers_);
+    EXPECT_NE(op_.Initialize(), BM_OK);
+
+    DlHalApi::pHalMemCpyAsync = submit_;
+    op_.UnInitialize();
+    op_.UnInitialize();
+    EXPECT_EQ(destroyed, 1U);
+    EXPECT_EQ(freed, 1U);
+    EXPECT_EQ(op_.Initialize(), BM_OK);
+    EXPECT_EQ(submissions_, (std::vector<uint32_t>{2U}));
+    DlAclApi::pAclrtDestroyStream = destroy;
+    DlAclApi::pAclrtFree = freeMarker;
 }
 
 TEST_F(HybmHwtsSdmaEngineTest, HwtsDirectionChangeWaitsForPreviousGroups)

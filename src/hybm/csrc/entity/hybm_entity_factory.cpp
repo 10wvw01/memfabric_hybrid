@@ -48,12 +48,15 @@ bool MemEntityFactory::RemoveEngine(hybm_entity_t entity)
     }
 
     auto id = pos->second;
-    enginesFromAddress_.erase(pos);
     auto engine = engines_.find(id);
     if (engine != engines_.end()) {
-        engine->second->UnReserveMemorySpace();
+        // 310P 仍有未确认完成的拷贝时，保留实体和地址索引，避免析构时释放内存段。
+        if (engine->second->IsReleasePending() || engine->second->UnReserveMemorySpace() != BM_OK) {
+            return false;
+        }
         engine->second->UnInitialize();
     }
+    enginesFromAddress_.erase(pos);
     engines_.erase(id);
     return true;
 }
