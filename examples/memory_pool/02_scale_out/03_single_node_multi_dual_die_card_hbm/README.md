@@ -4,10 +4,10 @@
 单机两张 Atlas 300I Duo（dev0/dev1=card0，dev2/dev3=card1）组建 4-rank HBM 大池，跨卡全对端轮转验证数据通路。
 
 ## 目标
-在单卡双 die 场景（`../../01_basic/10_single_dual_die_card_hbm_pool`）基础上扩展到跨卡拓扑，验证跨卡 peer import、P2P 映射与全对端 L2G/G2L 读写是否工作正常。
+在单卡双 die 场景（`../../01_basic/08_single_dual_die_card_hbm_pool`）基础上扩展到跨卡拓扑，验证跨卡 peer import、P2P 映射与全对端 L2G/G2L 读写是否工作正常。
 
 ## 使用能力
-- 同 [10_single_dual_die_card_hbm_pool](../../01_basic/10_single_dual_die_card_hbm_pool/README.md)
+- 同 [08_single_dual_die_card_hbm_pool](../../01_basic/08_single_dual_die_card_hbm_pool/README.md)
 
 ## 规模建议
 - world_size=4（固定，dev0/dev1=card0，dev2/dev3=card1）

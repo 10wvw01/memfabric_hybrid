@@ -17,9 +17,8 @@
 5. 01_basic/05_no_xpu_host_urma_dram_pool
 6. 01_basic/06_single_card_external_stream
 7. 01_basic/07_single_dual_die_card_dram_pool（310P 专属：单卡双 die DRAM 池（HOST_SHM），需 Atlas 300I Duo）
-7. 01_basic/07_single_dual_die_card_dram_pool（310P 专属：单卡双 die DRAM 池（HOST_SHM），需 Atlas 300I Duo）
-8. 01_basic/10_single_dual_die_card_hbm_pool（310P 专属：单卡双 die 2-rank HBM 池 host+device 侧读写闭环，需 Atlas 300I Duo）
-9. 01_basic/07_single_entity_dual_pool（310P 专属：单卡双 die HBM+DRAM 双池单实体，需 Atlas 300I Duo）
+8. 01_basic/08_single_dual_die_card_hbm_pool（310P 专属：单卡双 die 2-rank HBM 池 host+device 侧读写闭环，需 Atlas 300I Duo）
+9. 01_basic/09_single_dual_die_card_dual_pool（310P 专属：单卡双 die HBM+DRAM 双池单实体，需 Atlas 300I Duo）
 10. 02_scale_out/01_single_node_multi_device_dram
 11. 02_scale_out/02_multi_node_multi_device_dram
 12. 02_scale_out/03_single_node_multi_dual_die_card_hbm（310P 专属：单机两张双 die 卡 4-rank HBM 池跨卡轮转，需 2×Atlas 300I Duo）
