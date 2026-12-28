@@ -62,7 +62,7 @@ constexpr int32_t HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED = 507018;
 constexpr uint32_t HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR = 16; /* 监督线程连续失败上限(放弃后数据面停在背压) */
 
 /* 解析每轮时长(秒): MF_SDMA_ORCH_EPOCH_BUDGET_S 显式指定;
- * 非法/未设 → 默认 15s; 4294967295 → 永不退出的专用值(诊断模式, 会阻塞全设备同步) */
+ * 非法/未设 → 默认 1s; 4294967295 → 永不退出的专用值(诊断模式, 会阻塞全设备同步) */
 uint32_t ResolveEpochBudgetS()
 {
     const std::string &val = env::MF_SDMA_ORCH_EPOCH_BUDGET_S;
@@ -106,6 +106,14 @@ Result SdmaOrchestrator::Acquire(uint16_t devId)
         }
         refCount_++;
         return BM_OK;
+    }
+    // 上次清理失败时先回收旧流和工作区，避免覆盖仍在使用的地址。
+    if (epochStream_ != nullptr || epochResult_ != nullptr) {
+        Cleanup();
+        if (epochStream_ != nullptr || epochResult_ != nullptr) {
+            BM_LOG_ERROR("previous epoch cleanup incomplete, devId: " << devId_ << " requested: " << devId);
+            return BM_ERROR;
+        }
     }
     auto ret = InitOnce(devId);
     if (ret != BM_OK) {
@@ -776,6 +784,9 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
         BM_LOG_ERROR("sdma orch already configured, second pool unsupported, devId: " << devId_);
         return BM_INVALID_PARAM;
     }
+    if (!DestroyEpochResources()) {
+        return BM_ERROR;
+    }
     if (symSize == 0 || (symSize & (symSize - 1)) != 0) { // 2 的幂(对端段基址掩码算术依赖)
         BM_LOG_ERROR("symSize not power of two, symSize: " << symSize);
         return BM_INVALID_PARAM;
@@ -816,7 +827,7 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     epochParam_.devId = dieId_; /* CP1 内 HAL/SMMU 均用 die 号(A.3); dev0/dev1 下与 host 设备号同值 */
     epochParam_.sqId = sqId_;
     epochParam_.streamId = streamId_;
-    const uint32_t budgetS = ResolveEpochBudgetS(); /* 每轮时长(默认 15s)或永不退出的专用值(诊断) */
+    const uint32_t budgetS = ResolveEpochBudgetS(); /* 每轮时长(默认 1s)或永不退出的专用值(诊断) */
     epochParam_.epochBudgetS = budgetS;
     epochParam_.resBase = resBase; /* 本端保留区基址(v29: 三请求环/完成戳/暂存均由此定位) */
     const uint64_t wsBase = workspace_.load();
@@ -830,17 +841,8 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     epochParam_.rankCount = rankCount;
     epochParam_.producerMask = producerMask;
     epochParam_.poolBaseGva = poolBaseGva; /* v29: dstSeg → 目的 rank 的换算原点(路由复核) */
-    /* 首轮内联下发: 失败立即报错(池创建失败, 调用方可重试)——监督线程只负责后续重拉,
-     * 不得吞掉首轮失败造成池看似就绪实则无消费者的静默半死 */
-    ret = DlAclApi::AclrtCreateStream(&epochStream_);
+    ret = StartFirstEpoch();
     if (ret != BM_OK) {
-        BM_LOG_ERROR("create epoch stream failed, ret: " << ret << " devId: " << devId_);
-        return ret;
-    }
-    ret = LaunchEpoch(epochStream_);
-    if (ret != BM_OK) {
-        BM_LOG_ERROR("first epoch launch failed, ret: " << ret << " sqId: " << sqId_ << " devId: " << devId_);
-        DestroyEpochResources();
         return ret;
     }
     epochLaunched_ = true;
@@ -884,6 +886,31 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     return BM_OK;
 }
 
+Result SdmaOrchestrator::StartFirstEpoch()
+{
+    auto ret = DlAclApi::AclrtCreateStream(&epochStream_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("create epoch stream failed, ret: " << ret << " devId: " << devId_);
+        return ret;
+    }
+    if (epochParam_.epochBudgetS != HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT) {
+        void *buffer = nullptr;
+        ret = DlAclApi::AclrtMallocHost(&buffer, sizeof(HybmSdmaOrchResult));
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("allocate epoch result failed, ret: " << ret << " devId: " << devId_);
+            DestroyEpochResources();
+            return ret;
+        }
+        epochResult_ = buffer;
+    }
+    ret = LaunchEpoch(epochStream_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("first epoch launch failed, ret: " << ret << " sqId: " << sqId_ << " devId: " << devId_);
+        DestroyEpochResources();
+    }
+    return ret;
+}
+
 Result SdmaOrchestrator::LaunchEpoch(void *stream)
 {
     if (funcHandle_ == nullptr || stream == nullptr) { // 直接检查将使用的句柄与流
@@ -925,35 +952,59 @@ Result SdmaOrchestrator::LaunchEpoch(void *stream)
     return ret;
 }
 
+bool SdmaOrchestrator::WaitEpochResult(HybmSdmaOrchResult &result)
+{
+    if (stopFlag_.load()) {
+        return false;
+    }
+    // 先等本轮退出再提交回读，避免全设备同步连续等到下一轮。
+    auto ret = DlAclApi::AclrtSynchronizeStream(epochStream_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("epoch stream sync failed, ret: " << ret << " devId: " << devId_ << " sqId: " << sqId_);
+        return false; // 无法确认上一轮已退出，禁止启动第二个消费者
+    }
+    // 全局图捕获期间不允许同步拷贝，使用独立于捕获流的专用流回读。
+    for (uint32_t attempt = 0; ; ++attempt) {
+        if (stopFlag_.load()) {
+            return false;
+        }
+        ret = DlAclApi::AclrtMemcpyAsync(epochResult_, sizeof(result),
+            reinterpret_cast<const void *>(epochParam_.resultAddr), sizeof(result), ACL_MEMCPY_DEVICE_TO_HOST,
+            epochStream_);
+        if (ret == BM_OK) {
+            break;
+        }
+        if (attempt >= HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
+            BM_LOG_ERROR("submit epoch result copy failed, ret: " << ret << " devId: " << devId_
+                         << " sqId: " << sqId_ << " attempts: " << attempt + 1);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    ret = DlAclApi::AclrtSynchronizeStream(epochStream_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("sync epoch result copy failed, ret: " << ret << " devId: " << devId_ << " sqId: " << sqId_);
+        return false;
+    }
+    if (stopFlag_.load()) {
+        return false;
+    }
+    std::memcpy(&result, epochResult_, sizeof(result));
+    return true;
+}
+
 void SdmaOrchestrator::SupervisorLoop()
 {
     /* ACL 上下文为线程局部: 子线程须先绑定设备(否则 launch 报 107002 上下文无效) */
-    if (DlAclApi::AclrtSetDevice(devId_) != BM_OK) {
-        BM_LOG_ERROR("supervisor set device failed, devId: " << devId_);
+    const auto ret = DlAclApi::AclrtSetDevice(devId_);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("supervisor set device failed, ret: " << ret << " devId: " << devId_);
         return; // 放弃重拉(数据面将停在背压/超时, 日志可见)
     }
-    // 设备按单调时钟自行到期。专用流每次只有一轮任务，完成后再读结果并下发下一轮。
     uint32_t errors = 0;
     auto tEpoch = std::chrono::steady_clock::now();
-    while (!stopFlag_.load()) {
-        const auto ret = DlAclApi::AclrtSynchronizeStream(epochStream_);
-        if (stopFlag_.load()) {
-            return;
-        }
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("epoch stream sync failed, ret: " << ret << " sqId: " << sqId_);
-            return; // 无法确认上一轮已退出，禁止启动第二个消费者
-        }
-        HybmSdmaOrchResult r{};
-        if (DlAclApi::AclrtMemcpy(&r, sizeof(r), reinterpret_cast<void *>(epochParam_.resultAddr), sizeof(r),
-                                  ACL_MEMCPY_DEVICE_TO_HOST) != BM_OK) {
-            BM_LOG_ERROR("read epoch result failed, devId: " << devId_);
-            if (++errors > HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR) {
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            continue;
-        }
+    HybmSdmaOrchResult r{};
+    while (WaitEpochResult(r)) {
         const auto epochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - tEpoch).count();
         if (r.exitReason == HYBM_SDMA_ORCH_EXIT_STOP) {
@@ -1000,15 +1051,31 @@ bool SdmaOrchestrator::RelaunchEpoch()
     return false;
 }
 
-void SdmaOrchestrator::DestroyEpochResources()
+bool SdmaOrchestrator::DestroyEpochResources()
 {
-    if (epochStream_ == nullptr) {
-        return; // 幂等
+    if (epochStream_ != nullptr) {
+        const auto syncRet = DlAclApi::AclrtSynchronizeStream(epochStream_);
+        if (syncRet != BM_OK) {
+            BM_LOG_ERROR("sync epoch stream on stop failed, ret: " << syncRet << " devId: " << devId_
+                         << " sqId: " << sqId_);
+        }
+        const auto ret = DlAclApi::AclrtDestroyStream(epochStream_);
+        if (ret != BM_OK) {
+            // 流可能还在访问工作区和锁页内存，保留句柄供清理时重试。
+            BM_LOG_ERROR("destroy epoch stream failed, ret: " << ret << " devId: " << devId_ << " sqId: " << sqId_);
+            return false;
+        }
+        epochStream_ = nullptr;
     }
-    /* 同步确认 kernel 退出后销毁(停止标志已生效时 ≤1ms; 监督线程异常退出场景的兜底) */
-    (void)DlAclApi::AclrtSynchronizeStream(epochStream_);
-    (void)DlAclApi::AclrtDestroyStream(epochStream_);
-    epochStream_ = nullptr;
+    if (epochResult_ != nullptr) {
+        const auto ret = DlAclApi::AclrtFreeHost(epochResult_);
+        if (ret != BM_OK) {
+            BM_LOG_ERROR("free epoch result failed, ret: " << ret << " devId: " << devId_);
+            return false;
+        }
+        epochResult_ = nullptr;
+    }
+    return true;
 }
 
 void SdmaOrchestrator::StopEpoch()
@@ -1027,12 +1094,17 @@ void SdmaOrchestrator::StopEpoch()
     if (supervisor_.joinable()) { // 分轮模式: 停监督线程(其发现当前轮退出后见标志退出)
         supervisor_.join();
     }
-    /* 主上下文读结果区诊断(工作区为主上下文分配, D2H 无跨上下文问题) */
+    if (!DestroyEpochResources()) {
+        return;
+    }
+    // 监督线程可能在提交回读前收到停止请求，确认流已退出后再读最终状态。
     HybmSdmaOrchResult r = {};
-    (void)DlAclApi::AclrtMemcpy(&r, sizeof(r), reinterpret_cast<void *>(workspace_.load()), sizeof(r),
-                                 ACL_MEMCPY_DEVICE_TO_HOST);
-    /* epoch 流/上下文 teardown(切上下文同步销毁后还原) */
-    DestroyEpochResources();
+    const auto readRet = DlAclApi::AclrtMemcpy(&r, sizeof(r), reinterpret_cast<void *>(epochParam_.resultAddr),
+                                               sizeof(r), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (readRet != BM_OK) {
+        BM_LOG_ERROR("read stopped epoch failed, ret: " << readRet << " sqId: " << sqId_ << " devId: " << devId_);
+        return;
+    }
     if (ret != BM_OK || r.exitReason == HYBM_SDMA_ORCH_EXIT_ERROR) {
         /* 停止窗口内段可能先于编排器销毁, kernel 读段报错属预期; 其余为设备侧异常 */
         BM_LOG_ERROR("epoch stop abnormal, ret: " << ret << " mainRet: " << r.mainRet
@@ -1047,7 +1119,9 @@ void SdmaOrchestrator::StopEpoch()
 void SdmaOrchestrator::Cleanup()
 {
     StopEpoch(); // 先停监督线程与当前轮(占用 epochStream_, 必须先于流销毁)
-    DestroyEpochResources(); // 兜底(StopEpoch 早退路径下防泄漏, 幂等)
+    if (!DestroyEpochResources()) {
+        return;
+    }
     configured_ = false; // 复位(允许后续重配置)
     if (deviceSoOwned_ && launchStream_ != nullptr) {
         const std::string dst = std::string(HYBM_SDMA_ORCH_DEV_SEARCH_DIR) + "/" + deviceSoName_;

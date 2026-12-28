@@ -638,7 +638,7 @@ TEST(SdmaOrchestratorTest, DualHeaderLayoutInvariants)
     EXPECT_EQ(HYBM_SDMA_ORCH_EXIT_RUNNING, 0xFFFFFFFFu); // 运行中标记(host 轮询判据)
 }
 
-/* 用例 3b: 契约不变式(KFCKernel/type 5 不受设备侧 28s 强制结束约束; v11: 按时长分轮+主机报时) */
+/* 用例 3b: 契约不变式(KFCKernel/type 5 不受设备侧 28s 强制结束约束; 设备按单调时钟分轮) */
 TEST(SdmaOrchestratorTest, V9ResidentInvariants)
 {
     /* 参数布局锁: v29 重构(reqBase/quietBase→resBase, 尾部使用 rank/rankCount/poolBaseGva), 80B */
@@ -651,7 +651,7 @@ TEST(SdmaOrchestratorTest, V9ResidentInvariants)
     EXPECT_EQ(offsetof(HybmSdmaOrchParam, poolBaseGva), 72U); // v29 追加: 池窗口基址
     /* 永不退出的专用值: 全 F(不判报时/无循环上限, 跑到停止/错误); 与默认值 0 语义区分 */
     EXPECT_EQ(HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT, 0xFFFFFFFFu);
-    EXPECT_NE(HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT, HYBM_SDMA_ORCH_EPOCH_TIME_BUDGET_S);
+    EXPECT_EQ(HYBM_SDMA_ORCH_EPOCH_TIME_BUDGET_S, 1U);
     /* launch attr 超时: 必须 0(永不超时)——有限值到达即把任务标记为 507017 超时,
      * StopEpoch 的 sync 提前返回不等 kernel 退出; attr 缺省为默认超时 ≈6.4s 同样误杀 */
     EXPECT_EQ(HYBM_SDMA_ORCH_LAUNCH_TIMEOUT_NEVER_S, 0U);
@@ -698,29 +698,60 @@ TEST(SdmaScanConfigTest, PassesActualWorldAndRankToEpochParameters)
     }
 }
 
+TEST(SdmaOrchestratorTest, ResultAllocationFailurePreventsFirstLaunch)
+{
+    SdmaOrchestrator orch;
+    MOCKER(DlAclApi::AclrtCreateStream).expects(once()).will(invoke(+[](void **stream) {
+        *stream = stream;
+        return BM_OK;
+    }));
+    MOCKER(DlAclApi::AclrtMallocHost).expects(once()).will(returnValue(BM_ERROR));
+    MOCKER(DlAclApi::AclrtKernelArgsInit).expects(never());
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtDestroyStream).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtFreeHost).expects(never());
+    EXPECT_EQ(orch.StartFirstEpoch(), BM_ERROR);
+    EXPECT_EQ(orch.epochStream_, nullptr);
+    GlobalMockObject::verify();
+}
+
 TEST(SdmaOrchestratorTest, RelaunchAfterStreamCompletion)
 {
     SdmaOrchestrator orch;
     orch.epochStream_ = &orch;
     orch.funcHandle_ = &orch;
     HybmSdmaOrchResult result{};
-    result.exitReason = HYBM_SDMA_ORCH_EXIT_DEADLINE;
-    orch.epochParam_.resultAddr = reinterpret_cast<uint64_t>(&result);
+    result.exitReason = HYBM_SDMA_ORCH_EXIT_RUNNING;
+    orch.epochResult_ = &result;
+    orch.epochParam_.resultAddr = reinterpret_cast<uint64_t>(&orch.epochParam_);
     MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
-    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(exactly(2)).with(eq(orch.epochStream_))
-        .will(returnValue(BM_OK)).then(returnValue(BM_ERROR));
-    MOCKER(DlAclApi::AclrtMemcpy).expects(once()).will(invoke(
-        +[](void *dst, size_t, const void *src, size_t count, uint32_t kind) {
-            EXPECT_EQ(kind, ACL_MEMCPY_DEVICE_TO_HOST);
+    MOCKER(DlAclApi::AclrtMemcpy).expects(never());
+    MOCKER(DlAclApi::AclrtMemcpyAsync).expects(once())
+        .will(invoke(+[](void *dst, size_t capacity, const void *src, size_t count, uint32_t kind, void *stream) {
+            const auto *orch = static_cast<const SdmaOrchestrator *>(stream);
+            EXPECT_EQ(dst, orch->epochResult_);
+            EXPECT_EQ(capacity, sizeof(HybmSdmaOrchResult));
             EXPECT_EQ(count, sizeof(HybmSdmaOrchResult));
-            *static_cast<HybmSdmaOrchResult *>(dst) = *static_cast<const HybmSdmaOrchResult *>(src);
+            EXPECT_EQ(kind, ACL_MEMCPY_DEVICE_TO_HOST);
+            EXPECT_EQ(reinterpret_cast<uint64_t>(src), orch->epochParam_.resultAddr);
             return BM_OK;
         }));
+    // 首轮等待任务和回读，下一轮等待任务失败后不得再次回读或提交。
+    constexpr int syncCalls = 3;
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(exactly(syncCalls))
+        .will(returnValue(BM_OK))
+        .then(invoke(+[](void *stream) {
+            auto *orch = static_cast<SdmaOrchestrator *>(stream);
+            static_cast<HybmSdmaOrchResult *>(orch->epochResult_)->exitReason = HYBM_SDMA_ORCH_EXIT_DEADLINE;
+            return BM_OK;
+        }))
+        .then(returnValue(BM_ERROR));
     MOCKER(DlAclApi::AclrtKernelArgsInit).expects(once()).will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtKernelArgsAppend).expects(once()).will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtKernelArgsFinalize).expects(once()).will(returnValue(BM_OK));
     MOCKER(DlAclApi::AclrtLaunchKernelWithConfig).expects(once()).will(returnValue(BM_OK));
     orch.SupervisorLoop();
+    orch.epochResult_ = nullptr;
     orch.epochStream_ = nullptr;
     orch.funcHandle_ = nullptr;
     GlobalMockObject::verify();
@@ -731,6 +762,7 @@ TEST(SdmaOrchestratorTest, StopDuringStreamWaitPreventsRelaunch)
     SdmaOrchestrator orch;
     orch.epochStream_ = &orch;
     MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtMemcpyAsync).expects(never());
     MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(invoke(+[](void *stream) {
         static_cast<SdmaOrchestrator *>(stream)->stopFlag_ = true;
         return BM_OK;
@@ -739,6 +771,76 @@ TEST(SdmaOrchestratorTest, StopDuringStreamWaitPreventsRelaunch)
     MOCKER(DlAclApi::AclrtKernelArgsInit).expects(never());
     orch.SupervisorLoop();
     orch.epochStream_ = nullptr;
+    GlobalMockObject::verify();
+}
+
+TEST(SdmaOrchestratorTest, FailedResultSubmissionDoesNotStartAnotherConsumer)
+{
+    SdmaOrchestrator orch;
+    orch.epochStream_ = &orch;
+    MOCKER(DlAclApi::AclrtMemcpyAsync).expects(once()).will(invoke(
+        +[](void *, size_t, const void *, size_t, uint32_t, void *stream) {
+            static_cast<SdmaOrchestrator *>(stream)->stopFlag_ = true;
+            return BM_ERROR;
+        }));
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtKernelArgsInit).expects(never());
+    MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
+    orch.SupervisorLoop();
+    orch.epochStream_ = nullptr;
+    GlobalMockObject::verify();
+}
+
+TEST(SdmaOrchestratorTest, FailedResultSyncPreventsRelaunch)
+{
+    SdmaOrchestrator orch;
+    orch.epochStream_ = &orch;
+    HybmSdmaOrchResult result{};
+    orch.epochResult_ = &result;
+    constexpr int syncCalls = 2;
+    MOCKER(DlAclApi::AclrtSetDevice).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(exactly(syncCalls))
+        .will(returnValue(BM_OK)).then(returnValue(BM_ERROR));
+    MOCKER(DlAclApi::AclrtMemcpyAsync).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtKernelArgsInit).expects(never());
+    orch.SupervisorLoop();
+    orch.epochResult_ = nullptr;
+    orch.epochStream_ = nullptr;
+    GlobalMockObject::verify();
+}
+
+TEST(SdmaOrchestratorTest, EpochResultReleasedOnceAfterStreamCleanup)
+{
+    SdmaOrchestrator orch;
+    HybmSdmaOrchResult result{};
+    orch.epochStream_ = &orch;
+    orch.epochResult_ = &result;
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtDestroyStream).expects(once()).will(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtFreeHost).expects(once()).with(eq(orch.epochResult_)).will(returnValue(BM_OK));
+    orch.DestroyEpochResources();
+    orch.DestroyEpochResources();
+    EXPECT_EQ(orch.epochResult_, nullptr);
+    GlobalMockObject::verify();
+}
+
+TEST(SdmaOrchestratorTest, FailedStreamDestroyRetainsResultUntilRetry)
+{
+    SdmaOrchestrator orch;
+    HybmSdmaOrchResult result{};
+    orch.epochStream_ = &orch;
+    orch.epochResult_ = &result;
+    constexpr int attempts = 2;
+    MOCKER(DlAclApi::AclrtSynchronizeStream).expects(exactly(attempts))
+        .will(returnValue(BM_ERROR)).then(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtDestroyStream).expects(exactly(attempts))
+        .will(returnValue(BM_ERROR)).then(returnValue(BM_OK));
+    MOCKER(DlAclApi::AclrtFreeHost).expects(once()).will(returnValue(BM_OK));
+    EXPECT_FALSE(orch.DestroyEpochResources());
+    EXPECT_EQ(orch.epochStream_, &orch);
+    EXPECT_EQ(orch.epochResult_, &result);
+    EXPECT_TRUE(orch.DestroyEpochResources());
+    EXPECT_EQ(orch.epochResult_, nullptr);
     GlobalMockObject::verify();
 }
 

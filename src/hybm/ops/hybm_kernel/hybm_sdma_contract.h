@@ -48,7 +48,7 @@ struct HybmSdmaOrchParam {
     uint32_t devId;       /* host 设备号(SQE/doorbell 路径用) */
     uint32_t sqId;        /* CP 流 SQ id */
     int32_t streamId;     /* CP 流 id(SQE 的 rt_stream_id) */
-    uint32_t epochBudgetS;/* 每轮时长上限(秒); 0=默认 15s; 0xFFFFFFFF=永不退出(跑到停止/错误, 诊断用) */
+    uint32_t epochBudgetS;/* 每轮时长上限(秒); 0=默认 1s; 0xFFFFFFFF=永不退出(跑到停止/错误, 诊断用) */
     uint64_t resBase;     /* 本端保留区基址(= ownSeg + phys - RESERVED; 请求环/游标/完成戳/暂存定位原点) */
     uint64_t stopAddr;    /* 本端停止标志地址(epoch 退出) */
     uint64_t overflowAddr;/* SQE overflow 目标 */
@@ -98,7 +98,7 @@ constexpr uint32_t HYBM_SDMA_ORCH_EXIT_ERROR = 2;             /* 错误退出 */
 /* 有限轮次按设备单调时钟到期。保留旧版 Host 的报时槽及其频率，兼容已有工作区布局。 */
 constexpr uint32_t HYBM_SDMA_ORCH_HEARTBEAT_HZ = 10;  /* host 报时频率(每 100ms 一跳) */
 /* 工作区报时槽偏移(工作区布局: resultAddr 即基址, RESULT 0 / OVF 64 / STOP 128): */
-constexpr uint64_t HYBM_SDMA_ORCH_WS_HEARTBEAT_OFF = 136; /* host 心跳计数 8B(每 100ms +1, kernel 读) */
+constexpr uint64_t HYBM_SDMA_ORCH_WS_HEARTBEAT_OFF = 136; /* 兼容旧版 Host，当前 Host 不再写入心跳 */
 /* ---- 诊断逐单日志(工作区, host D2H 可读; 每封搬运记录请求原文/计算地址/SQ 游标) ----
  * 逐单定位邮件丢失类故障: 单条记录即可裁决"读到空请求(写到错误地址)/ SQE 未执行 / doorbell 异常"。
  * 开销: 每封 ~1 次缓存行维护(微秒级), 常驻。 */
@@ -121,7 +121,8 @@ struct HybmSdmaOrchDbgMail {                                  /* 单条逐单日
 };
 static_assert(sizeof(HybmSdmaOrchDbgMail) == 64, "DbgMail 尺寸漂移"); /* 布局锁 64B */
 
-constexpr uint32_t HYBM_SDMA_ORCH_EPOCH_TIME_BUDGET_S = 15;
+// 全设备同步需要等待搬运 kernel 退出，缩短默认轮次以减少图捕获期间的等待。
+constexpr uint32_t HYBM_SDMA_ORCH_EPOCH_TIME_BUDGET_S = 1U;
 constexpr uint32_t HYBM_SDMA_ORCH_EPOCH_BUDGET_RESIDENT = 0xFFFFFFFFu; /* 永不退出的专用值(不判报时, 诊断用) */
 constexpr uint32_t HYBM_SDMA_ORCH_EPOCH_CLOCK_INTERVAL = 64; /* 稀疏读取单调时钟，限制每轮实际时长 */
 

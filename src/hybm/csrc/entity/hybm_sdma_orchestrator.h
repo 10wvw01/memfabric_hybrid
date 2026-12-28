@@ -19,13 +19,13 @@
  *      (失败立即报错返回) + 监督线程启动;
  *   3. StopEpoch: 写停止标志 → 停监督线程 → kernel ≤1ms 自退 → 同步确认 → 读结果区诊断。
  *
- * 执行模型(按时长分轮运行, 2026-10-12 定案): 每轮时长默认 15s
+ * 搬运 kernel 按时长分轮运行，每轮默认 1 秒
  * (MF_SDMA_ORCH_EPOCH_BUDGET_S 可调, 4294967295=永不退出的诊断模式), kernel 到点
  * 自退后监督线程重新拉起新一轮(沿用请求环和消费游标)。
  * 为什么不一次下发跑到停止: host 侧全设备同步(torch_npu 分配显存时内部触发)会等
  * 所有流的全部任务, 流标志与独立上下文均无法豁免(CP_PROCESS_USE 流拒收本进程
  * 任务下发 507000), 永不退出的 kernel 必阻塞它(serve 实测死因 507017)。
- * 分轮运行后全设备同步最多等当前轮剩余(<15s)。launch json 为 KFCKernel(type 5),
+ * 缩短轮次可以减少全设备同步的等待。launch json 为 KFCKernel(type 5),
  * 设备侧系统监控不给该类型计时——轮超时无 28s 强制结束风险。
  *
  * 生命周期: 多池共享进程级资源, Acquire/Release 引用计数; ConfigureOrch 一次绑定
@@ -120,10 +120,12 @@ private:
     Result CheckDeploymentResult(const void *bytes, size_t size, bool allowPresent = false);
     Result CopyToSearchPath(const std::string &deviceSoName, uint64_t soSize); /* 提交设备内复制 */
     Result ValidateProducerMask(uint32_t producerMask) const;
+    Result StartFirstEpoch();
     Result LaunchEpoch(void *stream);     /* 单轮下发到指定流(首轮 ConfigureOrch 内联, 后续由监督线程) */
     void SupervisorLoop();                 /* 监督线程: 等待专用流完成，读取结果并换轮 */
+    bool WaitEpochResult(HybmSdmaOrchResult &result);
     bool RelaunchEpoch();
-    void DestroyEpochResources();          /* epoch 流 teardown(先同步确认退出再销毁; 幂等) */
+    bool DestroyEpochResources();         // 销毁失败时保留资源，供下次清理重试
     void Cleanup();                        /* 逆序清理(锁内, 归零时) */
 
     uint32_t hostPid_{0};           // CANN 迁移目录及本次设备 SO 名称使用的宿主机 PID
@@ -141,6 +143,7 @@ private:
     int32_t streamId_{0};           /* CP 流 id(SQE 的 rt_stream_id) */
     void *cpStream_{nullptr};       /* CP 流句柄(DEVICE_USE_ONLY) */
     void *launchStream_{nullptr};   /* KFC 部署通道流(init 期专用; epoch 不用——见 epochStream_) */
+    void *epochResult_{nullptr};  // 专用流异步回读使用的锁页内存，流结束前保持有效
     void *epochStream_{nullptr};    /* 搬运 kernel 提交流(普通流, 每轮任务下发于此;
                                       * 曾尝试带隔离标志建流使全设备同步看不见它, 实测装机版本无效且
                                       * 拒收任务下发, 已回退——见平台事实 2026-10-12 条目) */
