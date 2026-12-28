@@ -83,6 +83,8 @@ private:
     std::string GetShmFilePath(uint32_t rankId) const noexcept;
     std::string GetShmFilePath(uint32_t rankId, bool useHugetlbfs) const noexcept;
     Result MapLocalShm() noexcept;
+    Result GrowLocalShm(uint64_t size) noexcept;
+    void RollbackGrowth(uint64_t offset, uint64_t size) noexcept;
     bool TryMapLocalMemfdHuge() noexcept;
     Result MapImportedShm(const ShmExportInfo &im) noexcept;
     Result AddSliceMapping(uint64_t gva, void *hva, uint64_t size, bool imported, void *&registeredHva) noexcept;
@@ -102,7 +104,11 @@ private:
     std::map<uint32_t, MemSliceStatus> slices_;
     std::map<uint32_t, std::string> exportMap_;
     std::vector<ShmExportInfo> imports_;
-    std::map<uint64_t, void *> mappedGvaMem_; // GVA -> HVA registered with HAL, or nullptr
+    struct ImportedSlice {
+        void *registeredHva;
+        uint64_t size;
+    };
+    std::map<uint64_t, ImportedSlice> mappedGvaMem_;
     std::unordered_map<uint32_t, int> importedShmFds_;
     std::unordered_map<uint32_t, ImportedShmSource> importedSources_;
     int localShmFd_{-1};

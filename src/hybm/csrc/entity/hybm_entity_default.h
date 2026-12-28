@@ -12,6 +12,7 @@
 #ifndef MEM_FABRIC_HYBRID_HYBM_ENGINE_IMPL_H
 #define MEM_FABRIC_HYBRID_HYBM_ENGINE_IMPL_H
 
+#include <atomic>
 #include <map>
 #include <mutex>
 
@@ -63,6 +64,10 @@ public:
 
     int32_t Initialize(const hybm_options *options) noexcept override;
     void UnInitialize() noexcept override;
+    bool IsReleasePending() const noexcept
+    {
+        return releasePending_;
+    }
 
     int32_t ReserveMemorySpace() noexcept override;
     int32_t QueryMemorySpace(uint64_t &address) noexcept;
@@ -147,6 +152,9 @@ private:
     bool ReleaseProviderTransport();
     transport::device::UrmaProviderControlServer *GetUrmaProvider() const noexcept;
     transport::device::UrmaProviderCopyOptions ProviderCopyOptions(void *stream, uint32_t flags) const noexcept;
+    static bool UseHostShmForDualPool(const hybm_options &options) noexcept;
+    Result WaitBeforeUnmap() noexcept;
+    std::atomic<bool> releasePending_{false};
     Result InitTagManager();
     Result RetainHostMemory(const void *address, uint64_t size) noexcept;
 
@@ -159,6 +167,7 @@ private:
     int32_t ImportForLayerProtocols();
 
 private:
+    bool localDualPool_{false};
     bool initialized_{false};
     const int32_t id_;
     hybm_options options_{};

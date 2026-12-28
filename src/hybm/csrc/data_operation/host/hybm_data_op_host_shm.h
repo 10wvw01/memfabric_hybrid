@@ -23,6 +23,7 @@ public:
     explicit HostDataOpHostShm(uint32_t rankId) noexcept;
     ~HostDataOpHostShm() override;
 
+    static bool IsSupportedDirection(hybm_data_copy_direction direction) noexcept;
     Result Initialize() noexcept override;
     void UnInitialize() noexcept override;
 
@@ -60,7 +61,6 @@ private:
                                  const ExtOptions &options) noexcept;
     Result BatchCopyRegisteredAsync(void **destAddrs, void **srcAddrs, const uint64_t *counts, uint32_t batchSize,
                                     int32_t direction, const ExtOptions &options) noexcept;
-    bool IsSupportedDirection(hybm_data_copy_direction direction) const noexcept;
 
 private:
     bool inited_{false};

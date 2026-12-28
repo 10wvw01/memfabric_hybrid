@@ -114,12 +114,50 @@ Result HybmHostShmSegment::UnReserveMemorySpace() noexcept
     return BM_OK;
 }
 
+Result HybmHostShmSegment::GrowLocalShm(uint64_t size) noexcept
+{
+    const auto end = allocatedSize_ + size;
+    if (end <= options_.size) {
+        return BM_OK;
+    }
+    const bool huge = useHugetlbfs_ || useMemfd_;
+    int ret = huge ? ftruncate(localShmFd_, end) : posix_fallocate(localShmFd_, allocatedSize_, size);
+    if (ret != 0) {
+        BM_LOG_ERROR("Cannot grow shared memory rank:" << options_.rankId << " size:" << end
+                                                       << " error:" << (huge ? errno : ret));
+        return BM_ERROR;
+    }
+    auto *base = localVirtualBase_ + allocatedSize_;
+    if (mmap(base, size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, localShmFd_, allocatedSize_) == MAP_FAILED) {
+        BM_LOG_ERROR("Failed to map DRAM extension rank:" << options_.rankId << " size:" << size << " errno:" << errno);
+        RollbackGrowth(allocatedSize_, size);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
+void HybmHostShmSegment::RollbackGrowth(uint64_t offset, uint64_t size) noexcept
+{
+    if (!options_.allowShmGrowth || offset < options_.size) {
+        return;
+    }
+    if (mmap(localVirtualBase_ + offset, size, PROT_NONE, MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, -1, 0) ==
+            MAP_FAILED ||
+        ftruncate(localShmFd_, offset) != 0) {
+        BM_LOG_ERROR("Failed to reclaim DRAM extension rank:" << options_.rankId << " errno:" << errno);
+    }
+}
+
 Result HybmHostShmSegment::AllocLocalMemory(uint64_t size, std::shared_ptr<MemSlice> &slice) noexcept
 {
-    if ((size % HYBM_LARGE_PAGE_SIZE) != 0UL || size + allocatedSize_ > options_.size) {
+    const auto limit = options_.allowShmGrowth ? options_.maxSize : options_.size;
+    if (size % HYBM_LARGE_PAGE_SIZE != 0 || size > limit - allocatedSize_) {
         BM_LOG_ERROR("invalid allocate memory size : " << size << ", now used " << allocatedSize_ << " of "
-                                                       << options_.size);
+                                                       << limit);
         return BM_INVALID_PARAM;
+    }
+    if (GrowLocalShm(size) != BM_OK) {
+        return BM_ERROR;
     }
     void *sliceAddr = localVirtualBase_ + allocatedSize_;
     auto gva = reinterpret_cast<uint64_t>(globalVirtualAddress_ + options_.maxSize * options_.rankId + allocatedSize_);
@@ -129,6 +167,7 @@ Result HybmHostShmSegment::AllocLocalMemory(uint64_t size, std::shared_ptr<MemSl
     auto ret = AddSliceMapping(gva, sliceAddr, size, false, registeredHva);
     if (ret != BM_OK) {
         BM_LOG_ERROR("AddVaInfo failed for slice(idx:" << slice->index_ << "), ret:" << ret);
+        RollbackGrowth(allocatedSize_, size);
         slice = nullptr;
         return ret;
     }
@@ -226,8 +265,8 @@ Result HybmHostShmSegment::Mmap() noexcept
 
 Result HybmHostShmSegment::Unmap() noexcept
 {
-    for (const auto &[gva, registeredHva] : mappedGvaMem_) {
-        UnregisterHost(registeredHva);
+    for (const auto &[gva, mapping] : mappedGvaMem_) {
+        UnregisterHost(mapping.registeredHva);
         HybmVaManager::GetInstance().RemoveOneVaInfo(gva);
     }
     mappedGvaMem_.clear();
@@ -257,17 +296,15 @@ bool HybmHostShmSegment::MemoryInRange(const void *begin, uint64_t size) const n
 bool HybmHostShmSegment::IsLocalRange(const void *begin, uint64_t size) const noexcept
 {
     return !(begin < localVirtualBase_ ||
-             reinterpret_cast<const uint8_t *>(begin) + size > localVirtualBase_ + options_.size);
+             reinterpret_cast<const uint8_t *>(begin) + size > localVirtualBase_ + options_.maxSize);
 }
 
 void HybmHostShmSegment::FreeMemory() noexcept
 {
     (void)Unmap();
     for (const auto &[index, status] : slices_) {
-        if (status.handle != nullptr) {
-            UnregisterHost(status.handle);
-            HybmVaManager::GetInstance().RemoveOneVaInfo(status.slice->gva_);
-        }
+        UnregisterHost(status.handle);
+        HybmVaManager::GetInstance().RemoveOneVaInfo(status.slice->gva_);
     }
     slices_.clear();
     exportMap_.clear();
@@ -340,6 +377,12 @@ Result HybmHostShmSegment::ReleaseSliceMemory(const std::shared_ptr<MemSlice> &s
     }
     UnregisterHost(pos->second.handle);
     HybmVaManager::GetInstance().RemoveOneVaInfo(slice->vAddress_, HVM_HVA);
+    auto offset = slice->vAddress_ - reinterpret_cast<uint64_t>(localVirtualBase_);
+    if (options_.allowShmGrowth && offset < allocatedSize_ && slice->size_ == allocatedSize_ - offset) {
+        allocatedSize_ = offset;
+        RollbackGrowth(offset, slice->size_);
+    }
+    exportMap_.erase(slice->index_);
     slices_.erase(pos);
     return BM_OK;
 }
@@ -537,8 +580,19 @@ Result HybmHostShmSegment::MapImportedShm(const ShmExportInfo &im) noexcept
     auto rankId = im.rankId;
     auto remoteGva =
         reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * im.rankId + im.mappingOffset;
-    if (mappedGvaMem_.find(remoteGva) != mappedGvaMem_.end()) {
+    if (rankId >= options_.rankCnt || im.mappingOffset > options_.maxSize ||
+        im.size > options_.maxSize - im.mappingOffset) {
+        BM_LOG_ERROR("Invalid shared DRAM range, rank:" << rankId << " offset:" << im.mappingOffset);
+        return BM_INVALID_PARAM;
+    }
+    auto next = mappedGvaMem_.lower_bound(remoteGva);
+    if (next != mappedGvaMem_.end() && next->first == remoteGva && next->second.size == im.size) {
         return BM_OK;
+    }
+    if ((next != mappedGvaMem_.end() && next->first < remoteGva + im.size) ||
+        (next != mappedGvaMem_.begin() && std::prev(next)->first + std::prev(next)->second.size > remoteGva)) {
+        BM_LOG_ERROR("Overlapping shared DRAM slice, rank:" << rankId << " offset:" << im.mappingOffset);
+        return BM_INVALID_PARAM;
     }
     int fd = OpenImportedShmFd(rankId);
     if (fd < 0) {
@@ -571,7 +625,7 @@ Result HybmHostShmSegment::MapImportedShm(const ShmExportInfo &im) noexcept
         BM_LOG_ERROR("AddVaInfo failed for rank " << rankId);
         return ret;
     }
-    mappedGvaMem_.emplace(remoteGva, registeredHva);
+    mappedGvaMem_.emplace(remoteGva, ImportedSlice{registeredHva, im.size});
     return BM_OK;
 }
 
@@ -580,7 +634,7 @@ Result HybmHostShmSegment::RemapRemoteAsReserved(uint32_t rankId) noexcept
     auto gvaBase = reinterpret_cast<uint64_t>(globalVirtualAddress_) + options_.maxSize * rankId;
     auto it = mappedGvaMem_.lower_bound(gvaBase);
     while (it != mappedGvaMem_.end() && it->first < gvaBase + options_.maxSize) {
-        UnregisterHost(it->second);
+        UnregisterHost(it->second.registeredHva);
         HybmVaManager::GetInstance().RemoveOneVaInfo(it->first);
         it = mappedGvaMem_.erase(it);
     }

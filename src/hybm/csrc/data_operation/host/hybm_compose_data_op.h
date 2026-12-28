@@ -24,9 +24,13 @@
 
 namespace ock {
 namespace mf {
+// 仅用于同机 BM 单实体双池的内部路由，外部仍传入一个数据操作类型。
+constexpr auto DUAL_POOL_OPS = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_SDMA | HYBM_DOP_TYPE_HOST_SHM);
+
 class HostComposeDataOp : public DataOperator {
 public:
-    HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm, HybmEntityTagInfoPtr tag) noexcept;
+    HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm,
+                      HybmEntityTagInfoPtr tag, bool localDualPool = false) noexcept;
     ~HostComposeDataOp() noexcept override;
 
     Result Initialize() noexcept override;
@@ -40,6 +44,11 @@ public:
                          const ExtOptions &options) noexcept override;
     void CacheRankProtocols(uint32_t rankId, const std::vector<uint32_t> &protocols) override;
     Result Wait(int32_t waitId) noexcept override;
+    Result WaitBeforeUnmap() noexcept override
+    {
+        return sdmaDataOperator_ ? sdmaDataOperator_->WaitBeforeUnmap() : BM_OK;
+    }
+
     void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept override
     {
         return;
@@ -58,6 +67,7 @@ private:
     static_assert(HYBM_DOP_TYPE_BUTT <= 512, "sparse operator lookup array is too large");
 
     using DataOperators = std::vector<std::pair<hybm_data_op_type, DataOperatorPtr>>;
+    DataOperatorPtr ResolveDualPoolOperator(hybm_data_copy_direction &direction) const noexcept;
     DataOperators GetPrioritedDataOperators(const ExtOptions &options) noexcept;
     DataOperatorPtr FindOperatorByType(hybm_data_op_type opType) const noexcept;
     bool AllSupportSdma(const ExtOptions &options) noexcept;
@@ -67,6 +77,7 @@ private:
 
 private:
     const hybm_options options_;
+    const bool localDualPool_;
     const transport::TransManagerPtr transport_;
     HybmEntityTagInfoPtr entityTagInfo_;
     DataOperatorPtr sdmaDataOperator_;

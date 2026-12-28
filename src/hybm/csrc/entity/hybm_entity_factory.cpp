@@ -17,7 +17,6 @@ namespace mf {
 MemEntityFactory::~MemEntityFactory()
 {
     for (const auto &engine : engines_) {
-        engine.second->UnReserveMemorySpace();
         engine.second->UnInitialize();
     }
     engines_.clear();
@@ -48,12 +47,12 @@ bool MemEntityFactory::RemoveEngine(hybm_entity_t entity)
     }
 
     auto id = pos->second;
-    enginesFromAddress_.erase(pos);
     auto engine = engines_.find(id);
-    if (engine != engines_.end()) {
-        engine->second->UnReserveMemorySpace();
-        engine->second->UnInitialize();
+    // 销毁入口已尝试释放资源。仍有任务未完成时保留两个索引，供后续清理。
+    if (engine != engines_.end() && engine->second->IsReleasePending()) {
+        return false;
     }
+    enginesFromAddress_.erase(pos);
     engines_.erase(id);
     return true;
 }
