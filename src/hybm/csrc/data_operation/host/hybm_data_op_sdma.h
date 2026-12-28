@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include "mf_rwlock.h"
 #include "hybm_data_op_aiv_direct_sdma.h"
+#include <optional>
+#include "hybm_hwts_sdma_engine.h"
 #include "hybm_data_operator.h"
 #include "hybm_stream.h"
 #include "hybm_rbtree_range_pool.h"
@@ -33,7 +35,8 @@ class AicpuSdmaEngine;
 
 class HostDataOpSDMA : public DataOperator {
 public:
-    explicit HostDataOpSDMA() noexcept;
+    HostDataOpSDMA() noexcept = default;
+    explicit HostDataOpSDMA(uint32_t rankId) noexcept;
     ~HostDataOpSDMA() override;
 
     Result Initialize() noexcept override;
@@ -45,6 +48,11 @@ public:
                          const ExtOptions &options) noexcept override;
     Result BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                          const ExtOptions &options) noexcept override;
+    Result WaitBeforeUnmap() noexcept override
+    {
+        return sdmaHwts_ ? sdmaHwts_->Wait() : BM_OK;
+    }
+
     Result Wait(int32_t waitId) noexcept override;
 
     void TransformVa(void *&src, void *&dst, hybm_data_copy_direction direction) noexcept override;
@@ -88,6 +96,7 @@ private:
 
 private:
     HostAivDirectSdma aivDirectSdma_;
+    std::optional<HwtsSdmaEngine> sdmaHwts_;
     bool inited_ = false;
 
     void *paramSpace_ = nullptr;
