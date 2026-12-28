@@ -16,6 +16,7 @@
 #include <map>
 #include <unordered_map>
 
+#include "hybm_device_topology.h"
 #include "smem_logger.h"
 
 namespace ock {
@@ -38,24 +39,13 @@ Result PublishTopologyRecord(StorePtr &store, uint32_t rankId, uint32_t devId, c
     return SM_OK;
 }
 
-Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, uint32_t rankSize, int64_t timeoutMs,
-                             const std::string &logTag)
+static Result GatherTopologyRecords(StorePtr &store, uint32_t rankId, uint32_t rankSize, int64_t timeoutMs,
+                                    const std::string &logTag, std::unordered_map<std::string, std::string> &topoMap)
 {
-    if (rankSize <= 1U) {
-        return SM_OK;
-    }
-
-    auto ret = PublishTopologyRecord(store, rankId, devId, logTag);
-    if (ret != SM_OK) {
-        return ret;
-    }
-
-    /* gather all ranks' topology records */
-    std::unordered_map<std::string, std::string> topoMap;
     auto gatherStart = std::chrono::steady_clock::now();
-    while (true) {
+    while (topoMap.size() < rankSize) {
         topoMap.clear();
-        ret = store->PrefixGet(TOPO_PREFIX, topoMap);
+        auto ret = store->PrefixGet(TOPO_PREFIX, topoMap);
         if (ret != 0) {
             SM_LOG_ERROR("[" << logTag << "] PrefixGet topology failed, ret:" << ret << " rank:" << rankId);
             return SM_ERROR;
@@ -74,8 +64,28 @@ Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, u
         usleep(100 * 1000);
     }
 
-    /* parse records */
-    std::vector<std::pair<uint32_t, uint32_t>> rankTopos;
+    return SM_OK;
+}
+
+Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, uint32_t rankSize, int64_t timeoutMs,
+                             const std::string &logTag, bool requireDiePairs)
+{
+    if (rankSize <= 1U) {
+        return SM_OK;
+    }
+
+    auto ret = PublishTopologyRecord(store, rankId, devId, logTag);
+    if (ret != SM_OK) {
+        return ret;
+    }
+
+    std::unordered_map<std::string, std::string> topoMap;
+    ret = GatherTopologyRecords(store, rankId, rankSize, timeoutMs, logTag, topoMap);
+    if (ret != SM_OK) {
+        return ret;
+    }
+
+    std::map<uint32_t, uint32_t> rankTopos;
     for (const auto &kv : topoMap) {
         uint32_t r = 0;
         uint32_t d = 0;
@@ -83,7 +93,7 @@ Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, u
             SM_LOG_ERROR("[" << logTag << "] parse topology record failed:" << kv.first << " val:" << kv.second);
             continue;
         }
-        rankTopos.emplace_back(r, d);
+        rankTopos.emplace(r, d);
     }
     if (rankTopos.size() < rankSize) {
         SM_LOG_ERROR("[" << logTag << "] topology records incomplete:" << rankTopos.size() << "/" << rankSize
@@ -91,12 +101,18 @@ Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, u
         return SM_ERROR;
     }
 
+    if (requireDiePairs && !mf::IsValidDiePairTopology(rankSize, rankTopos)) {
+        SM_LOG_ERROR("[" << logTag << "] expected two distinct dies per card, rank:" << rankId
+                         << " worldSize:" << rankSize << " local device:" << devId);
+        return SM_INVALID_PARAM;
+    }
+
     /* check P2P slot budget: count cross-card inbound slots per card.
      * For card C with r ranks, each rank imports from (totalRanks - r) ranks on
      * other cards, so inbound slots = r * (totalRanks - r). O(n) via bucketing. */
     std::map<uint32_t, uint32_t> ranksPerCard;
     for (const auto &topo : rankTopos) {
-        ranksPerCard[topo.second / 2U]++;
+        ranksPerCard[mf::PhysicalCardId(topo.second)]++;
     }
 
     bool feasible = true;

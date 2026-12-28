@@ -36,10 +36,11 @@ Result PublishTopologyRecord(StorePtr &store, uint32_t rankId, uint32_t devId, c
  * @param rankSize   total rank count
  * @param timeoutMs  gather timeout in milliseconds
  * @param logTag     prefix for log messages (e.g. "BM" or "TRANS")
- * @return SM_OK on success, SM_NO_RESOURCES if P2P slots exceeded, SM_ERROR on failure
+ * @param requireDiePairs BM device pools require complete physical cards for two or four ranks
+ * @return SM_OK on success, SM_NO_RESOURCES if P2P slots exceeded, SM_INVALID_PARAM for unpaired devices
  */
 Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, uint32_t rankSize, int64_t timeoutMs,
-                             const std::string &logTag);
+                             const std::string &logTag, bool requireDiePairs = false);
 
 } // namespace smem
 } // namespace ock

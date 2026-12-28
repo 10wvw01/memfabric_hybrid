@@ -20,6 +20,7 @@
 #include "hybm_data_op.h"
 #include "hybm.h"
 #include "topology_preflight.h"
+#include "hybm_device_topology.h"
 #include "mf_env_define.h"
 #include "hybm_ptracer.h"
 #include "mf_env_util.h"
@@ -414,7 +415,13 @@ Result SmemBmEntry::TopologyPreflight()
     }
 
     const int64_t timeoutMs = static_cast<int64_t>(options_.controlOperationTimeout) * 1000;
-    return CheckTopologyP2PSlots(_configStore, options_.rank, coreOptions_.devId, options_.rankSize, timeoutMs, "BM");
+    const auto physicalId = mf::HybmGetPhysicalDeviceId();
+    if (physicalId < 0) {
+        SM_LOG_ERROR("BM physical device unavailable, rank:" << options_.rank << " deviceId:" << coreOptions_.devId);
+        return SM_ERROR;
+    }
+    return CheckTopologyP2PSlots(_configStore, options_.rank, physicalId, options_.rankSize, timeoutMs, "BM",
+                                 mf::RequiresDiePairs(options_.rankSize));
 }
 
 Result SmemBmEntry::ExtendLocalMem(smem_bm_mem_type memType, uint64_t size)

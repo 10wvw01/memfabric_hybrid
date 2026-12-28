@@ -208,6 +208,7 @@ protected:
     // GVA base of the reserved region, set by each segment in ReserveMemorySpace(); FindRemoteRankByVa uses it
     uint8_t *globalVirtualAddress_{nullptr};
 
+    friend int32_t HybmGetPhysicalDeviceId() noexcept;
     static bool deviceInfoReady_;
     static int deviceId_;
     static int logicDeviceId_;
