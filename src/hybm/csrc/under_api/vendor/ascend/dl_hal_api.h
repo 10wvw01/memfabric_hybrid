@@ -21,6 +21,10 @@
 
 namespace ock {
 namespace mf {
+using HalSqMemGetFunc = int (*)(uint32_t, halSqMemGetInput *, halSqMemGetOutput *);
+using HalSqMsgSendFunc = int (*)(uint32_t, halSqMsgInfo *);
+using HalMemCpyAsyncFunc = DVresult (*)(DVdeviceptr, size_t, DVdeviceptr, size_t, uint64_t *);
+using HalMemCpyAsyncWaitFinishFunc = DVresult (*)(uint64_t);
 using halSqTaskSendFunc = int (*)(uint32_t, halTaskSendInfo *);
 using halCqReportRecvFunc = int (*)(uint32_t, halReportRecvInfo *);
 using halSqCqAllocateFunc = int (*)(uint32_t, halSqCqInputInfo *, halSqCqOutputInfo *);
@@ -66,6 +70,15 @@ public:
     static void CleanupLibrary();
     static void CleanupHalApi();
     static Result DcmiGetAffinityCpuInfo(int32_t deviceId, std::string &cpuList);
+
+    static bool HasHwtsQueue() noexcept
+    {
+        return pHalSqMemGet != nullptr && pHalSqMsgSend != nullptr;
+    }
+    // 预留阶段槽位不足允许换流，发送阶段的错误不能重试。
+    static constexpr int HWTS_NO_SLOTS = 15; // DRV_ERROR_OUT_OF_CMD_SLOT
+    static Result HalSqMemGet(uint32_t deviceId, halSqMemGetInput &in, halSqMemGetOutput &out) noexcept;
+    static Result HalSqMsgSend(uint32_t deviceId, halSqMsgInfo &send) noexcept;
 
     static inline int HalSqTaskSend(uint32_t devId, struct halTaskSendInfo *info)
     {
@@ -311,6 +324,14 @@ public:
         return pHalMemFree(pp);
     }
 
+    static bool HasAsyncMemcpy() noexcept
+    {
+        return pHalMemCpyAsync != nullptr && pHalMemCpyAsyncWaitFinish != nullptr;
+    }
+
+    static Result HalMemCpyAsync(DVdeviceptr dst, DVdeviceptr src, size_t size, uint64_t &copyFd) noexcept;
+    static Result HalMemCpyAsyncWaitFinish(uint64_t copyFd) noexcept;
+
     static inline int DrvMemGetAttribute(DVdeviceptr vptr, struct DVattribute *attr)
     {
         if (pDrvMemGetAttribute == nullptr) {
@@ -358,6 +379,8 @@ private:
     static dcmiInitFunc pDcmiInit;
     static dcmiGetAffinityCpuInfoFunc pDcmiGetAffinityCpuInfo;
 
+    static HalSqMemGetFunc pHalSqMemGet;
+    static HalSqMsgSendFunc pHalSqMsgSend;
     static halSqTaskSendFunc pHalSqTaskSend;
     static halCqReportRecvFunc pHalCqReportRecv;
     static halSqCqAllocateFunc pHalSqCqAllocate;
@@ -389,6 +412,8 @@ private:
     static halMemGetAllocationGranularityFunc pHalMemGetAllocationGranularity;
     static halMemAllocFunc pHalMemAlloc;
     static halMemFreeFunc pHalMemFree;
+    static HalMemCpyAsyncFunc pHalMemCpyAsync;
+    static HalMemCpyAsyncWaitFinishFunc pHalMemCpyAsyncWaitFinish;
     static halMemRetainAllocationHandleFunc pHalMemRetainAllocationHandle;
     static drvMemGetAttributeFunc pDrvMemGetAttribute;
     static dcmiGetUrmaDeviceCntFunc pDcmiGetUrmaDeviceCnt;
