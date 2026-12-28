@@ -11,9 +11,9 @@
  */
 
 /*
- * 07 实机端到端验收: 310P 单卡双 die(dev0/dev1) 2-rank HBM/DRAM 分池验证
- * 每个进程只创建并 Join 一个池，分别验证 HBM 的 H2G/G2H/G2G 和 DRAM 的 H2GH/GH2H。
- * 用法: ./07_310p_die_pair_pool <hbm|dram> <0|1>
+ * 07 实机端到端验收: 310P 单卡双 die(dev0/dev1) 2-rank HBM/DRAM 分池和单实体双池验证
+ * 每个进程只创建并 Join 一个实体，分别验证 HBM 的 H2G/G2H/G2G 和 DRAM 的 H2GH/GH2H。
+ * 用法: ./07_310p_die_pair_pool <hbm|dram|dual> <0|1>
  */
 #include <cstdio>
 #include <cstring>
@@ -120,17 +120,17 @@ static uint64_t CheckPattern(const uint64_t *actual, uint64_t tag, int sourceRan
     return mismatch;
 }
 
-static smem_bm_t CreateAndJoinPool(bool hbm, void **own, void **peer)
+static smem_bm_t CreateAndJoinPool(bool hbm, bool dual, void **own, void **peer)
 {
     smem_bm_create_option_t option{};
+    option.dataOpType = hbm ? SMEMB_DATA_OP_SDMA : SMEMB_DATA_OP_HOST_SHM;
     if (hbm) {
         option.maxHbmSize = HBM_POOL_SIZE;
         option.localHBMSize = HBM_POOL_SIZE;
-        option.dataOpType = SMEMB_DATA_OP_SDMA;
-    } else {
+    }
+    if (!hbm || dual) {
         option.maxDramSize = DRAM_POOL_SIZE;
         option.localDRAMSize = DRAM_POOL_SIZE;
-        option.dataOpType = SMEMB_DATA_OP_HOST_SHM;
     }
     smem_bm_t pool = smem_bm_create2(hbm ? 0 : 1, &option);
     if (pool == nullptr) {
@@ -187,7 +187,8 @@ static void RunHbmPhaseB(smem_bm_t pool, void *own, void *peer)
     void *tail = static_cast<char *>(own) + TEST_LEN;
     params.src = peer;
     params.dest = tail;
-    Step("G2G peer->own(tail)", smem_bm_copy(pool, &params, SMEMB_COPY_G2G, 0));
+    Step("G2G peer->own(tail)", smem_bm_copy(pool, &params, SMEMB_COPY_G2G, ASYNC_COPY_FLAG));
+    Step("wait for G2G", smem_bm_wait(pool));
     params.src = tail;
     params.dest = host;
     Step("G2H read own tail", smem_bm_copy(pool, &params, SMEMB_COPY_G2H, 0));
@@ -222,17 +223,53 @@ static void RunDramPhase(smem_bm_t pool, void *own, void *peer)
     }
 }
 
+static void RunDualPhase(smem_bm_t pool, void *ownHbm)
+{
+    auto *own = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(g_rank));
+    auto *peer = smem_bm_ptr_by_mem_type(pool, SMEM_MEM_TYPE_HOST, static_cast<uint16_t>(1 - g_rank));
+    if (!own || !peer) {
+        exit(1);
+    }
+    RunDramPhase(pool, own, peer);
+    auto *device = static_cast<char *>(ownHbm) + 2 * TEST_LEN;
+    auto *host = static_cast<char *>(peer);
+    void *sources[] = {host, host + TEST_LEN / 2};
+    void *destinations[] = {device, device + TEST_LEN / 2};
+    uint64_t sizes[] = {TEST_LEN / 2, TEST_LEN / 2};
+    smem_batch_copy_params_t batch{sources, destinations, sizes, 2, nullptr};
+    Step("peer DRAM to own HBM", smem_bm_copy_batch(pool, &batch, SMEMB_COPY_G2G, 0));
+    smem_copy_params_t copy{device, host + TEST_LEN, TEST_LEN, nullptr};
+    Step("own HBM to peer DRAM", smem_bm_copy(pool, &copy, SMEMB_COPY_G2G, 0));
+    auto *data = static_cast<uint64_t *>(calloc(1, TEST_LEN));
+    if (!data) {
+        exit(1);
+    }
+    smem_copy_params_t read{host + TEST_LEN, data, TEST_LEN, nullptr};
+    Step("read peer DRAM", smem_bm_copy(pool, &read, SMEMB_COPY_GH2H, 0));
+    auto mismatch = CheckPattern(data, TAG_DRAM, g_rank);
+    free(data);
+    printf("[r%d] PhaseD DRAM -> HBM -> DRAM mismatch=%llu\n", g_rank, static_cast<unsigned long long>(mismatch));
+    if (mismatch != 0) {
+        exit(1);
+    }
+}
+
 int main(int argc, char *argv[])
 {
-    if (argc != 3 || (strcmp(argv[1], "hbm") != 0 && strcmp(argv[1], "dram") != 0) ||
+    if (argc != 3 ||
+        (strcmp(argv[1], "hbm") != 0 && strcmp(argv[1], "dram") != 0 && strcmp(argv[1], "dual") != 0) ||
         (strcmp(argv[2], "0") != 0 && strcmp(argv[2], "1") != 0)) {
-        printf("usage: %s <hbm|dram> <0|1>\n", argv[0]);
+        printf("usage: %s <hbm|dram|dual> <0|1>\n", argv[0]);
         return 1;
     }
-    const bool hbm = strcmp(argv[1], "hbm") == 0;
+    const bool dual = strcmp(argv[1], "dual") == 0;
+    const bool hbm = dual || strcmp(argv[1], "hbm") == 0;
     g_rank = atoi(argv[2]);
-    g_workDir = hbm ? WORK_DIR_HBM : WORK_DIR_DRAM;
-    PrepareWorkDir();
+    g_workDir = getenv("MF_07_WORK_DIR");
+    if (g_workDir == nullptr) {
+        g_workDir = hbm ? WORK_DIR_HBM : WORK_DIR_DRAM;
+        PrepareWorkDir();
+    }
 
     Step("smem_init", smem_init(0));
     smem_bm_config_t cfg;
@@ -244,17 +281,22 @@ int main(int argc, char *argv[])
 
     void *own = nullptr;
     void *peer = nullptr;
-    smem_bm_t pool = CreateAndJoinPool(hbm, &own, &peer);
+    smem_bm_t pool = CreateAndJoinPool(hbm, dual, &own, &peer);
     if (pool == nullptr) {
         return 1;
     }
     if (hbm) {
         RunHbmPhaseA(pool, own, peer);
         RunHbmPhaseB(pool, own, peer);
+        if (dual) {
+            RunDualPhase(pool, own);
+        }
     } else {
         RunDramPhase(pool, own, peer);
     }
 
+    WriteDone("finished");
+    WaitPeerDone("finished");
     smem_bm_destroy(pool);
     Step(hbm ? "smem_bm_destroy(HBM)" : "smem_bm_destroy(DRAM)", 0);
     smem_bm_uninit(0);

@@ -5,7 +5,7 @@
 
 与 06/03 号示例不同点:
 - 仅适用于 Atlas 300I Duo(Ascend310P3), HBM 池走 310P 专用 HAL VMM 链路
-  (HAL物理内存与64位共享句柄、本端导入和映射，aclrtMemcpyAsync D2D搬运)
+  (HAL物理内存与64位共享句柄、本端导入和映射，Host 发起 HWTS SDMA 设备间搬运)
 - world_size=2 固定映射 dev0/dev1(同一张卡的两个 die)
 - 分别运行 hbm 和 dram 两个独立进程组，每个进程只创建并 Join 一个池
 """
