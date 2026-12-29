@@ -883,7 +883,7 @@ Result HybmVmmBasedSegment::Mmap() noexcept
                                                          static_cast<uint32_t>(im.devicePhyId), p2pStatus);
             if (p2pRet != BM_OK) {
                 BM_LOG_ERROR("query P2P status failed, rank=" << im.rankId << " remote_dev=" << im.devicePhyId
-                                                               << " local_dev=" << devicePhyId_ << " ret=" << p2pRet);
+                                                              << " local_dev=" << devicePhyId_ << " ret=" << p2pRet);
                 if (options_.enable56BitsGva) {
                     ReleaseMmapLva(lva);
                 }
@@ -922,7 +922,6 @@ Result HybmVmmBasedSegment::Mmap() noexcept
             ret = DlHalApi::HalMemMap(reinterpret_cast<void *>(lva), im.size, 0,
                                       reinterpret_cast<drv_mem_handle_t *>(mapHandle), 0);
         }
-
 
         if (ret != BM_OK) {
             BM_LOG_ERROR("MapMem failed:" << ret << " gva:" << VaToStr(im.gva) << " va:" << VaToStr(lva)

@@ -181,9 +181,6 @@ protected:
         MOCKER_CPP(&AscendApiImpl::UnmapMem, ock::mf::Result(*)(AscendApiImpl *, void *)).expects(never());
         MOCKER_CPP(&AscendApiImpl::MemSetAccess, ock::mf::Result(*)(AscendApiImpl *, void *, size_t, void *, size_t))
             .expects(never());
-        MOCKER_CPP(&AscendApiImpl::MemImportFromShareableHandle,
-                   ock::mf::Result(*)(AscendApiImpl *, uint64_t, int32_t, void **))
-            .expects(never());
         MOCKER_CPP(&AscendApiImpl::MemExportToShareableHandle,
                    ock::mf::Result(*)(AscendApiImpl *, void *, uint32_t, uint64_t, uint64_t *))
             .expects(never());

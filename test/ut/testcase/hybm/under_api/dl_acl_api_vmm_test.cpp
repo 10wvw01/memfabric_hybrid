@@ -66,7 +66,6 @@ TEST(AscendApiVmmTest, UnloadedVmmWrappersReturnUnload)
                                              static_cast<uint32_t>(aclrtMemHandleType::ACL_MEM_HANDLE_TYPE_NONE),
                                              ACL_RT_VMM_EXPORT_FLAG_DISABLE_PID_VALIDATION, &shareableHandle),
               BM_UNDER_API_UNLOAD);
-    EXPECT_EQ(api.MemImportFromShareableHandle(shareableHandle, 0, &handle), BM_UNDER_API_UNLOAD);
 }
 
 TEST(AscendApiVmmTest, UnloadedPeerAndDeviceIdWrappersReturnUnload)

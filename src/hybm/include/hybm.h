@@ -110,14 +110,6 @@ const char *hybm_get_error_string(int32_t errCode);
 int32_t hybm_get_soc_type(void);
 
 /**
- * @brief Get device physical chip id
- *
- * @param deviceId        [in] device id
- * @return chip id >= 0 on success, < 0 on failure
- */
-int32_t hybm_get_phy_chip_id(uint32_t deviceId);
-
-/**
  * @brief Enable P2P access to a peer device (bidirectional)
  *
  * @param localDeviceId   [in] local device id
