@@ -4,19 +4,19 @@
 
 ### 9. 310P设备发起SDMA协同（AICore×AICPU）
 
-原有 `smem_shm_init` 保持 1.5 的初始化行为。310P 设备发起的 SDMA 通过 `smem_shm_init_ex` 显式启用。初始化时部署编排 kernel，建池时启动消费请求的 AICPU 任务。AICore 提交请求，AICPU 下发 SDMA。
+SHMEM 统一调用 `smem_shm_init`。在 310P 上，将 `config.sdmaProducerMask` 设置为有效的非零值即可启用设备侧 SDMA。初始化时部署编排 kernel，建池时启动消费请求的 AICPU 任务。AICore 提交请求，AICPU 下发 SDMA。
 
 #### 在初始化时选择 SDMA
 
 ```c
 smem_shm_config_t config;
-smem_shm_sdma_config_t sdma = {sizeof(smem_shm_sdma_config_t), 0x00FF};
 int32_t ret = smem_shm_config_init(&config);
 if (ret != 0) {
     return ret;
 }
 config.startConfigStoreServer = (rank == 0);
-ret = smem_shm_init_ex(url, worldSize, rank, deviceId, &config, &sdma);
+config.sdmaProducerMask = 0x00FF;
+ret = smem_shm_init(url, worldSize, rank, deviceId, &config);
 if (ret != 0) {
     return ret;
 }
@@ -25,9 +25,11 @@ smem_shm_t pool = smem_shm_create(0, worldSize, rank, 32ULL << 20, SMEMS_DATA_OP
 ```
 
 使用前检查 `pool` 和 `smem_shm_sdma_get_workspace(pool)` 均非空。完整的资源释放过程见示例 08。
-扩展配置传入 `NULL` 时与旧入口等价。显式请求 SDMA 时，非 310P 设备、禁用协同或缺少部署产物均返回错误。
-`producerMask` 的位 0～7 对应 AI Core，位 8～14 对应 Vector，位 15 保留。允许值为 `0x7FFF` 的非零子集，同一初始化周期内保持不变。
-Python 使用 `ShmConfig.enable_sdma = True` 启用，默认关闭。`sdma_producer_mask` 默认值为 `0x00FF`。
+`smem_shm_config_init` 将 `sdmaProducerMask` 初始化为 0，默认关闭设备侧 SDMA。显式请求 SDMA 时，非 310P 设备、禁用协同或缺少部署产物均返回错误。
+`sdmaProducerMask` 的位 0～7 对应 AI Core，位 8～14 对应 Vector，位 15 保留。启用时允许的值为 `0x7FFF` 的非零子集，同一初始化周期内保持不变。
+Python 的 `ShmConfig` 同样默认关闭设备侧 SDMA。设置 `config.sdma_producer_mask = 0x00FF` 允许逻辑 block 0～7 提交请求。
+
+从旧版迁移时，请调用 `smem_shm_config_init` 后按字段名赋值。新增字段位于 `startConfigStoreServer` 和 `flags` 之间，按位置初始化的代码需要在 `flags` 前补入掩码。手工填充旧结构体的调用方需要使用新头文件重新编译并初始化该字段。
 
 #### smem_shm_query_support_data_operation
 

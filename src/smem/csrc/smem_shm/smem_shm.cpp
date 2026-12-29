@@ -306,6 +306,7 @@ SMEM_API int32_t smem_shm_config_init(smem_shm_config_t *config)
     config->shmCreateTimeout = SMEM_DEFAUT_WAIT_TIME;
     config->controlOperationTimeout = SMEM_DEFAUT_WAIT_TIME;
     config->startConfigStoreServer = true;
+    config->sdmaProducerMask = 0;
     config->flags = 0;
     return SM_OK;
 }
@@ -314,6 +315,8 @@ static int32_t SmemShmConfigCheck(const smem_shm_config_t *config)
 {
     SM_VALIDATE_RETURN(config != nullptr, "config is null", SM_INVALID_PARAM);
 
+    SM_VALIDATE_RETURN(config->sdmaProducerMask == 0 || SmemShmSdmaProducerMaskValid(config->sdmaProducerMask),
+                       "invalid SDMA producer mask: " << config->sdmaProducerMask, SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(config->shmInitTimeout != 0, "initTimeout is zero", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(config->shmInitTimeout <= SMEM_SHM_TIMEOUT_MAX, "initTimeout is too large", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(config->shmCreateTimeout != 0, "createTimeout is zero", SM_INVALID_PARAM);
@@ -327,18 +330,6 @@ static int32_t SmemShmConfigCheck(const smem_shm_config_t *config)
 SMEM_API int32_t smem_shm_init(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
                                smem_shm_config_t *config)
 {
-    return smem_shm_init_ex(configStoreIpPort, worldSize, rankId, deviceId, config, nullptr);
-}
-
-SMEM_API int32_t smem_shm_init_ex(const char *configStoreIpPort, uint32_t worldSize, uint32_t rankId, uint16_t deviceId,
-                                  smem_shm_config_t *config, const smem_shm_sdma_config_t *sdmaConfig)
-{
-    if (sdmaConfig != nullptr) {
-        SM_VALIDATE_RETURN(sdmaConfig->structSize >= sizeof(*sdmaConfig) &&
-                               SmemShmSdmaProducerMaskValid(sdmaConfig->producerMask),
-                           "invalid SDMA configuration, size: " << sdmaConfig->structSize, SM_INVALID_PARAM);
-    }
-    const uint16_t mask = sdmaConfig == nullptr ? 0 : sdmaConfig->producerMask;
     SM_VALIDATE_RETURN(configStoreIpPort != nullptr, "invalid param, ipport is NULL", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(SmemShmConfigCheck(config) == 0, "config is invalid", SM_INVALID_PARAM);
     SM_VALIDATE_RETURN(!(worldSize > SMEM_WORLD_SIZE_MAX || rankId >= worldSize),
@@ -346,6 +337,7 @@ SMEM_API int32_t smem_shm_init_ex(const char *configStoreIpPort, uint32_t worldS
                                                      << " input rank: " << rankId,
                        SM_INVALID_PARAM);
 
+    const uint16_t mask = config->sdmaProducerMask;
     std::lock_guard<std::mutex> guard(g_smemShmMutex_);
     if (g_smemShmInited) {
         SM_VALIDATE_RETURN(mask == g_shmSdmaMask.load(), "SHM already initialized with a different SDMA configuration",

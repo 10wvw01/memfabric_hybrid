@@ -43,6 +43,7 @@ typedef struct {
     uint32_t controlOperationTimeout; /* control operation timeout, i.e. barrier, allgather,topology_can_reach etc,
                                          default 120 second (min is 1, max is SMEM_BM_TIMEOUT_MAX) */
     bool startConfigStoreServer;      /* whether to start config store, default true */
+    uint16_t sdmaProducerMask;       /* 310P SDMA: 0 disables it (default), bits 0..14 select producers. */
     uint32_t flags;                   /* other flag, default 0 */
 } smem_shm_config_t;
 
