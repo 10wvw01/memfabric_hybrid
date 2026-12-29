@@ -224,6 +224,14 @@ TEST_F(HybmHalVmmLifecycleTest, OnlyOutOfMemoryFallsBackToDdr)
     EXPECT_EQ(ReleaseHalVmm(buffer), BM_OK);
 }
 
+TEST_F(HybmHalVmmLifecycleTest, CrossCardBufferRequiresP2pDdr)
+{
+    hal.create = HAL_OUT_OF_MEMORY_ERROR;
+    HalVmmBuffer buffer;
+    EXPECT_NE(AllocateHalVmm(7, HYBM_LARGE_PAGE_SIZE, nullptr, buffer, false), BM_OK);
+    EXPECT_EQ(hal.memoryTypes, (std::vector<uint32_t>{MEM_P2P_DDR_TYPE}));
+}
+
 TEST_F(HybmHalVmmLifecycleTest, OtherCreateErrorsDoNotRetry)
 {
     hal.create = 8;

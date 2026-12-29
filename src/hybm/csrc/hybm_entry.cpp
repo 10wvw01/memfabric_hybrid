@@ -325,7 +325,7 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
             return nullptr;
         }
         HalVmmBuffer buffer;
-        if (AllocateHalVmm(driverDeviceId, size, nullptr, buffer) != BM_OK) {
+        if (AllocateHalVmm(driverDeviceId, size, nullptr, buffer, worldSize <= DIES_PER_CARD) != BM_OK) {
             return nullptr;
         }
         VmmHandleRegistry::RegisterHal(buffer, deviceId);
