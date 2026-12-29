@@ -1205,14 +1205,18 @@ Result AsymmetricMemSegment::UserMemImportAndMapName(void **ptr, const UserSlice
 
 Result AsymmetricMemSegment::ImportAndMapVmmName(void **ptr, const UserSliceExportInfo &info) noexcept
 {
-    MemShareHandle shareHandle{};
-    std::memcpy(shareHandle.share_info, info.name + 1, MEM_SHARE_HANDLE_LEN);
     drv_mem_handle_t *handle = nullptr;
     const bool is310P = VendorApi::Api()->GetSocName() == ASCEND_310P;
-    uint64_t shared = 0;
-    std::memcpy(&shared, info.name + 1, sizeof(shared));
-    auto ret = is310P ? Import310PHandle(shared, logicDeviceId_, &handle) :
-                        DlHalApi::HalMemImport(MEM_HANDLE_TYPE_FABRIC, &shareHandle, logicDeviceId_, &handle);
+    Result ret;
+    if (is310P) {
+        uint64_t shared = 0;
+        std::memcpy(&shared, info.name + 1, sizeof(shared));
+        ret = Import310PHandle(shared, logicDeviceId_, &handle);
+    } else {
+        MemShareHandle shareHandle{};
+        std::memcpy(shareHandle.share_info, info.name + 1, MEM_SHARE_HANDLE_LEN);
+        ret = DlHalApi::HalMemImport(MEM_HANDLE_TYPE_FABRIC, &shareHandle, logicDeviceId_, &handle);
+    }
     if (ret != BM_OK || handle == nullptr) {
         BM_LOG_ERROR("HalMemImport failed: rankId=" << options_.rankId << " remoteRank=" << info.rankId
                                                     << " deviceId=" << logicDeviceId_ << " ret=" << ret);
@@ -1234,10 +1238,6 @@ Result AsymmetricMemSegment::ImportAndMapVmmName(void **ptr, const UserSliceExpo
     }
     // 授权本地设备对导入内存的读写权限：A5 上 import 映射默认无写权限，
     // SDMA 写会被硬件静默丢弃（实测 ret=0 但数据未落地），须显式 SetAccess
-    struct drv_mem_access_desc accessDesc[1] = {};
-    accessDesc[0].location.side = MEM_DEV_SIDE;
-    accessDesc[0].location.id = logicDeviceId_;
-    accessDesc[0].type = MEM_ACCESS_TYPE_READWRITE;
     if (is310P) {
         uint32_t driver = 0;
         ret = GetHalDeviceId(deviceId_, driver);
@@ -1245,6 +1245,10 @@ Result AsymmetricMemSegment::ImportAndMapVmmName(void **ptr, const UserSliceExpo
             ret = SetHalVmmAccess(reinterpret_cast<void *>(lva), info.size, driver);
         }
     } else {
+        struct drv_mem_access_desc accessDesc[1] = {};
+        accessDesc[0].location.side = MEM_DEV_SIDE;
+        accessDesc[0].location.id = logicDeviceId_;
+        accessDesc[0].type = MEM_ACCESS_TYPE_READWRITE;
         ret = DlHalApi::HalMemSetAccess(reinterpret_cast<void *>(lva), info.size, accessDesc, 1);
     }
     if (ret != BM_OK) {

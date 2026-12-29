@@ -173,6 +173,9 @@ private:
                          WorkerId &id) noexcept;
     int ParsePeerSlices(const RankFullInfo &peer, std::vector<SmemTransExchangeInfo> &slices,
                         std::vector<LocalMapAddress> &local) noexcept;
+    // Caller holds the write lock on remoteSliceRwMutex_.
+    void RecordRemoteSlices(const WorkerId &peerId, const std::vector<LocalMapAddress> &local,
+                            const std::vector<void *> &global);
     int ImportPeerInfo(const RankFullInfo &peer) noexcept;
     int ParseAddSlicesPayload(const MultiBytes &newSlices, uint32_t extendingRankId,
                               std::vector<hybm_exchange_info> &hybmInfos, std::vector<LocalMapAddress> &local) noexcept;

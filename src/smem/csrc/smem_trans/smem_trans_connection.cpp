@@ -434,6 +434,25 @@ int SmemTransConnection::OnEstablishConnection(uint32_t rankId, const std::vecto
     return SM_OK;
 }
 
+void SmemTransConnection::RecordRemoteSlices(const WorkerId &peerId, const std::vector<LocalMapAddress> &local,
+                                             const std::vector<void *> &global)
+{
+    if (local.empty()) {
+        return;
+    }
+    auto &addresses = remoteSlices_[peerId];
+    const bool is310P = hybm_get_soc_type() == HYBM_SOC_TYPE_310P;
+    for (size_t i = 0; i < local.size(); ++i) {
+        LocalMapAddress mapping(global[i], local[i].size);
+        if (is310P) {
+            // A new IPC export may reuse the address of a deregistered allocation.
+            addresses.insert_or_assign(local[i].address, mapping);
+        } else {
+            addresses.emplace(local[i].address, mapping);
+        }
+    }
+}
+
 int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
 {
     if (peer.rankId != 0 && rankId_ != 0) {
@@ -507,16 +526,7 @@ int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
     bool recorded = (role == SMEM_TRANS_BOTH || config_.role == SMEM_TRANS_BOTH || role != config_.role);
     if (recorded) {
         mf::WriteGuard locker(remoteSliceRwMutex_);
-        for (auto i = 0U; i < local.size(); ++i) {
-            auto &addresses = remoteSlices_[id];
-            LocalMapAddress mapping(global[i], local[i].size);
-            if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
-                // A new IPC export may reuse the address of a deregistered allocation.
-                addresses.insert_or_assign(local[i].address, mapping);
-            } else {
-                addresses.emplace(local[i].address, mapping);
-            }
-        }
+        RecordRemoteSlices(id, local, global);
     }
     return SM_OK;
 }
@@ -579,16 +589,7 @@ int SmemTransConnection::ImportIncrementalSlices(uint32_t extendingRankId, uint3
                                                                       << " overrideRank=" << overrideRank);
             return SMEM_OK;
         }
-        for (size_t i = 0; i < sliceCount; ++i) {
-            auto &addresses = remoteSlices_[peerId];
-            LocalMapAddress mapping(global[i], local[i].size);
-            if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
-                // A new IPC export may reuse the address of a deregistered allocation.
-                addresses.insert_or_assign(local[i].address, mapping);
-            } else {
-                addresses.emplace(local[i].address, mapping);
-            }
-        }
+        RecordRemoteSlices(peerId, local, global);
     }
     SM_LOG_INFO("OnAddSlices: rank=" << extendingRankId << " overrideRank=" << overrideRank
                                      << " slices=" << sliceCount);
