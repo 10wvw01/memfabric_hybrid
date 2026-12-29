@@ -109,18 +109,6 @@ struct cqeCtx {
     uint32_t byte32;
 };
 
-struct HybmDeviceMeta {
-    uint32_t entityId;
-    uint32_t rankId;
-    uint32_t rankSize;
-    uint32_t extraContextSize;
-    uint64_t symmetricSize;
-    uint64_t qpInfoAddress;
-    uint64_t sdmaWorkSpace; /* 槽偏移 32(与 host 侧 hybm_define.h 同名 struct 同步) */
-    uint64_t physSize;      /* 槽偏移 40(段物理大小) */
-    uint64_t reserved[10]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
-};
-
 /**
  * @brief RDMA Poll Completion Queue (CQ) function. Return status: 0 means success, non-zero means error.
  *

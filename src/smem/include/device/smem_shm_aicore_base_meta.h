@@ -12,6 +12,7 @@
 #ifndef __MEMFABRIC_SMEM_AI_CORE_BASE_META_H__
 #define __MEMFABRIC_SMEM_AI_CORE_BASE_META_H__
 
+#include <cstddef>
 #include "smem_shm_aicore_base_define.h"
 
 constexpr uint64_t SMEM_SHM_DEVICE_END_ADDR = 0x180000000000ULL - (1UL << 30UL);
@@ -27,15 +28,31 @@ constexpr uint64_t SMEM_SHM_DEVICE_INFO_SIZE = SMEM_SHM_DEVICE_USER_CONTEXT_PRE_
 constexpr uint64_t SMEM_SHM_DEVICE_META_ADDR = SMEM_SHM_DEVICE_END_ADDR - SMEM_SHM_DEVICE_INFO_SIZE;
 constexpr uint64_t SMEM_SHM_DEVICE_USER_CONTEXT_ADDR = SMEM_SHM_DEVICE_META_ADDR + SMEM_SHM_DEVICE_META_SIZE;
 
-constexpr uint64_t SMEM_SHM_DEVICE_META_OBJ_ID_OFFSET = 0;
-constexpr uint64_t SMEM_SHM_DEVICE_META_RANK_OFFSET = SMEM_SHM_DEVICE_META_OBJ_ID_OFFSET + sizeof(uint32_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_RANK_SIZE_OFFSET = SMEM_SHM_DEVICE_META_RANK_OFFSET + sizeof(uint32_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_CONTEXT_OFFSET = SMEM_SHM_DEVICE_META_RANK_SIZE_OFFSET + sizeof(uint32_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_SYMM_OFFSET = SMEM_SHM_DEVICE_META_CONTEXT_OFFSET + sizeof(uint32_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_QP_INFO_OFFSET = SMEM_SHM_DEVICE_META_SYMM_OFFSET + sizeof(uint64_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_SDMA_WORKSPACE_OFFSET = SMEM_SHM_DEVICE_META_QP_INFO_OFFSET + sizeof(uint64_t);
-constexpr uint64_t SMEM_SHM_DEVICE_META_PHYS_SIZE_OFFSET = /* 段物理大小槽 */
-    SMEM_SHM_DEVICE_META_SDMA_WORKSPACE_OFFSET + sizeof(uint64_t);
+struct HybmDeviceMeta {
+    uint32_t entityId;
+    uint32_t rankId;
+    uint32_t rankSize;
+    uint32_t extraContextSize;
+    uint64_t symmetricSize;
+    uint64_t qpInfoAddress;
+    uint64_t sdmaWorkSpace; /* 槽偏移 32(与 host 侧 hybm_define.h 同名 struct 同步) */
+    uint64_t physSize;      /* 槽偏移 40(段物理大小) */
+    uint64_t reserved[10];  // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
+};
+
+static_assert(sizeof(HybmDeviceMeta) == SMEM_SHM_DEVICE_PRE_META_SIZE, "device metadata size changed");
+static_assert(offsetof(HybmDeviceMeta, qpInfoAddress) == 24, "qpInfoAddress offset changed");
+static_assert(offsetof(HybmDeviceMeta, sdmaWorkSpace) == 32, "sdmaWorkSpace offset changed");
+static_assert(offsetof(HybmDeviceMeta, physSize) == 40, "physSize offset changed");
+
+constexpr uint64_t SMEM_SHM_DEVICE_META_OBJ_ID_OFFSET = offsetof(HybmDeviceMeta, entityId);
+constexpr uint64_t SMEM_SHM_DEVICE_META_RANK_OFFSET = offsetof(HybmDeviceMeta, rankId);
+constexpr uint64_t SMEM_SHM_DEVICE_META_RANK_SIZE_OFFSET = offsetof(HybmDeviceMeta, rankSize);
+constexpr uint64_t SMEM_SHM_DEVICE_META_CONTEXT_OFFSET = offsetof(HybmDeviceMeta, extraContextSize);
+constexpr uint64_t SMEM_SHM_DEVICE_META_SYMM_OFFSET = offsetof(HybmDeviceMeta, symmetricSize);
+constexpr uint64_t SMEM_SHM_DEVICE_META_QP_INFO_OFFSET = offsetof(HybmDeviceMeta, qpInfoAddress);
+constexpr uint64_t SMEM_SHM_DEVICE_META_SDMA_WORKSPACE_OFFSET = offsetof(HybmDeviceMeta, sdmaWorkSpace);
+constexpr uint64_t SMEM_SHM_DEVICE_META_PHYS_SIZE_OFFSET = offsetof(HybmDeviceMeta, physSize);
 
 SMEM_SHM_INLINE_AICORE uint32_t smem_shm_get_global_rank(uint32_t shmemId)
 {
