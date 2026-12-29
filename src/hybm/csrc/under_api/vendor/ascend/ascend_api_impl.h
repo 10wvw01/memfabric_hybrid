@@ -122,7 +122,6 @@ using aclrtUnmapMemFunc = int32_t (*)(void *);
 using aclrtMemSetAccessFunc = int32_t (*)(void *, size_t, aclrtMemAccessDesc *, size_t);
 using aclrtMemGetAllocationGranularityFunc = int32_t (*)(const aclrtPhysicalMemProp *, uint32_t, size_t *);
 using aclrtMemExportToShareableHandleFunc = int32_t (*)(aclrtDrvMemHandle, aclrtMemHandleType, uint64_t, uint64_t *);
-using aclrtMemImportFromShareableHandleFunc = int32_t (*)(uint64_t, int32_t, aclrtDrvMemHandle *);
 using aclrtMemcpyFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t);
 using aclrtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
 using rtMemcpyAsyncFunc = int32_t (*)(void *, size_t, const void *, size_t, uint32_t, void *);
@@ -208,7 +207,6 @@ public:
     Result MemGetAllocationGranularity(const void *prop, uint32_t option, size_t *granularity) override;
     Result MemExportToShareableHandle(void *handle, uint32_t handleType, uint64_t flags,
                                       uint64_t *shareableHandle) override;
-    Result MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle) override;
     Result Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind) override;
     Result MemcpyAsync(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind, void *stream) override;
     Result MemcpyAsyncWithoutCheckKind(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind,
@@ -286,7 +284,6 @@ private:
     aclrtMemSetAccessFunc pAclrtMemSetAccess_ = nullptr;
     aclrtMemGetAllocationGranularityFunc pAclrtMemGetAllocationGranularity_ = nullptr;
     aclrtMemExportToShareableHandleFunc pAclrtMemExportToShareableHandle_ = nullptr;
-    aclrtMemImportFromShareableHandleFunc pAclrtMemImportFromShareableHandle_ = nullptr;
     aclrtMemcpyFunc pAclrtMemcpy_ = nullptr;
     aclrtMemcpyAsyncFunc pAclrtMemcpyAsync_ = nullptr;
     rtMemcpyAsyncFunc pRtMemcpyAsync_ = nullptr;

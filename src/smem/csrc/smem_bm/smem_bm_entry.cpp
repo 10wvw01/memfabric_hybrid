@@ -379,6 +379,7 @@ Result SmemBmEntry::Leave(uint32_t flags)
         TP_TRACE_END(TP_SMEM_GROUP_LEAVE_RANK, 1);
         return SM_ERROR;
     }
+
     if (tcpStore->GetConnectStatus()) {
         if (auto leaveRet = groupMgr->Leave(); leaveRet != SM_OK) {
             SM_LOG_ERROR("rankId:" << groupMgr->GetLocalRankId() << " SmemBmEntry::Leave failed, result: " << leaveRet);
@@ -403,7 +404,6 @@ Result SmemBmEntry::Leave(uint32_t flags)
     if (auto ret = hybm_remove_all_imported(entity_, 0U); ret != SM_OK) {
         SM_LOG_WARN("SmemBmEntry::Leave remove imported peers failed, rank=" << options_.rank << " ret=" << ret);
     }
-
     return SM_OK;
 }
 

@@ -89,8 +89,6 @@ Result AscendApiImpl::LoadLibrary()
                          "aclrtMemGetAllocationGranularity");
     DL_LOAD_SYM_OPTIONAL(pAclrtMemExportToShareableHandle_, aclrtMemExportToShareableHandleFunc, rtHandle_,
                          "aclrtMemExportToShareableHandle");
-    DL_LOAD_SYM_OPTIONAL(pAclrtMemImportFromShareableHandle_, aclrtMemImportFromShareableHandleFunc, rtHandle_,
-                         "aclrtMemImportFromShareableHandle");
     DL_LOAD_SYM(pAclrtMemcpy_, aclrtMemcpyFunc, rtHandle_, "aclrtMemcpy");
     DL_LOAD_SYM(pAclrtMemcpyAsync_, aclrtMemcpyAsyncFunc, rtHandle_, "aclrtMemcpyAsync");
     DL_LOAD_SYM(pAclrtMemset_, aclrtMemsetFunc, rtHandle_, "aclrtMemset");
@@ -186,7 +184,6 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtMemSetAccess_ = nullptr;
     pAclrtMemGetAllocationGranularity_ = nullptr;
     pAclrtMemExportToShareableHandle_ = nullptr;
-    pAclrtMemImportFromShareableHandle_ = nullptr;
     pAclrtMemcpy_ = nullptr;
     pAclrtMemcpyAsync_ = nullptr;
     pRtMemcpyAsync_ = nullptr;
@@ -667,15 +664,6 @@ Result AscendApiImpl::MemExportToShareableHandle(void *handle, uint32_t handleTy
     }
     return pAclrtMemExportToShareableHandle_(static_cast<aclrtDrvMemHandle>(handle),
                                              static_cast<aclrtMemHandleType>(handleType), flags, shareableHandle);
-}
-
-Result AscendApiImpl::MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle)
-{
-    if (pAclrtMemImportFromShareableHandle_ == nullptr)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
-    return pAclrtMemImportFromShareableHandle_(shareableHandle, deviceId, static_cast<aclrtDrvMemHandle *>(handle));
 }
 
 Result AscendApiImpl::Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind)
