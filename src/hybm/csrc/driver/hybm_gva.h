@@ -27,6 +27,7 @@ struct HalVmmBuffer {
     bool mapped{false};
 };
 
+Result Import310PHandle(uint64_t shared, uint32_t device, drv_mem_handle_t **handle);
 Result GetHalDeviceId(uint32_t userDeviceId, uint32_t &driverDeviceId);
 Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **handle, bool allowDdrFallback = true,
                        bool *usedDdrFallback = nullptr);

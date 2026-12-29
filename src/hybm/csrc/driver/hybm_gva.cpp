@@ -14,10 +14,27 @@
 #include "vendor/vendor_api.h"
 #include "vendor/ascend/dl_hal_api.h"
 #include "hybm_gva.h"
+#include <chrono>
+#include <thread>
 #include <limits>
 
 namespace ock {
 namespace mf {
+
+Result Import310PHandle(uint64_t shared, uint32_t device, drv_mem_handle_t **handle)
+{
+    // A peer may still be enabling its side of P2P during concurrent joins.
+    constexpr int ioctlFailed = 17; // DRV_ERROR_IOCRL_FAIL
+    constexpr unsigned maxAttempts = 6;
+    for (unsigned i = 0; i < maxAttempts; ++i) {
+        const auto ret = DlHalApi::HalMemImportFromShareableHandle(shared, device, handle);
+        if (ret != ioctlFailed || *handle != nullptr || i + 1 == maxAttempts) {
+            return ret;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1U << i));
+    }
+    return BM_ERROR;
+}
 
 Result GetHalDeviceId(uint32_t userDeviceId, uint32_t &driverDeviceId)
 {
