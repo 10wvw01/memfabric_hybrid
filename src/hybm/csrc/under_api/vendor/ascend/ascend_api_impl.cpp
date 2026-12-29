@@ -98,6 +98,7 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pRtIpcOpenMemory_, rtIpcOpenMemoryFunc, rtHandle_, "rtIpcOpenMemory");
     DL_LOAD_SYM(pRtIpcCloseMemory_, rtIpcCloseMemoryFunc, rtHandle_, "rtIpcCloseMemory");
     DL_LOAD_SYM(pRtIpcDestroyMemoryName_, rtIpcDestroyMemoryNameFunc, rtHandle_, "rtIpcDestroyMemoryName");
+    DL_LOAD_SYM_OPTIONAL(pAclrtIpcMemSetImportPid_, aclrtIpcMemSetImportPidFunc, rtHandle_, "aclrtIpcMemSetImportPid");
     DL_LOAD_SYM(pRtSetIpcMemorySuperPodPid_, rtSetIpcMemorySuperPodPidFunc, rtHandle_, "rtSetIpcMemorySuperPodPid");
     DL_LOAD_SYM(pAclrtGetSocName_, aclrtGetSocNameFunc, rtHandle_, "aclrtGetSocName");
     DL_LOAD_SYM(pRtEnableP2P_, rtEnableP2PFunc, rtHandle_, "rtEnableP2P");
@@ -196,6 +197,7 @@ void AscendApiImpl::CleanupLibrary()
     pRtIpcOpenMemory_ = nullptr;
     pRtIpcCloseMemory_ = nullptr;
     pRtIpcDestroyMemoryName_ = nullptr;
+    pAclrtIpcMemSetImportPid_ = nullptr;
     pRtSetIpcMemorySuperPodPid_ = nullptr;
     pRtEnableP2P_ = nullptr;
     pRtDisableP2P_ = nullptr;
@@ -755,6 +757,12 @@ Result AscendApiImpl::IpcDestroyMemoryName(const char *name)
 
 Result AscendApiImpl::IpcSetMemorySuperPodPid(const char *name, uint32_t sdid, int32_t *pid, int32_t num)
 {
+    if (GetSocName() == ASCEND_310P) {
+        if (pAclrtIpcMemSetImportPid_ == nullptr || num <= 0) {
+            return BM_UNDER_API_UNLOAD;
+        }
+        return pAclrtIpcMemSetImportPid_(name, pid, static_cast<size_t>(num));
+    }
     if (pRtSetIpcMemorySuperPodPid_ == nullptr) {
         return BM_UNDER_API_UNLOAD;
     }

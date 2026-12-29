@@ -150,6 +150,14 @@ private:
     std::unordered_map<std::string, OverrideRankEntry>
         uniqueIdToRank_; /* uniqueId -> override rank 窗口（send/recv 共用），0 保留本地 */
 
+    struct Registration {
+        hybm_mem_slice_t send;
+        hybm_mem_slice_t recv;
+        const void *address;
+        Bytes sendInfo;
+        Bytes recvInfo;
+    };
+    std::map<const void *, Registration> registrations_;
     std::mutex memMutex_;
     std::unordered_set<uint64_t> sendSliceIds_;
     std::unordered_set<uint64_t> recvSliceIds_;

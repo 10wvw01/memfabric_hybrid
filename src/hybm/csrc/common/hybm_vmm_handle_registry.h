@@ -15,6 +15,7 @@ public:
         HalVmmBuffer buffer;
         uint32_t deviceId{0};
         bool useHal{false};
+        uint64_t sharedHandle{0};
     };
 
     static void Register(void *addr, aclrtDrvMemHandle handle, uint32_t deviceId);

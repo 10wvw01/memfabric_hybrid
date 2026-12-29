@@ -527,6 +527,7 @@ void SmemTransEntry::UnInitialize()
     }
     {
         std::lock_guard<std::mutex> lock(memMutex_);
+        registrations_.clear();
         sendSliceIds_.clear();
         sendExportedSlices_.clear();
         recvSliceIds_.clear();
@@ -620,7 +621,16 @@ SmemTransConnectionPtr SmemTransEntry::CreateAndJoinConnection(const std::string
     MultiBytes externalSlices;
     {
         std::lock_guard<std::mutex> lock(memMutex_);
-        externalSlices = isSelf ? recvExportedSlices_ : sendExportedSlices_;
+        if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
+            for (const auto &entry : registrations_) {
+                const auto &r = entry.second;
+                if (r.send != nullptr && r.recv != nullptr) {
+                    externalSlices.push_back(isSelf ? r.recvInfo : r.sendInfo);
+                }
+            }
+        } else {
+            externalSlices = isSelf ? recvExportedSlices_ : sendExportedSlices_;
+        }
     }
     // self connection 声明为 PROVIDER，其余连接声明为 PROXY，供 group manager 剪枝 PROXY<->PROXY 链路
     ret = conn->Join(0, isSelf ? recvEntityInfo_ : sendEntityInfo_, externalSlices,
@@ -782,7 +792,9 @@ Result SmemTransEntry::RegisterLocalMemories(const std::vector<std::pair<const v
     }
     std::lock_guard<std::mutex> lock(memMutex_);
     SM_VALIDATE_RETURN(!stopping_.load(), "TRANS is stopping, reject memory registration, url: " << name_, SM_ERROR);
-    auto mergedMemories = CombineMemories(alignedMemories);
+    // Adjacent 310P allocations can have distinct VMM handles and independent lifetimes.
+    auto mergedMemories = hybm_get_soc_type() == HYBM_SOC_TYPE_310P ?
+                          std::move(alignedMemories) : CombineMemories(alignedMemories);
     for (const auto &m : mergedMemories) {
         auto ret = RegisterOneMemory(m.first, m.second, flags);
         if (ret != SM_OK) {
@@ -874,7 +886,14 @@ Result SmemTransEntry::RegisterOneMemory(const void *address, uint64_t size, uin
         }
         return ret;
     }
-    sendExportedSlices_.push_back(sendRecord.serialized.back());
+    auto rollback = [&]() {
+        if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
+            hybm_free_local_memory(recvEntity_, recvRecord.slice, 1, 0);
+            hybm_free_local_memory(sendEntity_, sendRecord.slice, 1, 0);
+        }
+        sendSliceIds_.erase(reinterpret_cast<uint64_t>(sendRecord.slice));
+        recvSliceIds_.erase(reinterpret_cast<uint64_t>(recvRecord.slice));
+    };
 
     // 在 connMutex_ 内取 self connection 副本：避免与 UnInitialize 摘除 selfConnection_ 竞态，
     // 副本的引用计数保证广播期间连接不被回收
@@ -886,21 +905,25 @@ Result SmemTransEntry::RegisterOneMemory(const void *address, uint64_t size, uin
     if (selfConn == nullptr) {
         SM_LOG_ERROR("self connection missing, can not extend memory, address: " << address
                                                                                  << " size: " << recvRecord.sliceSize);
-        sendSliceIds_.erase(reinterpret_cast<uint64_t>(sendRecord.slice));
-        recvSliceIds_.erase(reinterpret_cast<uint64_t>(recvRecord.slice));
+        rollback();
         return SM_ERROR;
     }
     // 生成交换记录后立即 ExtendMemory 到 self connection：server 登记该 slice 并向组内
     // 其他成员广播 ADD_SLICES；同时将 sliceVa -> gva 记入 self connection 的 remoteSlices_，
-    // 供 uniqueId 为自身的传输做地址变换；失败时回滚两侧去重登记（保留注册），允许重试
+    // 供 uniqueId 为自身的传输做地址变换。失败时回滚去重记录，310P 同时释放两侧切片。
     ret = selfConn->BroadcastSlices(recvRecord.serialized, recvRecord.sliceVa, recvRecord.sliceSize, recvRecord.gva);
     if (ret != SM_OK) {
         SM_LOG_ERROR("extend memory on self connection failed, address: " << address << " size: "
                                                                           << recvRecord.sliceSize << " ret: " << ret);
-        sendSliceIds_.erase(reinterpret_cast<uint64_t>(sendRecord.slice));
-        recvSliceIds_.erase(reinterpret_cast<uint64_t>(recvRecord.slice));
+        rollback();
         return ret;
     }
+    if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
+        registrations_[address] = {sendRecord.slice, recvRecord.slice, recvRecord.sliceVa,
+                                   sendRecord.serialized.back(), recvRecord.serialized.back()};
+        return SM_OK;
+    }
+    sendExportedSlices_.push_back(sendRecord.serialized.back());
     recvExportedSlices_.push_back(recvRecord.serialized.back());
     return SM_OK;
 }
@@ -908,8 +931,42 @@ Result SmemTransEntry::RegisterOneMemory(const void *address, uint64_t size, uin
 Result SmemTransEntry::UnregisterLocalMemory(const void *address)
 {
     SM_VALIDATE_RETURN(address != nullptr, "invalid address, which is null", SM_INVALID_PARAM);
-    // smem 层不再缓存注册快照，且 hybm 未提供按地址反注册的 C 接口（需 slice 句柄），
-    // deregister 仅保留 API 兼容；内存释放依赖 hybm entity 销毁时的统一回收
+    if (hybm_get_soc_type() != HYBM_SOC_TYPE_310P) {
+        return SM_OK;
+    }
+    uint64_t size = 0;
+    AlignMemory(address, size);
+    std::lock_guard<std::mutex> lock(memMutex_);
+    auto it = registrations_.find(address);
+    if (it == registrations_.end()) {
+        SM_LOG_ERROR("unknown TRANS registration, address:" << address);
+        return SM_INVALID_PARAM;
+    }
+    auto release = [](hybm_entity_t entity, hybm_mem_slice_t &slice, auto &ids) {
+        if (slice == nullptr) {
+            return SM_OK;
+        }
+        auto ret = hybm_free_local_memory(entity, slice, 1, 0);
+        if (ret != SM_OK) {
+            SM_LOG_ERROR("failed to deregister TRANS slice:" << slice << " ret:" << ret);
+            return SM_ERROR;
+        }
+        ids.erase(reinterpret_cast<uint64_t>(slice));
+        slice = nullptr;
+        return SM_OK;
+    };
+    auto &record = it->second;
+    if (release(sendEntity_, record.send, sendSliceIds_) != SM_OK ||
+        release(recvEntity_, record.recv, recvSliceIds_) != SM_OK) {
+        return SM_ERROR;
+    }
+    {
+        std::lock_guard<std::mutex> guard(connMutex_);
+        if (selfConnection_ != nullptr) {
+            selfConnection_->ForgetLocalSlice(record.address);
+        }
+    }
+    registrations_.erase(it);
     return SM_OK;
 }
 

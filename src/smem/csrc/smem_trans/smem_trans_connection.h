@@ -132,6 +132,7 @@ public:
     Result Join(uint32_t flags, const SmemTransExchangeInfo &entityInfo, const MultiBytes &externalSlices,
                 uint8_t rankRole);
 
+    void ForgetLocalSlice(const void *addr);
     Result BroadcastSlices(const MultiBytes &slices, const void *sliceVa, uint64_t sliceSize, uint64_t gva);
     Result BatchSyncTransfer(void *localAddrs[], const std::string &remoteUniqueId, void *remoteAddrs[],
                              const size_t dataSizes[], uint32_t batchSize, smem_bm_copy_type opcode, void *stream,

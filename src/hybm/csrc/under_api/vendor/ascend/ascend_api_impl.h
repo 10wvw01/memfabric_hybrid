@@ -133,6 +133,7 @@ using rtIpcSetMemoryNameFunc = int32_t (*)(const void *, uint64_t, char *, uint3
 using rtIpcOpenMemoryFunc = int32_t (*)(void **, const char *);
 using rtIpcCloseMemoryFunc = int32_t (*)(const void *);
 using rtIpcDestroyMemoryNameFunc = int32_t (*)(const char *);
+using aclrtIpcMemSetImportPidFunc = int32_t (*)(const char *, int32_t *, size_t);
 using rtSetIpcMemorySuperPodPidFunc = int32_t (*)(const char *, uint32_t, int32_t *, int32_t);
 using rtEnableP2PFunc = int32_t (*)(uint32_t, uint32_t, uint32_t);
 using rtDisableP2PFunc = int32_t (*)(uint32_t, uint32_t);
@@ -296,6 +297,7 @@ private:
     rtIpcOpenMemoryFunc pRtIpcOpenMemory_ = nullptr;
     rtIpcCloseMemoryFunc pRtIpcCloseMemory_ = nullptr;
     rtIpcDestroyMemoryNameFunc pRtIpcDestroyMemoryName_ = nullptr;
+    aclrtIpcMemSetImportPidFunc pAclrtIpcMemSetImportPid_ = nullptr;
     rtSetIpcMemorySuperPodPidFunc pRtSetIpcMemorySuperPodPid_ = nullptr;
     rtEnableP2PFunc pRtEnableP2P_ = nullptr;
     rtDisableP2PFunc pRtDisableP2P_ = nullptr;

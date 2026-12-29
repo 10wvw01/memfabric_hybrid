@@ -116,6 +116,7 @@ private:
     Result CheckHostRegisterAllowed() const noexcept;
     bool NeedHostDeviceMapping() const noexcept;
     Result ExportSlice(const RegisterSlice &regSlice, std::string &exInfo) noexcept;
+    bool FitsPeerBudget(uint32_t rank, uint32_t physicalId) const;
     Result ImportDeviceInfo(const std::string &info, uint32_t overrideRank) noexcept;
     Result ImportSliceInfo(const std::string &info, MemSlicePtr &remoteSlice, uint32_t overrideRank) noexcept;
     Result ImportHbmSlice(const UserSliceExportInfo &sliceInfo, MemSlicePtr &remoteSlice) noexcept;

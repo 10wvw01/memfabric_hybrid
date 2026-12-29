@@ -18,6 +18,9 @@
 #include "vendor/ascend/dl_hal_api.h"
 #include "hybm_ex_info_transfer.h"
 #include "hybm_networks_common.h"
+#include "hybm_gva.h"
+#include "hybm_device_topology.h"
+#include "hybm_vmm_handle_registry.h"
 #include "hybm_va_manager.h"
 
 namespace ock {
@@ -444,6 +447,9 @@ Result AsymmetricMemSegment::ReleaseSliceMemory(const MemSlicePtr &slice) noexce
         }
     }
 
+    if (slice->memType_ == HYBM_MEM_TYPE_DEVICE && VendorApi::Api()->GetSocName() == ASCEND_310P) {
+        HybmVaManager::GetInstance().RemoveOneVaInfo(slice->gva_);
+    }
     registerSlices_.erase(pos);
     return ret;
 }
@@ -692,6 +698,33 @@ Result AsymmetricMemSegment::Unmap() noexcept
     return BM_NOT_SUPPORTED;
 }
 
+// TRANS joins peers lazily. Check the current entity's rank windows under mutex_.
+bool AsymmetricMemSegment::FitsPeerBudget(uint32_t rank, uint32_t physicalId) const
+{
+    std::map<uint32_t, uint32_t> ranksPerCard;
+    uint32_t total = 1;
+    ++ranksPerCard[PhysicalCardId(devicePhyId_)];
+    auto countPeer = [&](uint32_t device) {
+        if (device != static_cast<uint32_t>(devicePhyId_)) {
+            ++ranksPerCard[PhysicalCardId(device)];
+            ++total;
+        }
+    };
+    countPeer(physicalId);
+    for (const auto &peer : importedDeviceInfo_) {
+        if (peer.first != rank) {
+            countPeer(peer.second.devicePhyId);
+        }
+    }
+    for (const auto &card : ranksPerCard) {
+        if (card.second * (total - card.second) > P2P_SLOTS_PER_CARD) {
+            BM_LOG_ERROR("TRANS P2P slot budget exceeded on card " << card.first << ", ranks=" << total);
+            return false;
+        }
+    }
+    return true;
+}
+
 Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t overrideRank) noexcept
 {
     HbmExportDeviceInfo deviceInfo;
@@ -708,6 +741,13 @@ Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t 
         return BM_ERROR;
     }
 
+    // trans 场景 rank 覆盖：用导入方本地分配的 rank 替换导出端 rank，隔离各 uniqueId 连接的设备信息
+    const uint32_t rankId = (overrideRank != HYBM_IMPORT_RANK_INVALID) ? overrideRank : deviceInfo.rankId;
+    std::unique_lock<std::mutex> uniqueLock{mutex_};
+    if (options_.shared && VendorApi::Api()->GetSocName() == ASCEND_310P &&
+        !FitsPeerBudget(rankId, deviceInfo.devicePhyId)) {
+        return BM_ERROR;
+    }
     // RtEnableP2P 仅本机设备间语义：同机对端才使能本地 P2P；跨机对端走下方 superPodPid 白名单通路
     if (CanLocalHostReaches(deviceInfo.superPodId, deviceInfo.serverId, deviceInfo.devicePhyId)) {
         ret = EnsurePeerAccess(deviceInfo.devicePhyId);
@@ -718,7 +758,6 @@ Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t 
             return ret;
         }
     }
-    std::unique_lock<std::mutex> uniqueLock{mutex_};
     if (options_.shared) {
         for (auto &it : registerSlices_) {
             if (it.second.name.empty()) {
@@ -732,8 +771,6 @@ Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t 
         }
     }
 
-    // trans 场景 rank 覆盖：用导入方本地分配的 rank 替换导出端 rank，隔离各 uniqueId 连接的设备信息
-    const uint32_t rankId = (overrideRank != HYBM_IMPORT_RANK_INVALID) ? overrideRank : deviceInfo.rankId;
     importedDeviceInfo_.emplace(rankId, deviceInfo);
     uniqueLock.unlock();
     return BM_OK;
@@ -841,7 +878,7 @@ Result AsymmetricMemSegment::ImportHbmSlice(const UserSliceExportInfo &sliceInfo
             uint32_t p2pStatus = 0;
             auto p2pRet = VendorApi::Api()->GetP2PStatus(static_cast<uint32_t>(deviceId_),
                                                          static_cast<uint32_t>(sliceInfo.devicePhyId), p2pStatus);
-            if (p2pRet == BM_OK && p2pStatus != 1) {
+            if (VendorApi::Api()->GetSocName() != ASCEND_310P && p2pRet == BM_OK && p2pStatus != 1) {
                 BM_LOG_WARN("trans P2P not ready, rankId=" << options_.rankId << " remoteRank=" << sliceInfo.rankId
                                                            << " peerDev=" << sliceInfo.devicePhyId << " ret=" << p2pRet
                                                            << " status=" << p2pStatus << ", will retry later");
@@ -970,7 +1007,21 @@ Result AsymmetricMemSegment::UserMemExportName(const void *ptr, uint64_t len, ch
     //   （offload 池等，GVM 窗口 0x28 开头，可 retain+export）走 VMM share_handle 路径。
     //   注意 A3 驱动对 host 用户态内存的 DrvMemGetAttribute 也返回 LOCK_DEV(0x10)，
     //   属性查询无法区分介质，只能按地址窗口判型。
-    const bool useVmm = !IsHbmAddr(reinterpret_cast<uint64_t>(ptr));
+    const bool is310P = VendorApi::Api()->GetSocName() == ASCEND_310P;
+    if (is310P) {
+        uint64_t shared = 0;
+        auto ret = VmmHandleRegistry::ExportShareableHandle(const_cast<void *>(ptr), &shared, len);
+        if (ret == BM_OK) {
+            name[0] = USER_HBM_NAME_TYPE_VMM;
+            std::memcpy(name + 1, &shared, sizeof(shared));
+            return BM_OK;
+        }
+        if (ret != -1) {
+            BM_LOG_ERROR("310P VMM export failed, rank:" << options_.rankId << " ret:" << ret);
+            return ret;
+        }
+    }
+    const bool useVmm = !is310P && !IsHbmAddr(reinterpret_cast<uint64_t>(ptr));
     name[0] = static_cast<char>(useVmm ? USER_HBM_NAME_TYPE_VMM : USER_HBM_NAME_TYPE_IPC);
     if (!useVmm) {
         auto ret = VendorApi::Api()->IpcSetMemoryName(ptr, len, name + 1, DEVICE_SHM_NAME_SIZE + 1);
@@ -1157,7 +1208,11 @@ Result AsymmetricMemSegment::ImportAndMapVmmName(void **ptr, const UserSliceExpo
     MemShareHandle shareHandle{};
     std::memcpy(shareHandle.share_info, info.name + 1, MEM_SHARE_HANDLE_LEN);
     drv_mem_handle_t *handle = nullptr;
-    auto ret = DlHalApi::HalMemImport(MEM_HANDLE_TYPE_FABRIC, &shareHandle, logicDeviceId_, &handle);
+    const bool is310P = VendorApi::Api()->GetSocName() == ASCEND_310P;
+    uint64_t shared = 0;
+    std::memcpy(&shared, info.name + 1, sizeof(shared));
+    auto ret = is310P ? Import310PHandle(shared, logicDeviceId_, &handle) :
+                        DlHalApi::HalMemImport(MEM_HANDLE_TYPE_FABRIC, &shareHandle, logicDeviceId_, &handle);
     if (ret != BM_OK || handle == nullptr) {
         BM_LOG_ERROR("HalMemImport failed: rankId=" << options_.rankId << " remoteRank=" << info.rankId
                                                     << " deviceId=" << logicDeviceId_ << " ret=" << ret);
@@ -1183,10 +1238,19 @@ Result AsymmetricMemSegment::ImportAndMapVmmName(void **ptr, const UserSliceExpo
     accessDesc[0].location.side = MEM_DEV_SIDE;
     accessDesc[0].location.id = logicDeviceId_;
     accessDesc[0].type = MEM_ACCESS_TYPE_READWRITE;
-    ret = DlHalApi::HalMemSetAccess(reinterpret_cast<void *>(lva), info.size, accessDesc, 1);
+    if (is310P) {
+        uint32_t driver = 0;
+        ret = GetHalDeviceId(deviceId_, driver);
+        if (ret == BM_OK) {
+            ret = SetHalVmmAccess(reinterpret_cast<void *>(lva), info.size, driver);
+        }
+    } else {
+        ret = DlHalApi::HalMemSetAccess(reinterpret_cast<void *>(lva), info.size, accessDesc, 1);
+    }
     if (ret != BM_OK) {
         BM_LOG_ERROR("HalMemSetAccess failed: rankId=" << options_.rankId << " remoteRank=" << info.rankId << " lva="
                                                        << VaToStr(lva) << " size=" << info.size << " ret=" << ret);
+        (void)DlHalApi::HalMemUnmap(reinterpret_cast<void *>(lva));
         ReleaseVmmHandleQuietly(handle);
         HybmVaManager::GetInstance().FreeReserveLva(lva, HVM_DVA);
         return BM_DL_FUNCTION_FAILED;

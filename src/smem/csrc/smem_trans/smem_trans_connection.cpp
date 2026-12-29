@@ -508,7 +508,14 @@ int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
     if (recorded) {
         mf::WriteGuard locker(remoteSliceRwMutex_);
         for (auto i = 0U; i < local.size(); ++i) {
-            remoteSlices_[id].emplace(local[i].address, LocalMapAddress(global[i], local[i].size));
+            auto &addresses = remoteSlices_[id];
+            LocalMapAddress mapping(global[i], local[i].size);
+            if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
+                // A new IPC export may reuse the address of a deregistered allocation.
+                addresses.insert_or_assign(local[i].address, mapping);
+            } else {
+                addresses.emplace(local[i].address, mapping);
+            }
         }
     }
     return SM_OK;
@@ -573,7 +580,14 @@ int SmemTransConnection::ImportIncrementalSlices(uint32_t extendingRankId, uint3
             return SMEM_OK;
         }
         for (size_t i = 0; i < sliceCount; ++i) {
-            remoteSlices_[peerId].emplace(local[i].address, LocalMapAddress(global[i], local[i].size));
+            auto &addresses = remoteSlices_[peerId];
+            LocalMapAddress mapping(global[i], local[i].size);
+            if (hybm_get_soc_type() == HYBM_SOC_TYPE_310P) {
+                // A new IPC export may reuse the address of a deregistered allocation.
+                addresses.insert_or_assign(local[i].address, mapping);
+            } else {
+                addresses.emplace(local[i].address, mapping);
+            }
         }
     }
     SM_LOG_INFO("OnAddSlices: rank=" << extendingRankId << " overrideRank=" << overrideRank
@@ -718,6 +732,16 @@ Result SmemTransConnection::BroadcastSlices(const MultiBytes &slices, const void
     }
     RecordSelfSlice(sliceVa, sliceSize, gva);
     return SM_OK;
+}
+
+void SmemTransConnection::ForgetLocalSlice(const void *addr)
+{
+    WorkerIdUnion workerId(workerUniqueId_);
+    mf::WriteGuard locker(remoteSliceRwMutex_);
+    auto it = remoteSlices_.find(workerId.workerId);
+    if (it != remoteSlices_.end()) {
+        it->second.erase(addr);
+    }
 }
 
 void SmemTransConnection::RecordSelfSlice(const void *sliceVa, uint64_t sliceSize, uint64_t gva) noexcept
