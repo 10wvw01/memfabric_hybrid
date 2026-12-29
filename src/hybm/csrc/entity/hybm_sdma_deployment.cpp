@@ -10,9 +10,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/* hybm_sdma_deployment.cpp — 310P 设备发起 SDMA 的 AICPU 编排部署(实现)
- * 机制档案见 docs/310p/机制档案.md(SQE 配方/CP 流/工作区/通知链)。
- */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE // dladdr(GNU 扩展, 构建系统可能已定义)
 #endif
@@ -45,9 +42,6 @@
 namespace ock {
 namespace mf {
 namespace {
-/* ACL_STREAM_DEVICE_USE_ONLY 的值(acl_rt.h:0x20): SQ 注册进 CP1 trs 表(AICPU 可查可投的前提) */
-constexpr uint32_t HYBM_ACL_STREAM_DEVICE_USE_ONLY = 0x20U;
-constexpr uint32_t HYBM_SDMA_ORCH_BLOCK_DIM = 1;       /* 单 block(kernel 状态机单线程语义) */
 constexpr uint32_t HYBM_SDMA_ORCH_KFC_TIMEOUT_S = 25;  /* KFC 设备 shell 命令超时(部署链专用) */
 constexpr char HYBM_SDMA_ORCH_FUNC_NAME[] = "HybmSdmaOrchEpoch"; /* epoch 消费 kernel 入口符号 */
 constexpr char HYBM_SDMA_ORCH_DEFAULT_JSON[] = "libmf_sdma_orch_launch.json";
@@ -59,7 +53,17 @@ constexpr char HYBM_SDMA_ORCH_DEPLOY_LOCK[] = "/tmp/.mf_sdma_orch_deploy.lock"; 
 constexpr uint32_t HYBM_SDMA_ORCH_CMD_BUF_SIZE = 512; /* KFC 命令缓冲尺寸(命令为受控常量拼接) */
 /* AICPU任务异常也可能来自system丢失退出状态，须另行确认命令实际结果。 */
 constexpr int32_t HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED = 507018;
-constexpr uint32_t HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR = 16; /* 监督线程连续失败上限(放弃后数据面停在背压) */
+
+Result LoadCpuKernelBinary(const char *path, aclrtBinHandle &handle)
+{
+    aclrtBinaryLoadOption loadOption{};
+    loadOption.type = aclrtBinaryLoadOptionType::ACL_RT_BINARY_LOAD_OPT_CPU_KERNEL_MODE;
+    loadOption.value.cpuKernelMode = 0; /* mode=0: 走 CP1 搜索路径(A.4-3) */
+    aclrtBinaryLoadOptions loadOptions{};
+    loadOptions.options = &loadOption;
+    loadOptions.numOpt = 1;
+    return VendorApi::Api()->BinaryLoadFromFile(path, &loadOptions, &handle);
+}
 } // namespace
 
 /* 安装前缀自动发现: 本 so 所在目录(如 <prefix>/lib64)的同级 hybm/aicpu_kernel 下
@@ -290,13 +294,7 @@ Result SdmaOrchestrator::PrepareRuntimeJson(const std::string &jsonPath, std::st
 
 Result SdmaOrchestrator::TryLoadKernel(const std::string &jsonPath)
 {
-    aclrtBinaryLoadOption loadOption{};
-    loadOption.type = aclrtBinaryLoadOptionType::ACL_RT_BINARY_LOAD_OPT_CPU_KERNEL_MODE;
-    loadOption.value.cpuKernelMode = 0; /* mode=0: 走 CP1 搜索路径(A.4-3) */
-    aclrtBinaryLoadOptions loadOptions{};
-    loadOptions.options = &loadOption;
-    loadOptions.numOpt = 1;
-    auto ret = VendorApi::Api()->BinaryLoadFromFile(jsonPath.c_str(), &loadOptions, &binHandle_);
+    auto ret = LoadCpuKernelBinary(jsonPath.c_str(), binHandle_);
     if (ret != BM_OK) { // 设备侧文件缺失或 json 问题(日志由调用方分层记录)
         return ret;
     }
@@ -405,14 +403,8 @@ Result SdmaOrchestrator::LoadKfcChannel(aclrtFuncHandle &fh)
         return BM_FILE_NOT_ACCESS;
     }
     (void)close(fd);
-    aclrtBinaryLoadOption loadOption{};
-    loadOption.type = aclrtBinaryLoadOptionType::ACL_RT_BINARY_LOAD_OPT_CPU_KERNEL_MODE;
-    loadOption.value.cpuKernelMode = 0;
-    aclrtBinaryLoadOptions loadOptions{};
-    loadOptions.options = &loadOption;
-    loadOptions.numOpt = 1;
     aclrtBinHandle bh = nullptr;
-    auto ret = VendorApi::Api()->BinaryLoadFromFile(path, &loadOptions, &bh);
+    auto ret = LoadCpuKernelBinary(path, bh);
     (void)unlink(path); // json 已消费即删
     if (ret != BM_OK) {
         BM_LOG_ERROR("kfc load failed, ret: " << ret << " json: " << path);
@@ -596,6 +588,30 @@ Result SdmaOrchestrator::CheckDeploymentResult(const void *bytes, size_t size, b
                                        : "deployment files absence verified, nonce: ";
     BM_LOG_INFO(message << check.nonce << " bytes: " << result.compared << " path: " << target);
     return BM_OK;
+}
+
+void SdmaOrchestrator::RemoveDeployedKernel()
+{
+    if (deviceSoOwned_ && launchStream_ != nullptr) {
+        const std::string dst = std::string(HYBM_SDMA_ORCH_DEV_SEARCH_DIR) + "/" + deviceSoName_;
+        // 首次校验提交失败时，SO 可能尚未真正加载；删除前先执行入口，保留可用的校验代码。
+        auto ret = CheckDeploymentResult(nullptr, 0, true);
+        if (ret == BM_OK) {
+            ret = KfcExec("rm -f " + dst);
+        }
+        if (ret == BM_OK || ret == HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED) {
+            ret = CheckDeploymentResult(nullptr, 0);
+        }
+        if (ret == BM_OK) {
+            BM_LOG_INFO("automatic deploy file removed, devId: " << devId_ << " dst: " << dst);
+        } else {
+            BM_LOG_ERROR("remove deployed kernel failed, devId: " << devId_ << " dst: " << dst << " ret: " << ret);
+        }
+    }
+    deviceSoOwned_ = false;
+    deployNonce_ = 0;
+    deviceSoName_.clear();
+    hostPid_ = 0;
 }
 
 } // namespace mf

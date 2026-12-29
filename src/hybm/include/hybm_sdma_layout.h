@@ -65,7 +65,6 @@ static_assert(SMEM_SHM_SDMA_RS_PRODUCER_MASK + 64 <= SMEM_SHM_SDMA_RESERVED, "pr
 /* ---- 协同模式规模上限 ---- */
 constexpr uint32_t SMEM_SHM_SDMA_MAX_RANKS = 4;  /* rank 上限(8-rank 全互联被每卡 8 个 P2P 槽位硬约束否定) */
 constexpr uint32_t SMEM_SHM_SDMA_MAX_PEERS = SMEM_SHM_SDMA_MAX_RANKS - 1;
-constexpr uint32_t SMEM_SHM_SDMA_MAX_BLOCKS = 8; /* 默认 AI Core 生产者数 */
 constexpr uint32_t SMEM_SHM_SDMA_AICORE_PRODUCER_MASK = 0x00FF; /* bit 0..7: AI Core */
 constexpr uint32_t SMEM_SHM_SDMA_VECTOR_PRODUCER_MASK = 0xFF00; /* bit 8..15: Vector */
 constexpr uint32_t SMEM_SHM_SDMA_RESERVED_PRODUCER_MASK = 0x8000; /* bit 15 保留，禁止提交 */
@@ -127,12 +126,6 @@ SMEM_SHM_SDMA_LAYOUT_FN bool SmemShmSdmaProducerAllowed(uint32_t mask, uint32_t 
 SMEM_SHM_SDMA_LAYOUT_FN uint32_t SmemShmSdmaQueueIdx(uint32_t peerRingIdx, uint32_t blockIdx)
 {
     return peerRingIdx * SMEM_SHM_SDMA_QUEUES_PER_PEER + blockIdx;
-}
-
-/* 队列下标 → block 下标(epoch kernel 消费侧分解: 该邮件由哪个 AICore block 发起) */
-SMEM_SHM_SDMA_LAYOUT_FN uint32_t SmemShmSdmaQueueBlock(uint32_t queueIdx)
-{
-    return queueIdx % SMEM_SHM_SDMA_QUEUES_PER_PEER;
 }
 
 /* 队列下标 → 对端环下标(消费侧分解: 该队列的目的对端) */

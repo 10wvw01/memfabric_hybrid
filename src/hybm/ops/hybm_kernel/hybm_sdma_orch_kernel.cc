@@ -358,7 +358,6 @@ void finishResult(volatile ock::mf::HybmSdmaOrchResult *result)
     memBarrier();
 }
 
-
 // 读请求游标/停止标志(AICore/SQE 写 → AICPU 读, 失效取新值)
 inline uint64_t loadCell(uint64_t addr)
 {

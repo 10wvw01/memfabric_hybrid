@@ -94,12 +94,6 @@ public:
         return ready_.load(std::memory_order_acquire);
     }
 
-    /* 引用计数只读查询(UT 断言失败后归零/Release 幂等语义用) */
-    uint32_t GetRefCountForTest() const noexcept
-    {
-        return refCount_;
-    }
-
     /* 工作区设备内存基址(uint64, 设备地址; meta 槽承载, host 侧就绪判定用) */
     uint64_t GetWorkspace() const noexcept
     {
@@ -120,6 +114,7 @@ private:
     Result LoadOrchestratorKernel();       /* json 解析 + 部署探测 + 自动部署后加载 */
     Result TryLoadKernel(const std::string &jsonPath);   /* 单次加载尝试(日志由调用方分层记) */
     Result DeployOrchestratorKernel(const std::string &kernelDir, const std::string &launchJsonPath); /* 自动部署 */
+    void RemoveDeployedKernel();
     Result MigrateViaCustChannel(const std::string &dir, uint64_t &soSize); /* CUST 通道迁移落盘 */
     Result LoadKfcChannel(aclrtFuncHandle &fh); /* KFC 通道装载(临时 json→mode=0 加载→句柄) */
     /* 成功提交后sync返回507018表示结果未确认，由部署/清理调用方检查实际状态。 */

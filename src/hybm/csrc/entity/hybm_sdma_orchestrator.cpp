@@ -10,34 +10,14 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/* hybm_sdma_orchestrator.cpp — 310P 设备发起 SDMA 的 AICPU 编排资源管理(实现)
- * 机制档案见 docs/310p/机制档案.md(SQE 配方/CP 流/工作区/通知链)。
- */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE // dladdr(GNU 扩展, 构建系统可能已定义)
-#endif
 #include "hybm_sdma_orchestrator.h"
 
-#include <cctype>
 #include <cerrno>
 #include <chrono>
-#include <climits>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <vector>
-#include "mf_scope_guard.h"
-#include <set>
+#include <ios>
 #include <string>
-#include <unistd.h>
-
-#include <sys/file.h>
-#include <sys/stat.h>
+#include <system_error>
 
 #include "vendor/vendor_api.h"
 #include "mf_env_define.h"
@@ -48,11 +28,6 @@ namespace {
 /* ACL_STREAM_DEVICE_USE_ONLY 的值(acl_rt.h:0x20): SQ 注册进 CP1 trs 表(AICPU 可查可投的前提) */
 constexpr uint32_t HYBM_ACL_STREAM_DEVICE_USE_ONLY = 0x20U;
 constexpr uint32_t HYBM_SDMA_ORCH_BLOCK_DIM = 1;       /* 单 block(kernel 状态机单线程语义) */
-constexpr char HYBM_SDMA_ORCH_FUNC_NAME[] = "HybmSdmaOrchEpoch"; /* epoch 消费 kernel 入口符号 */
-/* CP1 搜索路径(实测: 每卡独立设备 OS 文件系统, 须在本卡设备上部署) */
-constexpr char HYBM_SDMA_ORCH_DEV_SEARCH_DIR[] = "/usr/lib64/aicpu_kernels/0/aicpu_kernels_device";
-/* AICPU任务异常也可能来自system丢失退出状态，须另行确认命令实际结果。 */
-constexpr int32_t HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED = 507018;
 constexpr uint32_t HYBM_SDMA_ORCH_SUPERVISOR_MAX_ERR = 16; /* 监督线程连续失败上限(放弃后数据面停在背压) */
 
 /* 解析每轮时长(秒): MF_SDMA_ORCH_EPOCH_BUDGET_S 显式指定;
@@ -524,26 +499,7 @@ void SdmaOrchestrator::Cleanup()
     StopEpoch(); // 先停监督线程与当前轮(占用 epochStream_, 必须先于流销毁)
     DestroyEpochResources(); // 兜底(StopEpoch 早退路径下防泄漏, 幂等)
     configured_ = false; // 复位(允许后续重配置)
-    if (deviceSoOwned_ && launchStream_ != nullptr) {
-        const std::string dst = std::string(HYBM_SDMA_ORCH_DEV_SEARCH_DIR) + "/" + deviceSoName_;
-        // 首次校验提交失败时，SO 可能尚未真正加载；删除前先执行入口，保留可用的校验代码。
-        auto ret = CheckDeploymentResult(nullptr, 0, true);
-        if (ret == BM_OK) {
-            ret = KfcExec("rm -f " + dst);
-        }
-        if (ret == BM_OK || ret == HYBM_SDMA_ORCH_KFC_RESULT_UNCONFIRMED) {
-            ret = CheckDeploymentResult(nullptr, 0);
-        }
-        if (ret == BM_OK) {
-            BM_LOG_INFO("automatic deploy file removed, devId: " << devId_ << " dst: " << dst);
-        } else {
-            BM_LOG_ERROR("remove deployed kernel failed, devId: " << devId_ << " dst: " << dst << " ret: " << ret);
-        }
-    }
-    deviceSoOwned_ = false;
-    deployNonce_ = 0;
-    deviceSoName_.clear();
-    hostPid_ = 0;
+    RemoveDeployedKernel();
     if (cpStream_ != nullptr) {
         (void)VendorApi::Api()->DestroyStream(cpStream_); // SQ 随流注销
         cpStream_ = nullptr;
