@@ -21,11 +21,14 @@ Test scenarios:
                         the realistic KV-offloading benefit (shared long
                         prefix + per-request short suffix).
 
-Cache isolation methodology (same as vllm_kv_offload_mf):
-  - VLLM_SERVER_DEV_MODE=1 enables POST /reset_prefix_cache.
-  - Between miss and hit phases, reset_local_prefix_cache() clears vLLM's
-    GPU-local block cache WITHOUT touching the Mooncake store, so hit
-    requests must go through the Mooncake store connector.
+Cache isolation methodology (same for both store scenarios):
+  - vLLM starts with --no-enable-prefix-caching so its internal block cache
+    never stores or reuses prefixes; block hashes are still computed for
+    the KV connector, so the Mooncake store path stays active.
+  - --mamba-block-size keeps the hash granularity equal to the attention
+    block size when prefix caching is disabled (see MAMBA_BLOCK_SIZE above).
+  - No /reset_prefix_cache dev API is needed: Phase 2 requests can only be
+    served from the Mooncake store.
 
 Usage:
   python3 vllm_ttft_test.py                    # run all TTFT tests
@@ -45,6 +48,7 @@ Environment:
   MOONCAKE_PKG        mooncake python package dir
   MOONCAKE_BUILD      mooncake build dir
 """
+
 import os
 import sys
 import time
@@ -64,7 +68,6 @@ from vllm_integration_test import (
     kill_proc,
     cleanup_engine_cores,
     kill_all_procs,
-    reset_local_prefix_cache,
     fetch_metrics,
     find_ub_allocator_lib,
     find_mooncake_master,
@@ -93,6 +96,14 @@ VOCAB_SIZE = 151936
 
 MASTER_PORT = 50051
 
+# vllm-ascend 为 hybrid 模型推导的 attention block size（Qwen3.5-2B 在 310P 上为 640：
+# mamba page size / 每 token KV page size，向上取整到 128 的倍数）。
+# 关闭 --enable-prefix-caching 后 mamba_cache_mode 会退回 "none"，mamba_block_size
+# 默认变成 max_model_len，与 attention block size 不一致时 store 的 hash 粒度退化成
+# 两者的最小公倍数（768-token prompt 一个 hash block 都凑不出来，store 完全不工作）。
+# 显式传入与 attention block size 相同的值，保持 hash 粒度可用。
+MAMBA_BLOCK_SIZE = int(os.environ.get("TTFT_MAMBA_BLOCK_SIZE", "640"))
+
 
 def percentile(values, pct):
     if not values:
@@ -114,20 +125,20 @@ def build_prompt_ids(num_tokens, seed=None):
 
 
 def measure_ttft_ms(port, prompt_ids, max_tokens=MAX_TOKENS_TTFT):
-    body = json.dumps({
-        "model": SERVED_NAME,
-        "prompt": prompt_ids,
-        "max_tokens": max_tokens,
-        "stream": True,
-        "temperature": 0,
-        "ignore_eos": True,
-    })
-    conn = http.client.HTTPConnection("127.0.0.1", port,
-                                      timeout=TTFT_REQUEST_TIMEOUT_S)
+    body = json.dumps(
+        {
+            "model": SERVED_NAME,
+            "prompt": prompt_ids,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "temperature": 0,
+            "ignore_eos": True,
+        }
+    )
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=TTFT_REQUEST_TIMEOUT_S)
     try:
         start = time.perf_counter()
-        conn.request("POST", "/v1/completions", body=body,
-                     headers={"Content-Type": "application/json"})
+        conn.request("POST", "/v1/completions", body=body, headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         ttft_ms = 0.0
         for line in resp:
@@ -142,14 +153,12 @@ def measure_ttft_ms(port, prompt_ids, max_tokens=MAX_TOKENS_TTFT):
         conn.close()
 
 
-def measure_ttft_batch(port, num_requests=MEASURED_REQUESTS,
-                       prompt_tokens=PROMPT_TOKENS, warmup=WARMUP_REQUESTS,
-                       use_unique_prompts=True):
+def measure_ttft_batch(
+    port, num_requests=MEASURED_REQUESTS, prompt_tokens=PROMPT_TOKENS, warmup=WARMUP_REQUESTS, use_unique_prompts=True
+):
     if use_unique_prompts:
-        warmup_prompts = [build_prompt_ids(prompt_tokens, seed=-(i + 1))
-                          for i in range(warmup)]
-        measure_prompts = [build_prompt_ids(prompt_tokens, seed=i)
-                           for i in range(num_requests)]
+        warmup_prompts = [build_prompt_ids(prompt_tokens, seed=-(i + 1)) for i in range(warmup)]
+        measure_prompts = [build_prompt_ids(prompt_tokens, seed=i) for i in range(num_requests)]
     else:
         shared = build_prompt_ids(prompt_tokens)
         warmup_prompts = [shared] * warmup
@@ -177,11 +186,13 @@ def measure_ttft_batch(port, num_requests=MEASURED_REQUESTS,
 
 
 def report_stats(label, stats):
-    log(f"  [{label}] P50={stats['p50_ms']:.2f}ms "
+    log(
+        f"  [{label}] P50={stats['p50_ms']:.2f}ms "
         f"P90={stats['p90_ms']:.2f}ms "
         f"P99={stats['p99_ms']:.2f}ms "
         f"avg={stats['avg_ms']:.2f}ms "
-        f"(n={stats['count']})")
+        f"(n={stats['count']})"
+    )
 
 
 def parse_cache_hit_rate_from_log(log_path):
@@ -191,8 +202,8 @@ def parse_cache_hit_rate_from_log(log_path):
     Returns dict with local_hit_rate, external_hit_rate (floats or None).
     """
     import re as _re
-    result = {"local_hit_rate": None, "external_hit_rate": None,
-              "raw_line": ""}
+
+    result = {"local_hit_rate": None, "external_hit_rate": None, "raw_line": ""}
     if not log_path or not os.path.exists(log_path):
         return result
     try:
@@ -219,6 +230,7 @@ def parse_store_metrics_from_endpoint(metrics_text):
     Returns dict with external_queries, external_hits (floats).
     """
     import re as _re
+
     queries_val = 0.0
     hits_val = 0.0
     for line in metrics_text.splitlines():
@@ -243,6 +255,7 @@ def parse_store_metrics_from_endpoint(metrics_text):
 # Scenario 1: ttft_baseline
 # ---------------------------------------------------------------------------
 
+
 def run_baseline_test(model, port, device, timeout):
     log(f"baseline: model={model}, port={port}, device={device}")
 
@@ -252,9 +265,7 @@ def run_baseline_test(model, port, device, timeout):
         log(f"port {port} is still in use, cannot start")
         return False
 
-    cmd = build_vllm_cmd(model, port, kv_config=None,
-                         gpu_mem_util=0.50,
-                         max_model_len=1024, max_num_seqs=4)
+    cmd = build_vllm_cmd(model, port, kv_config=None, gpu_mem_util=0.50, max_model_len=1024, max_num_seqs=4)
     cmd.append("--no-enable-prefix-caching")
 
     log(f"starting vllm serve (baseline, device={device}, port={port})")
@@ -262,9 +273,7 @@ def run_baseline_test(model, port, device, timeout):
     log_path = "/tmp/vllm_test_logs/ttft_baseline.log"
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     log_file = open(log_path, "w")
-    proc = subprocess.Popen(cmd, env=env, stdout=log_file,
-                            stderr=subprocess.STDOUT,
-                            start_new_session=True)
+    proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
 
     log(f"pid={proc.pid}, waiting for server (timeout={timeout}s)...")
     ok = wait_for_server(port, timeout, proc=proc)
@@ -277,10 +286,13 @@ def run_baseline_test(model, port, device, timeout):
 
     try:
         log("server is ready, measuring baseline TTFT...")
-        stats = measure_ttft_batch(port, num_requests=MEASURED_REQUESTS,
-                                   prompt_tokens=PROMPT_TOKENS,
-                                   warmup=WARMUP_REQUESTS,
-                                   use_unique_prompts=True)
+        stats = measure_ttft_batch(
+            port,
+            num_requests=MEASURED_REQUESTS,
+            prompt_tokens=PROMPT_TOKENS,
+            warmup=WARMUP_REQUESTS,
+            use_unique_prompts=True,
+        )
         report_stats("Baseline", stats)
 
         baseline_data = {"stats": stats, "log_path": log_path}
@@ -303,6 +315,7 @@ def run_baseline_test(model, port, device, timeout):
 # Scenario 2: ttft_store_hit (MooncakeStoreConnector, miss vs hit)
 # ---------------------------------------------------------------------------
 
+
 def run_store_hit_test(model, port, device, timeout):
     log(f"store_hit: model={model}, port={port}, device={device}")
 
@@ -310,8 +323,7 @@ def run_store_hit_test(model, port, device, timeout):
     master_port = MASTER_PORT
 
     master_log_path = "/tmp/vllm_test_logs/ttft_master.log"
-    master_proc, master_log_file = start_mooncake_master(
-        master_port, master_log_path)
+    master_proc, master_log_file = start_mooncake_master(master_port, master_log_path)
     if not master_proc:
         log("cannot start mooncake_master, skipping store hit test")
         return False
@@ -320,9 +332,7 @@ def run_store_hit_test(model, port, device, timeout):
     all_log_files = [master_log_file]
 
     try:
-        return _run_store_hit_inner(model, port, device, timeout,
-                                    master_port, bootstrap_port,
-                                    all_procs, all_log_files)
+        return _run_store_hit_inner(model, port, device, timeout, master_port, bootstrap_port, all_procs, all_log_files)
     finally:
         for proc in all_procs:
             if proc is not None:
@@ -335,9 +345,7 @@ def run_store_hit_test(model, port, device, timeout):
         cleanup_engine_cores()
 
 
-def _run_store_hit_inner(model, port, device, timeout,
-                         master_port, bootstrap_port,
-                         all_procs, all_log_files):
+def _run_store_hit_inner(model, port, device, timeout, master_port, bootstrap_port, all_procs, all_log_files):
     config_path = os.path.join(_CONFIG_DIR, "mooncake_config.json")
     if not os.path.isfile(config_path):
         log(f"ERROR: mooncake 配置不存在: {config_path}")
@@ -345,21 +353,18 @@ def _run_store_hit_inner(model, port, device, timeout,
         return False
     log(f"mooncake config: {config_path}")
 
-    env = build_env(device, need_mooncake=True,
-                    bootstrap_port=bootstrap_port)
+    env = build_env(device, need_mooncake=True, bootstrap_port=bootstrap_port)
     env["MOONCAKE_CONFIG_PATH"] = config_path
     env["PYTHONHASHSEED"] = "0"
     env["MF_SMEM_TYPE"] = "bm"
     env["MF_SMEM_TRANS_ROLE"] = "Prefill"
     env["VLLM_MOONCAKE_STORE_TIER_LOG"] = "1"
-    env["VLLM_SERVER_DEV_MODE"] = "1"
 
     ub_lib = find_ub_allocator_lib()
     if ub_lib:
         log(f"preloading libub_allocator: {ub_lib}")
         existing_preload = env.get("LD_PRELOAD", "")
-        env["LD_PRELOAD"] = (f"{ub_lib}:{existing_preload}"
-                             if existing_preload else ub_lib)
+        env["LD_PRELOAD"] = f"{ub_lib}:{existing_preload}" if existing_preload else ub_lib
     else:
         log("WARNING: libub_allocator.so not found, store.so may fail to load")
 
@@ -373,10 +378,11 @@ def _run_store_hit_inner(model, port, device, timeout,
         "kv_role": "kv_both",
     }
 
-    cmd = build_vllm_cmd(model, port, kv_config,
-                         gpu_mem_util=0.50,
-                         max_model_len=1024, max_num_seqs=4)
-    cmd.append("--enable-prefix-caching")
+    cmd = build_vllm_cmd(model, port, kv_config, gpu_mem_util=0.50, max_model_len=1024, max_num_seqs=4)
+    # 参数禁用 vLLM 内部前缀缓存（memcache 测试同款做法）：本地缓存不再
+    # 存储/复用前缀，hit 只能来自 Mooncake store，无需 /reset_prefix_cache。
+    cmd.append("--no-enable-prefix-caching")
+    cmd.extend(["--mamba-block-size", str(MAMBA_BLOCK_SIZE)])
 
     log(f"starting vllm serve (store, device={device}, port={port})")
     log(f"kv-transfer-config: {json.dumps(kv_config)}")
@@ -386,9 +392,7 @@ def _run_store_hit_inner(model, port, device, timeout,
     all_procs.append(None)
     all_log_files.append(log_file)
 
-    proc = subprocess.Popen(cmd, env=env, stdout=log_file,
-                            stderr=subprocess.STDOUT,
-                            start_new_session=True)
+    proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
     all_procs[-1] = proc
 
     log(f"pid={proc.pid}, waiting for server (timeout={timeout}s)...")
@@ -400,8 +404,7 @@ def _run_store_hit_inner(model, port, device, timeout,
 
     # --- Phase 1: cache miss (unique prompts, KV stored to Mooncake store) ---
     log("===== Phase 1: cache miss TTFT (unique prompts) =====")
-    warmup_prompts = [build_prompt_ids(PROMPT_TOKENS, seed=-(i + 1))
-                      for i in range(WARMUP_REQUESTS)]
+    warmup_prompts = [build_prompt_ids(PROMPT_TOKENS, seed=-(i + 1)) for i in range(WARMUP_REQUESTS)]
     for i, prompt in enumerate(warmup_prompts):
         measure_ttft_ms(port, prompt)
         log(f"  warmup {i + 1}/{WARMUP_REQUESTS} done")
@@ -419,17 +422,13 @@ def _run_store_hit_inner(model, port, device, timeout,
     log("waiting 10s for async KV store writes to complete...")
     time.sleep(10)
 
-    # --- Phase 2: cache hit (same prompts, reset local cache first) ---
-    log("===== Phase 2: cache hit TTFT (reset local cache, hit Mooncake store) =====")
+    # --- Phase 2: cache hit (same prompts; local cache disabled via parameter) ---
+    log("===== Phase 2: cache hit TTFT (local prefix cache disabled, hit Mooncake store) =====")
     hit_latencies = []
     for i, prompt in enumerate(miss_prompts):
-        reset_ok = reset_local_prefix_cache(port)
-        if not reset_ok:
-            log(f"  WARN: reset_local_prefix_cache failed for pair {i + 1}")
         hit_ttft = measure_ttft_ms(port, prompt)
         hit_latencies.append(hit_ttft)
-        log(f"  hit  {i + 1}/{MEASURED_REQUESTS}: TTFT={hit_ttft:.2f}ms "
-            f"(miss={miss_latencies[i]:.2f}ms)")
+        log(f"  hit  {i + 1}/{MEASURED_REQUESTS}: TTFT={hit_ttft:.2f}ms (miss={miss_latencies[i]:.2f}ms)")
 
     # --- Compute stats ---
     miss_p50 = percentile(miss_latencies, 0.50)
@@ -467,24 +466,25 @@ def _run_store_hit_inner(model, port, device, timeout,
     ext_hr = cache_stats["external_hit_rate"]
     local_s = f"{local_hr:.1f}%" if local_hr is not None else "N/A"
     ext_s = f"{ext_hr:.1f}%" if ext_hr is not None else "N/A"
-    log(f"  [cache isolation] vLLM local hit rate={local_s}, "
-        f"External (Mooncake) hit rate={ext_s}")
+    log(f"  [cache isolation] vLLM local hit rate={local_s}, External (Mooncake) hit rate={ext_s}")
     if cache_stats["raw_line"]:
         log(f"  [raw] {cache_stats['raw_line']}")
 
     # 2. Fetch /metrics endpoint for Mooncake store query/hit counters
     metrics_text = fetch_metrics(port)
     store_m = parse_store_metrics_from_endpoint(metrics_text)
-    log(f"  [store metrics] external_prefix_cache_queries="
+    log(
+        f"  [store metrics] external_prefix_cache_queries="
         f"{store_m['external_queries']}, "
-        f"hits={store_m['external_hits']}")
+        f"hits={store_m['external_hits']}"
+    )
 
     # 3. Parse KV Transfer metrics for load_get evidence
     import re as _re
+
     log_content = open(log_path).read()
     load_get_retries = len(_re.findall(r"Retrying load_get", log_content))
-    save_put_counts = [int(v) for v in
-                       _re.findall(r"save_put_count=(\d+)", log_content)]
+    save_put_counts = [int(v) for v in _re.findall(r"save_put_count=(\d+)", log_content)]
     total_save_put = sum(save_put_counts) if save_put_counts else 0
 
     # --- Check MF markers ---
@@ -501,15 +501,13 @@ def _run_store_hit_inner(model, port, device, timeout,
 
     store_save_attempted = total_save_put > 0
     store_save_succeeded = total_save_put > 0
-    store_lookup_active = (store_m["external_queries"] > 0
-                           or load_get_retries > 0
-                           or ext_hr is not None)
+    store_lookup_active = store_m["external_queries"] > 0 or load_get_retries > 0 or ext_hr is not None
 
     # --- Isolation verification summary ---
     print(
         f"\n===== Cache Isolation Verification =====\n"
         f"  vLLM local prefix cache hit rate: {local_s}\n"
-        f"    (should be ~0% — proves local cache was cleared by reset)\n"
+        f"    (should be ~0% — local cache disabled via --no-enable-prefix-caching)\n"
         f"  Mooncake external prefix cache hit rate: {ext_s}\n"
         f"    (should be >0% — proves store served cache hits)\n"
         f"  /metrics external_prefix_cache_queries: "
@@ -521,10 +519,8 @@ def _run_store_hit_inner(model, port, device, timeout,
     )
 
     result = {
-        "miss": {"p50": miss_p50, "p90": miss_p90, "p99": miss_p99,
-                  "avg": miss_avg},
-        "hit": {"p50": hit_p50, "p90": hit_p90, "p99": hit_p99,
-                "avg": hit_avg},
+        "miss": {"p50": miss_p50, "p90": miss_p90, "p99": miss_p99, "avg": miss_avg},
+        "hit": {"p50": hit_p50, "p90": hit_p90, "p99": hit_p99, "avg": hit_avg},
         "ratio": ratio,
         "mf_ok": mf_ok,
         "store_save_attempted": store_save_attempted,
@@ -544,7 +540,8 @@ def _run_store_hit_inner(model, port, device, timeout,
     # --- Pass criteria ---
     # Primary: TTFT reduction proves cache hit is working.
     #   If hit_p50 < miss_p50, the store cache MUST be serving hits (local
-    #   cache was reset, so without the store, hit would equal miss).
+    #   cache is disabled by parameter, so without the store, hit would
+    #   equal miss).
     # Secondary: MF infrastructure markers + save_put metrics.
     ok = True
     if not mf_ok:
@@ -557,42 +554,50 @@ def _run_store_hit_inner(model, port, device, timeout,
         log("FAIL: miss TTFT is zero, measurement may have failed")
         ok = False
     if hit_p50 >= miss_p50:
-        log(f"WARN: hit P50 ({hit_p50:.2f}ms) >= miss P50 ({miss_p50:.2f}ms), "
-            f"no TTFT reduction from cache hit")
+        log(f"WARN: hit P50 ({hit_p50:.2f}ms) >= miss P50 ({miss_p50:.2f}ms), no TTFT reduction from cache hit")
         ok = False
 
     # --- Cache isolation verification ---
-    # vLLM local hit rate should be 0% (local cache was cleared by reset).
+    # vLLM local hit rate should be 0% (local cache disabled by parameter).
     # External hit rate should be >0% (Mooncake store served hits).
     # If either condition fails, the TTFT reduction may not be from the store.
-    local_cleared = (local_hr is not None and local_hr == 0.0)
-    external_hit = (ext_hr is not None and ext_hr > 0.0)
-    store_queried = (store_m["external_queries"] > 0 or load_get_retries > 0)
+    local_cleared = local_hr is not None and local_hr == 0.0
+    external_hit = ext_hr is not None and ext_hr > 0.0
+    store_queried = store_m["external_queries"] > 0 or load_get_retries > 0
 
     if not local_cleared:
-        log(f"WARN: vLLM local hit rate={local_s} (expected 0%). "
-            f"Local cache may not be fully cleared — TTFT reduction "
-            f"could be partially from vLLM local cache, not Mooncake store.")
+        log(
+            f"WARN: vLLM local hit rate={local_s} (expected 0%). "
+            f"Local cache may be active — TTFT reduction "
+            f"could be partially from vLLM local cache, not Mooncake store."
+        )
     if not external_hit and not store_queried:
-        log(f"WARN: External hit rate={ext_s} and no store query evidence. "
-            f"Cannot confirm TTFT reduction is from Mooncake store.")
+        log(
+            f"WARN: External hit rate={ext_s} and no store query evidence. "
+            f"Cannot confirm TTFT reduction is from Mooncake store."
+        )
     if local_cleared and (external_hit or store_queried):
-        log(f"CONFIRMED: vLLM local cache cleared (hit={local_s}), "
+        log(
+            f"CONFIRMED: vLLM local cache disabled (hit={local_s}), "
             f"Mooncake store active (external={ext_s}, "
             f"queries={store_m['external_queries']}, "
             f"load_get_retries={load_get_retries}). "
-            f"TTFT reduction is from Mooncake store.")
+            f"TTFT reduction is from Mooncake store."
+        )
 
     if ok:
-        log(f"PASS: MF infra OK + store save_put={total_save_put} "
+        log(
+            f"PASS: MF infra OK + store save_put={total_save_put} "
             f"(failed=0) + hit TTFT {ratio:.0%} of miss "
-            f"(reduction={((miss_avg - hit_avg) / miss_avg * 100):.1f}%)")
+            f"(reduction={((miss_avg - hit_avg) / miss_avg * 100):.1f}%)"
+        )
     return ok
 
 
 # ---------------------------------------------------------------------------
 # Scenario 3: ttft_offload (KV offloading with prefix extension)
 # ---------------------------------------------------------------------------
+
 
 def run_offload_test(model, port, device, timeout):
     """KV offloading TTFT: prefix extension (base from store + suffix prefill).
@@ -605,9 +610,11 @@ def run_offload_test(model, port, device, timeout):
     Phase 1: Send N unique base prompts (768 tokens) — cache miss, KV
     offloaded to store.  Measure full-prefill TTFT.
 
-    Phase 2: For each base prompt, reset local cache, then send base + 64-
-    token suffix (832 tokens total).  The base prefix should hit the store;
-    only the 64-token suffix needs prefill.  Measure offload-hit TTFT.
+    Phase 2: For each base prompt, send base + 64-token suffix (832 tokens
+    total).  The base prefix should hit the store; only the 64-token suffix
+    needs prefill.  Measure offload-hit TTFT.  vLLM's internal prefix cache
+    is disabled via --no-enable-prefix-caching, so no local-cache reset is
+    needed between phases.
 
     Comparison:
       miss TTFT (768-token full prefill)
@@ -620,8 +627,7 @@ def run_offload_test(model, port, device, timeout):
     master_port = MASTER_PORT
 
     master_log_path = "/tmp/vllm_test_logs/ttft_offload_master.log"
-    master_proc, master_log_file = start_mooncake_master(
-        master_port, master_log_path)
+    master_proc, master_log_file = start_mooncake_master(master_port, master_log_path)
     if not master_proc:
         log("cannot start mooncake_master, skipping offload test")
         return False
@@ -630,9 +636,7 @@ def run_offload_test(model, port, device, timeout):
     all_log_files = [master_log_file]
 
     try:
-        return _run_offload_inner(model, port, device, timeout,
-                                  master_port, bootstrap_port,
-                                  all_procs, all_log_files)
+        return _run_offload_inner(model, port, device, timeout, master_port, bootstrap_port, all_procs, all_log_files)
     finally:
         for proc in all_procs:
             if proc is not None:
@@ -645,9 +649,7 @@ def run_offload_test(model, port, device, timeout):
         cleanup_engine_cores()
 
 
-def _run_offload_inner(model, port, device, timeout,
-                       master_port, bootstrap_port,
-                       all_procs, all_log_files):
+def _run_offload_inner(model, port, device, timeout, master_port, bootstrap_port, all_procs, all_log_files):
     config_path = os.path.join(_CONFIG_DIR, "mooncake_config.json")
     if not os.path.isfile(config_path):
         log(f"ERROR: mooncake 配置不存在: {config_path}")
@@ -655,21 +657,18 @@ def _run_offload_inner(model, port, device, timeout,
         return False
     log(f"mooncake config: {config_path}")
 
-    env = build_env(device, need_mooncake=True,
-                    bootstrap_port=bootstrap_port)
+    env = build_env(device, need_mooncake=True, bootstrap_port=bootstrap_port)
     env["MOONCAKE_CONFIG_PATH"] = config_path
     env["PYTHONHASHSEED"] = "0"
     env["MF_SMEM_TYPE"] = "bm"
     env["MF_SMEM_TRANS_ROLE"] = "Prefill"
     env["VLLM_MOONCAKE_STORE_TIER_LOG"] = "1"
-    env["VLLM_SERVER_DEV_MODE"] = "1"
 
     ub_lib = find_ub_allocator_lib()
     if ub_lib:
         log(f"preloading libub_allocator: {ub_lib}")
         existing_preload = env.get("LD_PRELOAD", "")
-        env["LD_PRELOAD"] = (f"{ub_lib}:{existing_preload}"
-                             if existing_preload else ub_lib)
+        env["LD_PRELOAD"] = f"{ub_lib}:{existing_preload}" if existing_preload else ub_lib
     else:
         log("WARNING: libub_allocator.so not found, store.so may fail to load")
 
@@ -685,10 +684,11 @@ def _run_offload_inner(model, port, device, timeout,
 
     # max_model_len must accommodate base + suffix
     max_model_len = max(1024, PROMPT_TOKENS + OFFLOAD_SUFFIX_TOKENS + 64)
-    cmd = build_vllm_cmd(model, port, kv_config,
-                         gpu_mem_util=0.50,
-                         max_model_len=max_model_len, max_num_seqs=4)
-    cmd.append("--enable-prefix-caching")
+    cmd = build_vllm_cmd(model, port, kv_config, gpu_mem_util=0.50, max_model_len=max_model_len, max_num_seqs=4)
+    # 参数禁用 vLLM 内部前缀缓存（memcache 测试同款做法）：本地缓存不再
+    # 存储/复用前缀，hit 只能来自 Mooncake store，无需 /reset_prefix_cache。
+    cmd.append("--no-enable-prefix-caching")
+    cmd.extend(["--mamba-block-size", str(MAMBA_BLOCK_SIZE)])
 
     log(f"starting vllm serve (offload, device={device}, port={port})")
     log(f"kv-transfer-config: {json.dumps(kv_config)}")
@@ -698,9 +698,7 @@ def _run_offload_inner(model, port, device, timeout,
     all_procs.append(None)
     all_log_files.append(log_file)
 
-    proc = subprocess.Popen(cmd, env=env, stdout=log_file,
-                            stderr=subprocess.STDOUT,
-                            start_new_session=True)
+    proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
     all_procs[-1] = proc
 
     log(f"pid={proc.pid}, waiting for server (timeout={timeout}s)...")
@@ -712,8 +710,7 @@ def _run_offload_inner(model, port, device, timeout,
 
     # --- Phase 1: cache miss (unique base prompts, KV offloaded to store) ---
     log(f"===== Phase 1: cache miss TTFT (base={PROMPT_TOKENS} tokens) =====")
-    warmup_prompts = [build_prompt_ids(PROMPT_TOKENS, seed=-(i + 1))
-                      for i in range(WARMUP_REQUESTS)]
+    warmup_prompts = [build_prompt_ids(PROMPT_TOKENS, seed=-(i + 1)) for i in range(WARMUP_REQUESTS)]
     for i, prompt in enumerate(warmup_prompts):
         measure_ttft_ms(port, prompt)
         log(f"  warmup {i + 1}/{WARMUP_REQUESTS} done")
@@ -732,20 +729,18 @@ def _run_offload_inner(model, port, device, timeout,
     time.sleep(10)
 
     # --- Phase 2: prefix extension (base from store + suffix prefill) ---
-    log(f"===== Phase 2: offload hit TTFT "
-        f"(base={PROMPT_TOKENS} from store + suffix={OFFLOAD_SUFFIX_TOKENS} prefill) =====")
+    log(
+        f"===== Phase 2: offload hit TTFT "
+        f"(base={PROMPT_TOKENS} from store + suffix={OFFLOAD_SUFFIX_TOKENS} prefill) ====="
+    )
     offload_latencies = []
     for i, base_prompt in enumerate(base_prompts):
-        reset_ok = reset_local_prefix_cache(port)
-        if not reset_ok:
-            log(f"  WARN: reset_local_prefix_cache failed for pair {i + 1}")
         # Extend base with a unique suffix (different tokens for each pair)
         suffix = build_prompt_ids(OFFLOAD_SUFFIX_TOKENS, seed=4000 + i)
         extended_prompt = base_prompt + suffix
         ttft = measure_ttft_ms(port, extended_prompt)
         offload_latencies.append(ttft)
-        log(f"  offload {i + 1}/{MEASURED_REQUESTS}: "
-            f"TTFT={ttft:.2f}ms (miss={miss_latencies[i]:.2f}ms)")
+        log(f"  offload {i + 1}/{MEASURED_REQUESTS}: TTFT={ttft:.2f}ms (miss={miss_latencies[i]:.2f}ms)")
 
     # --- Compute stats ---
     miss_p50 = percentile(miss_latencies, 0.50)
@@ -782,22 +777,23 @@ def _run_offload_inner(model, port, device, timeout,
     ext_hr = cache_stats["external_hit_rate"]
     local_s = f"{local_hr:.1f}%" if local_hr is not None else "N/A"
     ext_s = f"{ext_hr:.1f}%" if ext_hr is not None else "N/A"
-    log(f"  [cache isolation] vLLM local hit rate={local_s}, "
-        f"External (Mooncake) hit rate={ext_s}")
+    log(f"  [cache isolation] vLLM local hit rate={local_s}, External (Mooncake) hit rate={ext_s}")
     if cache_stats["raw_line"]:
         log(f"  [raw] {cache_stats['raw_line']}")
 
     metrics_text = fetch_metrics(port)
     store_m = parse_store_metrics_from_endpoint(metrics_text)
-    log(f"  [store metrics] external_prefix_cache_queries="
+    log(
+        f"  [store metrics] external_prefix_cache_queries="
         f"{store_m['external_queries']}, "
-        f"hits={store_m['external_hits']}")
+        f"hits={store_m['external_hits']}"
+    )
 
     import re as _re
+
     log_content = open(log_path).read()
     load_get_retries = len(_re.findall(r"Retrying load_get", log_content))
-    save_put_counts = [int(v) for v in
-                       _re.findall(r"save_put_count=(\d+)", log_content)]
+    save_put_counts = [int(v) for v in _re.findall(r"save_put_count=(\d+)", log_content)]
     total_save_put = sum(save_put_counts) if save_put_counts else 0
 
     mf_markers = [
@@ -812,14 +808,12 @@ def _run_offload_inner(model, port, device, timeout,
     mf_ok = check_mf_markers(log_path, mf_markers, label="ttft_offload")
 
     store_save_attempted = total_save_put > 0
-    store_lookup_active = (store_m["external_queries"] > 0
-                           or load_get_retries > 0
-                           or ext_hr is not None)
+    store_lookup_active = store_m["external_queries"] > 0 or load_get_retries > 0 or ext_hr is not None
 
     print(
         f"\n===== Cache Isolation Verification =====\n"
         f"  vLLM local prefix cache hit rate: {local_s}\n"
-        f"    (should be ~0% — proves local cache was cleared by reset)\n"
+        f"    (should be ~0% — local cache disabled via --no-enable-prefix-caching)\n"
         f"  Mooncake external prefix cache hit rate: {ext_s}\n"
         f"    (should be >0% — proves store served prefix hits)\n"
         f"  /metrics external_prefix_cache_queries: "
@@ -831,10 +825,8 @@ def _run_offload_inner(model, port, device, timeout,
     )
 
     result = {
-        "miss": {"p50": miss_p50, "p90": miss_p90, "p99": miss_p99,
-                  "avg": miss_avg},
-        "offload_hit": {"p50": offload_p50, "p90": offload_p90,
-                        "p99": offload_p99, "avg": offload_avg},
+        "miss": {"p50": miss_p50, "p90": miss_p90, "p99": miss_p99, "avg": miss_avg},
+        "offload_hit": {"p50": offload_p50, "p90": offload_p90, "p99": offload_p99, "avg": offload_avg},
         "ratio": ratio,
         "mf_ok": mf_ok,
         "store_save_attempted": store_save_attempted,
@@ -864,40 +856,51 @@ def _run_offload_inner(model, port, device, timeout,
         log("FAIL: miss TTFT is zero, measurement may have failed")
         ok = False
     if offload_p50 >= miss_p50:
-        log(f"WARN: offload P50 ({offload_p50:.2f}ms) >= "
+        log(
+            f"WARN: offload P50 ({offload_p50:.2f}ms) >= "
             f"miss P50 ({miss_p50:.2f}ms), "
-            f"no TTFT reduction from prefix offloading")
+            f"no TTFT reduction from prefix offloading"
+        )
         ok = False
 
     # --- Cache isolation verification ---
-    local_cleared = (local_hr is not None and local_hr == 0.0)
-    external_hit = (ext_hr is not None and ext_hr > 0.0)
-    store_queried = (store_m["external_queries"] > 0 or load_get_retries > 0)
+    local_cleared = local_hr is not None and local_hr == 0.0
+    external_hit = ext_hr is not None and ext_hr > 0.0
+    store_queried = store_m["external_queries"] > 0 or load_get_retries > 0
 
     if not local_cleared:
-        log(f"WARN: vLLM local hit rate={local_s} (expected 0%). "
-            f"Local cache may not be fully cleared — TTFT reduction "
-            f"could be partially from vLLM local cache.")
+        log(
+            f"WARN: vLLM local hit rate={local_s} (expected 0%). "
+            f"Local cache may be active — TTFT reduction "
+            f"could be partially from vLLM local cache."
+        )
     if not external_hit and not store_queried:
-        log(f"WARN: External hit rate={ext_s} and no store query evidence. "
-            f"Cannot confirm TTFT reduction is from Mooncake store.")
+        log(
+            f"WARN: External hit rate={ext_s} and no store query evidence. "
+            f"Cannot confirm TTFT reduction is from Mooncake store."
+        )
     if local_cleared and (external_hit or store_queried):
-        log(f"CONFIRMED: vLLM local cache cleared (hit={local_s}), "
+        log(
+            f"CONFIRMED: vLLM local cache disabled (hit={local_s}), "
             f"Mooncake store active (external={ext_s}, "
             f"queries={store_m['external_queries']}, "
             f"load_get_retries={load_get_retries}). "
-            f"Prefix extension TTFT reduction is from Mooncake store.")
+            f"Prefix extension TTFT reduction is from Mooncake store."
+        )
 
     if ok:
-        log(f"PASS: MF infra OK + store save_put={total_save_put} "
+        log(
+            f"PASS: MF infra OK + store save_put={total_save_put} "
             f"+ offload TTFT {ratio:.0%} of full prefill "
-            f"(reduction={((miss_avg - offload_avg) / miss_avg * 100):.1f}%)")
+            f"(reduction={((miss_avg - offload_avg) / miss_avg * 100):.1f}%)"
+        )
     return ok
 
 
 # ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
+
 
 def run_test(tid):
     print(f"\n{'=' * 70}\n TTFT TEST: {tid}\n{'=' * 70}")

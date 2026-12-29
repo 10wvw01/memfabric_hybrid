@@ -377,8 +377,16 @@ step_vllm_test() {
     # 修复 vllm_ascend 310P model_runner 只允许 AscendStoreConnector 的问题
     _patch_vllm_ascend_310p_connector
 
+    # 修复 vllm_ascend 的 _configure_memcache_prefix_matching 守卫未覆盖
+    # MooncakeStoreConnector 的问题（导致 find_longest_cache_hit_per_group
+    # 返回裸 int，scheduler.py:701 max(per_group_hits) 抛 TypeError）
+    _patch_vllm_ascend_mooncake_per_group_hits
+
     # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
     _patch_vllm_mooncake_skip_linear_attn
+
+    # 修复 --mamba-block-size 必须配合 --enable-prefix-caching 的校验限制
+    _patch_vllm_mamba_block_size
 
     # 修复 MooncakeStore 相关问题（store.so 缺失符号 + client_service 不支持 mf 协议）
     _fix_mooncake_store
@@ -449,7 +457,9 @@ step_ttft_test() {
     _patch_vllm_hybrid_kv
     _patch_vllm_hybrid_attn_backend
     _patch_vllm_ascend_310p_connector
+    _patch_vllm_ascend_mooncake_per_group_hits
     _patch_vllm_mooncake_skip_linear_attn
+    _patch_vllm_mamba_block_size
     _fix_mooncake_store
     _patch_vllm_store_worker
 
@@ -578,6 +588,24 @@ _patch_vllm_ascend_310p_connector() {
     python3 "$patch_script"
 }
 
+_patch_vllm_ascend_mooncake_per_group_hits() {
+    # 修复 vllm_ascend 的 _configure_memcache_prefix_matching 守卫未覆盖
+    # MooncakeStoreConnector 的问题
+    # AscendHybridKVCacheCoordinator.find_longest_cache_hit_per_group 返回
+    # (blocks_tuple, hit_length_int) 裸 int，违反上游契约
+    # (blocks_tuple, hits_tuple)。_configure_memcache_prefix_matching 会绑定
+    # 正确的 _find_memcache_prefix_hit_per_group（返回 int 元组），但守卫
+    # kv_connector != "AscendStoreConnector" 排除了 MooncakeStoreConnector，
+    # 导致 scheduler.py:701 max(per_group_hits) 收到裸 int 抛 TypeError。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_ascend_mooncake_per_group_hits.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vllm_ascend mooncake per_group_hits 守卫修复: $patch_script"
+    python3 "$patch_script"
+}
+
 _patch_vllm_mooncake_skip_linear_attn() {
     # 修复 MooncakeConnector register_kv_caches 对 hybrid attention 模型的限制
     # Hybrid attention 模型的 linear_attn (SSM state) 与 self_attn (KV cache) 有不同
@@ -588,6 +616,20 @@ _patch_vllm_mooncake_skip_linear_attn() {
         return 0
     fi
     log "应用 vLLM mooncake skip linear_attn 修复: $patch_script"
+    python3 "$patch_script"
+}
+
+_patch_vllm_mamba_block_size() {
+    # 修复 vLLM 校验 --mamba-block-size 必须配合 --enable-prefix-caching 的限制
+    # kv_connector 存在时 vLLM 仍计算 block hash，外部 KV store 测试需要用
+    # --no-enable-prefix-caching 禁用内部缓存做隔离，同时保持 mamba block
+    # size 与 attention block size 一致（否则 hash 粒度退化、store 无 I/O）。
+    local patch_script="${TEST_ROOT}/scripts/patch_vllm_mamba_block_size.py"
+    if [[ ! -f "$patch_script" ]]; then
+        warn "patch 脚本不存在: $patch_script"
+        return 0
+    fi
+    log "应用 vLLM mamba-block-size 校验修复: $patch_script"
     python3 "$patch_script"
 }
 

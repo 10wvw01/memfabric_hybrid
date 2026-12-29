@@ -121,10 +121,10 @@ Qwen3.5-2B-W8A8-310P 是 hybrid attention 模型（`linear_attn` + `self_attn` �
 | # | 测试 ID | 度量目标 | 方法 |
 |---|---------|---------|------|
 | 1 | `ttft_baseline` | 基线 prefill TTFT | 无 KV transfer、无 prefix caching，10 次 unique prompt，统计 P50/P90/P99 |
-| 2 | `ttft_store_hit` | 精确命中 vs 未命中 TTFT | Phase 1 miss（unique prompt → KV 写入 store）→ Phase 2 hit（reset local cache → 同一 prompt 从 store 读 KV），100% prefix 重叠 |
+| 2 | `ttft_store_hit` | 精确命中 vs 未命中 TTFT | Phase 1 miss（unique prompt → KV 写入 store）→ Phase 2 hit（同一 prompt 从 store 读 KV，本地缓存已由参数禁用），100% prefix 重叠 |
 | 3 | `ttft_offload` | KV offloading 前缀扩展 TTFT | Phase 1 miss（768-token base prompt → KV offload）→ Phase 2 offload hit（base + 64-token suffix，base 前缀从 store 加载，仅 suffix 需要 prefill） |
 
-缓存隔离：`VLLM_SERVER_DEV_MODE=1` 启用 `POST /reset_prefix_cache`，hit/offload 请求前清除 vLLM 本地 block cache（不清除 store），对比 miss P50 vs hit P50 验证 Mooncake store prefix cache 命中降低 TTFT。
+缓存隔离：hit/offload 场景以 `--no-enable-prefix-caching` 参数禁用 vLLM 内部前缀缓存（memcache 测试同款做法），本地缓存不存储/复用前缀，命中只能来自 Mooncake store，无需 `POST /reset_prefix_cache`；hybrid 模型需同时传 `--mamba-block-size 640`（等于 vllm-ascend 推导的 attention block size，否则 hash 粒度退化、store 无 I/O）。对比 miss P50 vs hit P50 验证 Mooncake store prefix cache 命中降低 TTFT。
 
 | 环境变量 | 说明 | 默认值 |
 |---------|------|--------|
