@@ -10,6 +10,13 @@
 - 04_features：特性开关类最小样例（先放 unified address space）
 - 05_observability：观测体系设计（Prometheus + Grafana）
 
+## 310P 设备侧 SDMA 示例
+
+完成 07 内存池示例后，可按设备数量选择以下示例。
+
+- [08 单卡双 die 搬运与归约](01_basic/08_310p_aicore_aicpu_sdma/)
+- [09 双卡四 die AllReduce](01_basic/09_310p_aicore_aicpu_sdma_4rank/)
+
 ## 推荐学习顺序
 
 1. 01_basic/01_single_device_dram_pool
@@ -19,17 +26,15 @@
 5. 01_basic/05_no_xpu_host_urma_dram_pool
 6. 01_basic/06_single_card_external_stream
 7. 01_basic/07_310p_die_pair_pool（310P 专属：单卡双 die HBM/DRAM 分池验证，需 Atlas 300I Duo）
-8. 01_basic/08_310p_aicore_aicpu_sdma（310P 专属：单卡双 die AICore×AICPU SDMA 协同，需 Atlas 300I Duo）
-9. 01_basic/09_310p_aicore_aicpu_sdma_4rank（310P 专属：两张卡、每卡两个 die 的 4-rank AllReduce，需 2×Atlas 300I Duo）
-10. 02_scale_out/01_single_node_multi_device_dram
-11. 02_scale_out/02_multi_node_multi_device_dram
-12. 03_optimization/01_copy_data_batch
-13. 03_optimization/02_register
-14. 03_optimization/03_device_sdma
-15. 04_features/01_enable_unified_address_space
-16. 05_observability/01_prometheus_grafana
-17. 05_observability/02_opentelemetry
-18. 05_observability/03_dashboards
+8. 02_scale_out/01_single_node_multi_device_dram
+9. 02_scale_out/02_multi_node_multi_device_dram
+10. 03_optimization/01_copy_data_batch
+11. 03_optimization/02_register
+12. 03_optimization/03_device_sdma
+13. 04_features/01_enable_unified_address_space
+14. 05_observability/01_prometheus_grafana
+15. 05_observability/02_opentelemetry
+16. 05_observability/03_dashboards
 
 ## 统一约束
 

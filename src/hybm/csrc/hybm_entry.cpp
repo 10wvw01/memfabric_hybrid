@@ -21,6 +21,7 @@
 #include "device_rdma_transport_manager.h"
 
 #include "hybm.h"
+#include "hybm_sdma_orchestrator.h"
 #include "hybm_ptracer.h"
 #include "hybm_common_include.h"
 #include "mf_env_define.h"
@@ -32,7 +33,6 @@
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
 #include "dl_api.h"
-#include "hybm_sdma_orchestrator.h"
 
 using namespace ock::mf;
 
@@ -40,11 +40,11 @@ namespace {
 
 uint64_t g_baseAddr = 0ULL;
 int64_t initialized = 0;
+bool g_sdmaInitHeld = false;
 int32_t initedDeviceId = -1;
 void *g_allocHandle = nullptr;
 HalVmmBuffer g_metaHalBuffer;
 bool g_metaCleanupPending = false;
-bool g_sdmaInitHeld = false;
 
 std::mutex initMutex;
 } // namespace
@@ -149,6 +149,7 @@ static int32_t HybmInit(uint16_t deviceId, uint64_t flags, uint16_t producerMask
     }
     if (ret != BM_OK) {
         hybm_release_init_sdma();
+        // 首次初始化失败：initialized 仍为 0，hybm_uninit 不会执行，必须在此归还本次绑定的设备
         VendorApi::Api()->ResetOwnedDevices();
         ptracer_uninit();
         DlApi::CleanupLibrary();
@@ -186,8 +187,8 @@ HYBM_API void hybm_uninit()
     if (--initialized > 0L) {
         return;
     }
-
     hybm_release_init_sdma();
+
     if (!g_metaCleanupPending) {
         ptracer_uninit();
     }

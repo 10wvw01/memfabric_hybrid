@@ -18,6 +18,8 @@
 
 namespace ock {
 namespace mf {
+constexpr uint32_t P2P_SLOTS_PER_CARD = 8U;
+
 constexpr bool RequiresDiePairs(uint32_t rankCount) noexcept
 {
     constexpr uint32_t twoCardRanks = DIES_PER_CARD * 2U;
