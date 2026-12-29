@@ -35,7 +35,7 @@ class AicpuSdmaEngine;
 
 class HostDataOpSDMA : public DataOperator {
 public:
-    HostDataOpSDMA() noexcept = default;
+    HostDataOpSDMA() noexcept;
     explicit HostDataOpSDMA(uint32_t rankId) noexcept;
     ~HostDataOpSDMA() override;
 
