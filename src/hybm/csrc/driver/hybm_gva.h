@@ -33,7 +33,8 @@ Result CreateHalMemory(uint32_t driverDeviceId, size_t size, drv_mem_handle_t **
 Result SetHalVmmAccess(void *address, size_t size, uint32_t driverDeviceId);
 Result ReserveHalVmm(size_t size, void *expected, HalVmmBuffer &buffer);
 Result MapHalVmm(HalVmmBuffer &buffer, uint32_t driverDeviceId);
-Result AllocateHalVmm(uint32_t driverDeviceId, size_t size, void *expected, HalVmmBuffer &buffer);
+Result AllocateHalVmm(uint32_t driverDeviceId, size_t size, void *expected, HalVmmBuffer &buffer,
+                      bool allowDdrFallback = true);
 Result ReleaseHalVmm(HalVmmBuffer &buffer);
 
 int32_t HybmGetInitedLogicDeviceId();

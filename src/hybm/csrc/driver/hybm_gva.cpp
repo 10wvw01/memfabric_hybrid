@@ -134,13 +134,14 @@ Result MapHalVmm(HalVmmBuffer &buffer, uint32_t driverDeviceId)
     return SetHalVmmAccess(buffer.address, buffer.size, driverDeviceId);
 }
 
-Result AllocateHalVmm(uint32_t driverDeviceId, size_t size, void *expected, HalVmmBuffer &buffer)
+Result AllocateHalVmm(uint32_t driverDeviceId, size_t size, void *expected, HalVmmBuffer &buffer,
+                      bool allowDdrFallback)
 {
     auto ret = ReserveHalVmm(size, expected, buffer);
     if (ret != BM_OK) {
         return ret;
     }
-    ret = CreateHalMemory(driverDeviceId, buffer.size, &buffer.handle);
+    ret = CreateHalMemory(driverDeviceId, buffer.size, &buffer.handle, allowDdrFallback);
     if (ret == BM_OK) {
         ret = MapHalVmm(buffer, driverDeviceId);
     }
