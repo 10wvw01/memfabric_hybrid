@@ -181,7 +181,9 @@ struct HybmDeviceMeta {
     uint64_t reserved[10]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
 };
 static_assert(sizeof(HybmDeviceMeta) == HYBM_DEVICE_PRE_META_SIZE, "device metadata size changed");
-static_assert(offsetof(HybmDeviceMeta, physSize) == 40, "device metadata offset changed");
+static_assert(offsetof(HybmDeviceMeta, qpInfoAddress) == 24, "qpInfoAddress offset changed");
+static_assert(offsetof(HybmDeviceMeta, sdmaWorkSpace) == 32, "sdmaWorkSpace offset changed");
+static_assert(offsetof(HybmDeviceMeta, physSize) == 40, "physSize offset changed");
 
 typedef struct {
     std::vector<void *> localAddrs;

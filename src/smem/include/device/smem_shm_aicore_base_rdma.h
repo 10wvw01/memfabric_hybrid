@@ -112,18 +112,6 @@ struct cqeCtx {
     uint32_t byte32;
 };
 
-struct HybmDeviceMeta {
-    uint32_t entityId;
-    uint32_t rankId;
-    uint32_t rankSize;
-    uint32_t extraContextSize;
-    uint64_t symmetricSize;
-    uint64_t qpInfoAddress;
-    uint64_t sdmaWorkSpace;
-    uint64_t physSize;
-    uint64_t reserved[10]; // total 128B, equal HYBM_DEVICE_PRE_META_SIZE
-};
-
 /* Advance CQ tail, ring CQ doorbell and refresh the matched SQ tail after poll_cq has
  * observed all expected completions. Extracted from smem_shm_roce_poll_cq to keep that
  * function under the lizard NLOC limit. */
