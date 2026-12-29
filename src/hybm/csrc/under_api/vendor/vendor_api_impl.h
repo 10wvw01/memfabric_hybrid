@@ -232,10 +232,6 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
-    virtual Result MemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle)
-    {
-        return BM_UNDER_API_UNLOAD;
-    }
 
     virtual Result Memcpy(void *dst, size_t destMax, const void *src, size_t count, uint32_t kind)
     {

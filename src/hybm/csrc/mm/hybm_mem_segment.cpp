@@ -574,7 +574,6 @@ Result MemSegment::EnableRemotePeerAccess(int32_t remotePhyId) noexcept
         return BM_OK;
     }
 
-
     Result ret = VendorApi::Api()->EnableP2P(static_cast<uint32_t>(deviceId_), static_cast<uint32_t>(remotePhyId), 0);
     if (ret != 0) {
         BM_LOG_ERROR("enable device access failed:" << ret << " local_user:" << deviceId_

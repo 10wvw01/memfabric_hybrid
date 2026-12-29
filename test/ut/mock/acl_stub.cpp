@@ -566,16 +566,6 @@ int32_t aclrtMemExportToShareableHandle(void *handle, uint32_t handleType, uint6
     return RETURN_OK;
 }
 
-int32_t aclrtMemImportFromShareableHandle(uint64_t shareableHandle, int32_t deviceId, void **handle)
-{
-    (void)shareableHandle;
-    (void)deviceId;
-    if (handle != nullptr) {
-        *handle = reinterpret_cast<void *>(0x2004);
-    }
-    return RETURN_OK;
-}
-
 int32_t aclrtMemSetPidToShareableHandle(uint64_t shareableHandle, int32_t *pid, size_t pidNum)
 {
     (void)shareableHandle;

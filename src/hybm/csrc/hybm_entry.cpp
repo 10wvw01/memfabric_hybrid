@@ -28,7 +28,6 @@
 #include "hybm_vmm_handle_registry.h"
 #include "hybm_gva.h"
 #include "hybm_mem_segment.h"
-
 #include "hybm_version.h"
 #include "hybm_stream_manager.h"
 #include "hybm_va_manager.h"
@@ -307,16 +306,6 @@ HYBM_API const char *hybm_get_error_string(int32_t errCode)
 HYBM_API int32_t hybm_get_soc_type(void)
 {
     return static_cast<int32_t>(VendorApi::Api()->GetSocName());
-}
-
-HYBM_API int32_t hybm_get_phy_chip_id(uint32_t deviceId)
-{
-    int64_t val = 0;
-    auto ret = VendorApi::Api()->GetDeviceInfo(deviceId, 0, INFO_TYPE_PHY_CHIP_ID, &val);
-    if (ret != BM_OK) {
-        return -1;
-    }
-    return static_cast<int32_t>(val);
 }
 
 HYBM_API int32_t hybm_enable_peer_access(uint32_t localDeviceId, uint32_t peerDeviceId)
