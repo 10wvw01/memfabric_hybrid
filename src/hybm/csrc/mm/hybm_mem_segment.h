@@ -94,6 +94,11 @@ public:
      *        pre-fill it with PeerSlice; implementations only overwrite the entries that are not ordinary
      *        peer slices (e.g. ProviderPool / IgnoredProxy) and must not resize it.
      */
+    virtual uint32_t SameCardPeerRank() const noexcept
+    {
+        return UINT32_MAX;
+    }
+
     virtual Result Import(const std::vector<std::string> &allExInfo, void *addresses[], uint32_t overrideRank,
                           std::vector<ImportEntryKind> &entryKinds) noexcept = 0;
 

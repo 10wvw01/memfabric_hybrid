@@ -56,6 +56,8 @@ constexpr uint64_t SMEM_SHM_SDMA_RS_SIGNAL_STRIDE = 0x400;
 constexpr uint64_t SMEM_SHM_SDMA_SIGNAL_FLAG = 1ULL << 39;
 // 初始化后保持不变，与游标及通知参数分开占用缓存行。
 constexpr uint64_t SMEM_SHM_SDMA_RS_PRODUCER_MASK = 0xEF800;
+// 同一只读缓存行的第二个字保存 TP4 同卡对端 rank + 1，零表示尚未确认。
+constexpr uint64_t SMEM_SHM_SDMA_RS_SAME_CARD_PEER = SMEM_SHM_SDMA_RS_PRODUCER_MASK + sizeof(uint64_t);
 static_assert(SMEM_SHM_SDMA_RS_SIGNAL + 48 * SMEM_SHM_SDMA_RS_SIGNAL_STRIDE <=
               SMEM_SHM_SDMA_RS_PRODUCER_MASK, "producer mask overlaps signal parameters");
 static_assert(SMEM_SHM_SDMA_RS_PRODUCER_MASK + 64 <= SMEM_SHM_SDMA_RESERVED, "producer mask exceeds reserved area");
@@ -81,6 +83,20 @@ constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_MAIL = 0x1000;   /* 队列内: 到达�
 constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_HEAD = 0x5000;   /* 队列内: 到达消费游标(AICore 写, 独占行) */
 constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_SLOTS = 512;     /* 每队列到达深度(戳与邮件同深) */
 constexpr uint64_t SMEM_SHM_SDMA_RS_PEER_STRIDE = 0x5040; /* 队列间距(戳 0x1000+邮件 0x4000+游标行 0x40) */
+
+/* GET 可写普通本地显存或本 rank 的数据区。按剩余长度判断，避免地址加长度回绕。 */
+SMEM_SHM_SDMA_LAYOUT_FN bool SmemShmSdmaGetDstValid(uint64_t dst, uint64_t len, uint64_t poolBase,
+                                                   uint64_t poolEnd, uint64_t ownSeg, uint64_t usable)
+{
+    if (dst < poolBase) {
+        return len <= poolBase - dst;
+    }
+    if (dst >= poolEnd) {
+        return len <= UINT64_MAX - dst;
+    }
+    const uint64_t offset = dst - ownSeg;
+    return dst >= ownSeg && offset < usable && len <= usable - offset;
+}
 
 /* 对端 rank → 本端对端环下标(收发双方共用; peerRank 须 != ownRank 且 < rankSize)。
  * 去自身压缩: 小于本端的对端原样, 大于等于本端的对端前移一位, 恒 < MAX_PEERS。 */

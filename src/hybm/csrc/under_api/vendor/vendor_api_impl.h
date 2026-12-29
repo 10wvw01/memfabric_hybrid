@@ -79,6 +79,11 @@ public:
     {
         return BM_UNDER_API_UNLOAD;
     }
+    virtual Result GetFloatOverflowAddr(void **)
+    {
+        return BM_NOT_SUPPORTED;
+    }
+
     virtual Result RtStreamGetSqid(const void *stream, uint32_t *sqId)
     {
         return BM_UNDER_API_UNLOAD;

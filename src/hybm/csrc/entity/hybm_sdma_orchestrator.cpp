@@ -278,7 +278,11 @@ Result SdmaOrchestrator::ConfigureOrch(uint64_t ownSegGva, uint64_t physSize, ui
     const uint64_t wsBase = workspace_.load();
     /* 停止标志/overflow/结果区放工作区而非段内: 销毁序安全(段先销毁也不影响停止语义) */
     epochParam_.stopAddr = wsBase + HYBM_SDMA_ORCH_WS_STOP_OFF;
-    epochParam_.overflowAddr = wsBase + HYBM_SDMA_ORCH_WS_OVF_OFF;
+    void *overflow = nullptr;
+    if (VendorApi::Api()->GetFloatOverflowAddr(&overflow) != BM_OK || overflow == nullptr) {
+        overflow = reinterpret_cast<void *>(wsBase + HYBM_SDMA_ORCH_WS_OVF_OFF);
+    }
+    epochParam_.overflowAddr = reinterpret_cast<uint64_t>(overflow);
     epochParam_.resultAddr = wsBase + HYBM_SDMA_ORCH_WS_RESULT_OFF;
     epochParam_.symSize = symSize;
     epochParam_.physSize = physSize;

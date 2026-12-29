@@ -63,6 +63,8 @@ Result AscendApiImpl::LoadLibrary()
     DL_LOAD_SYM(pAclrtCreateStreamWithConfig_, aclrtCreateStreamWithConfigFunc, rtHandle_,
                 "aclrtCreateStreamWithConfig");
     DL_LOAD_SYM(pAclrtStreamGetId_, aclrtStreamGetIdFunc, rtHandle_, "aclrtStreamGetId");
+    DL_LOAD_SYM_OPTIONAL(getFloatOverflowAddr_, decltype(getFloatOverflowAddr_), rtHandle_,
+                         "aclrtCtxGetFloatOverflowAddr");
     DL_LOAD_SYM_OPTIONAL(pRtStreamGetSqid_, rtStreamGetSqidFunc, rtHandle_, "rtStreamGetSqid");
     DL_LOAD_SYM_OPTIONAL(pRtStreamGetCqid_, rtStreamGetCqidFunc, rtHandle_, "rtStreamGetCqid");
     DL_LOAD_SYM(pAclrtCreateNotify_, aclrtCreateNotifyFunc, rtHandle_, "aclrtCreateNotify");
@@ -162,6 +164,7 @@ void AscendApiImpl::CleanupLibrary()
     pAclrtCreateStream_ = nullptr;
     pAclrtCreateStreamWithConfig_ = nullptr;
     pAclrtStreamGetId_ = nullptr;
+    getFloatOverflowAddr_ = nullptr;
     pRtStreamGetSqid_ = nullptr;
     pRtStreamGetCqid_ = nullptr;
     pAclrtSetStreamAttribute_ = nullptr;
@@ -387,6 +390,11 @@ Result AscendApiImpl::StreamGetId(void *stream, int32_t *streamId)
         return BM_UNDER_API_UNLOAD;
     }
     return pAclrtStreamGetId_(stream, streamId);
+}
+
+Result AscendApiImpl::GetFloatOverflowAddr(void **addr)
+{
+    return getFloatOverflowAddr_ == nullptr ? BM_NOT_SUPPORTED : getFloatOverflowAddr_(addr);
 }
 
 Result AscendApiImpl::RtStreamGetSqid(const void *stream, uint32_t *sqId)

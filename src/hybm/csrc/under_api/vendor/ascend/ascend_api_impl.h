@@ -174,6 +174,7 @@ public:
     Result CreateStream(void **stream) override;
     Result CreateStreamWithConfig(void **stream, uint32_t prot, uint32_t config) override;
     Result StreamGetId(void *stream, int32_t *streamId) override;
+    Result GetFloatOverflowAddr(void **addr) override;
     Result RtStreamGetSqid(const void *stream, uint32_t *sqId) override;
     Result RtStreamGetCqid(const void *stream, uint32_t *cqId, uint32_t *logicCqId) override;
     Result DestroyStream(void *stream) override;
@@ -268,6 +269,7 @@ private:
     aclrtCreateStreamFunc pAclrtCreateStream_ = nullptr;
     aclrtCreateStreamWithConfigFunc pAclrtCreateStreamWithConfig_ = nullptr;
     aclrtStreamGetIdFunc pAclrtStreamGetId_ = nullptr;
+    int (*getFloatOverflowAddr_)(void **) = nullptr;
     rtStreamGetSqidFunc pRtStreamGetSqid_ = nullptr;
     rtStreamGetCqidFunc pRtStreamGetCqid_ = nullptr;
     aclrtSetStreamAttributeFunc pAclrtSetStreamAttribute_ = nullptr;

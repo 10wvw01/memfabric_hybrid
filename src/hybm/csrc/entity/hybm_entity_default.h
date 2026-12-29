@@ -134,6 +134,7 @@ private:
     Result InitDramSegment();
     Result InitTransManager();
     Result InitDataOperator();
+    Result PublishSdmaPeer() const noexcept;
     Result ConfigureOrchOnce(hybm_mem_slice_t slice);
     void PruneUnreachableSdma(hybm_options &dataOptions) const noexcept;
     bool IsStandaloneShmUrmaEnabled() const noexcept;

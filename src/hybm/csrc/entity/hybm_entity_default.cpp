@@ -334,6 +334,26 @@ int32_t MemEntityDefault::AllocLocalMemory(uint64_t size, hybm_mem_type mType, u
     return ConfigureOrchOnce(slice);
 }
 
+Result MemEntityDefault::PublishSdmaPeer() const noexcept
+{
+    const auto peer = hbmSegment_->SameCardPeerRank();
+    if (peer >= options_.rankCount || peer == options_.rankId) {
+        BM_LOG_ERROR("missing TP4 same-card peer, rank:" << options_.rankId << " device:" << options_.devId);
+        return BM_NOT_SUPPORTED;
+    }
+    const uint64_t own = reinterpret_cast<uint64_t>(hbmGva_) + options_.maxHBMSize * options_.rankId;
+    const uint64_t res = own + options_.deviceVASpace - SMEM_SHM_SDMA_RESERVED;
+    const uint64_t encoded = peer + 1U;
+    auto ret = VendorApi::Api()->Memcpy(reinterpret_cast<void *>(res + SMEM_SHM_SDMA_RS_SAME_CARD_PEER),
+                                    sizeof(encoded), &encoded, sizeof(encoded), ACL_MEMCPY_HOST_TO_DEVICE);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("write TP4 same-card peer failed, rank:" << options_.rankId << " peer:" << peer
+                                                              << " ret:" << ret);
+        return BM_ERROR;
+    }
+    return BM_OK;
+}
+
 Result MemEntityDefault::ConfigureOrchOnce(hybm_mem_slice_t slice)
 {
     if (!orchAcquired_ || orchConfigured_) {
@@ -832,6 +852,12 @@ int32_t MemEntityDefault::ImportForSegment(const ExchangeInfoReader desc[], uint
                 BM_LOG_ERROR("hbm segment import infos failed: " << ret);
             }
             return ret;
+        }
+        if (orchConfigured_ && options_.scene == HYBM_SCENE_SHM && options_.rankCount == 4) {
+            ret = PublishSdmaPeer();
+            if (ret != BM_OK) {
+                return ret;
+            }
         }
         if (userSegResults.size() != userSegInfos.size()) {
             BM_LOG_ERROR("hbm import results size mismatch, results: " << userSegResults.size()
