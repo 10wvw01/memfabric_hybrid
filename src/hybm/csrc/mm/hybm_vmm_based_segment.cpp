@@ -769,7 +769,7 @@ Result HybmVmmBasedSegment::MmapImport310P(const HostSdmaExportInfo &im, uint64_
                          << deviceId_ << " sameCard:" << sameCard << " myDevicePhyId:" << devicePhyId_
                          << " peerDevicePhyId:" << im.devicePhyId);
     drv_mem_handle_t *halHandle = nullptr;
-    auto ret = DlHalApi::HalMemImportFromShareableHandle(shareable, logicDeviceId_, &halHandle);
+    auto ret = Import310PHandle(shareable, logicDeviceId_, &halHandle);
     BM_LOG_INFO("[rank " << options_.rankId << "] 310P3 import step2: HalMemImportFromShareableHandle"
                          << " ret:" << ret << " handle:" << halHandle << " rank:" << im.rankId
                          << " deviceId:" << deviceId_ << " logicDeviceId:" << logicDeviceId_
@@ -997,35 +997,41 @@ Result HybmVmmBasedSegment::Unmap() noexcept
 }
 
 namespace {
-void UnmapAndReleaseAsync(const std::vector<std::pair<void *, drv_mem_handle_t *>> &mappings, bool releaseLva)
+void UnmapAndRelease(const std::vector<std::pair<void *, drv_mem_handle_t *>> &mappings, bool releaseLva,
+                     bool synchronous)
 {
     if (mappings.empty()) {
         return;
     }
 
+    auto release = [mappings, releaseLva]() {
+        for (const auto &[address, handle] : mappings) {
+            auto ret = DlHalApi::HalMemUnmap(address);
+            if (ret != BM_OK) {
+                BM_LOG_WARN("HalMemUnmap failed, skip lva free: ret=" << ret << " address=" << address);
+                continue;
+            }
+            if (releaseLva) {
+                HybmVaManager::GetInstance().FreeReserveLva(reinterpret_cast<uint64_t>(address), HVM_DVA);
+                ret = DlHalApi::HalMemAddressFree(address);
+                if (ret != BM_OK) {
+                    BM_LOG_WARN("HalMemAddressFree failed: ret=" << ret << " address=" << address);
+                }
+            }
+        }
+        for (const auto &[address, handle] : mappings) {
+            auto ret = DlHalApi::HalMemRelease(handle);
+            if (ret != BM_OK) {
+                BM_LOG_WARN("HalMemRelease failed, handle may leak: ret=" << ret << " handle=" << handle);
+            }
+        }
+    };
+    if (synchronous) {
+        release();
+        return;
+    }
     try {
-        std::thread([mappings, releaseLva]() {
-            for (const auto &[address, handle] : mappings) {
-                auto ret = DlHalApi::HalMemUnmap(address);
-                if (ret != BM_OK) {
-                    BM_LOG_WARN("async HalMemUnmap failed, skip lva free: ret=" << ret << " address=" << address);
-                    continue;
-                }
-                if (releaseLva) {
-                    HybmVaManager::GetInstance().FreeReserveLva(reinterpret_cast<uint64_t>(address), HVM_DVA);
-                    ret = DlHalApi::HalMemAddressFree(address);
-                    if (ret != BM_OK) {
-                        BM_LOG_WARN("async HalMemAddressFree failed: ret=" << ret << " address=" << address);
-                    }
-                }
-            }
-            for (const auto &[address, handle] : mappings) {
-                auto ret = DlHalApi::HalMemRelease(handle);
-                if (ret != BM_OK) {
-                    BM_LOG_WARN("async HalMemRelease failed, handle may leak: ret=" << ret << " handle=" << handle);
-                }
-            }
-        }).detach();
+        std::thread(std::move(release)).detach();
     } catch (const std::exception &e) {
         BM_LOG_WARN("async unmap thread failed: " << e.what() << ", " << mappings.size()
                                                   << " mappings not unmapped or released");
@@ -1056,13 +1062,20 @@ Result HybmVmmBasedSegment::RemoveImported(const std::vector<uint32_t> &ranks) n
 
     // remove imports_ infos for specified ranks
     std::set<uint32_t> removedRanks(ranks.begin(), ranks.end());
+    // A 310P peer can immediately reuse the same device address on rejoin.
+    // Drain its mappings before dropping peer access or reusing the window.
+    if (Is310PPath()) {
+        UnmapAndRelease(pendingMappings, options_.enable56BitsGva, true);
+    }
     ReleaseP2PLeases(removedRanks);
     imports_.erase(std::remove_if(imports_.begin(), imports_.end(),
                                   [&removedRanks](const HostSdmaExportInfo &info) {
                                       return removedRanks.find(info.rankId) != removedRanks.end();
                                   }),
                    imports_.end());
-    UnmapAndReleaseAsync(pendingMappings, options_.enable56BitsGva);
+    if (!Is310PPath()) {
+        UnmapAndRelease(pendingMappings, options_.enable56BitsGva, false);
+    }
     return BM_OK;
 }
 
