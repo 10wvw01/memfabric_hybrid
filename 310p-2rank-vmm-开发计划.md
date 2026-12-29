@@ -62,7 +62,7 @@ HAL 参数使用驱动逻辑设备号，保留设备可见列表重编号的支�
 > - 实机验收凭证：当时的 `examples/memory_pool/01_basic/07_310p_die_pair_pool/07_310p_die_pair_pool.cpp`
 >   （双 rank 双池三阶段 8MB 逐字校验 mismatch=0，干净销毁）；该流程现有两个后继——拆分版
 >   （HBM 池阶段位于 08 号示例、DRAM 池阶段位于 07 号示例）与单实体双池示例
->   09_single_dual_die_card_dual_pool（由验收程序直接演进而来，现为 Python 版）
+>   09_310p_single_card_dual_pool（由验收程序直接演进而来，现为 Python 版）
 > - **UT / example 复现命令见第八节（可直接复制执行）**；**V2 候选改进（PID 白名单恢复、公开 API 设备查询、算子真异步）见第九节 TODO**
 > - **开发流程踩坑记录与规范见附录（A1-A7）——构建/测试/验证前必读，防止复犯**
 >
@@ -231,21 +231,21 @@ done | tee /tmp/opencode/my_ut_all.log | sort | uniq -c | head -5; echo "===== �
 
 预期：`PASS=83`、非 PASS=7（4 个 ASAN-CRASH 存量 + 3 个网络环境，均经纯基线对照证实与本次改动无关，详见第二节）。
 
-### 8.3 Example：运行（需已安装 wheel 和 torch；10 另需 torch_npu）
+### 8.3 Example：运行（需已安装 wheel 和 torch；08 另需 torch_npu）
 
 ```bash
 export ASCEND_HOME_PATH=/usr/local/Ascend/cann-9.1.0 && \
 unset LD_PRELOAD && \
-cd examples/memory_pool/01_basic/07_single_dual_die_card_dram_pool && \
-python3 07_single_dual_die_card_dram_pool.py && \
-cd ../08_single_dual_die_card_hbm_pool && \
-python3 08_single_dual_die_card_hbm_pool.py
+cd examples/memory_pool/01_basic/07_310p_single_card_dram_pool && \
+python3 07_310p_single_card_dram_pool.py && \
+cd ../08_310p_single_card_hbm_pool && \
+python3 08_310p_single_card_hbm_pool.py
 ```
 
-预期：`07_single_dual_die_card_dram_pool ok`（DRAM 池 H2GH/GH2H 跨 rank 8MB 逐字校验）+
-`08_single_dual_die_card_hbm_pool ok`（HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L
+预期：`07_310p_single_card_dram_pool ok`（DRAM 池 H2GH/GH2H 跨 rank 8MB 逐字校验）+
+`08_310p_single_card_hbm_pool ok`（HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L
 16MB 逐字校验）。原 C++ 版（P5 验收程序）三阶段流程已拆分：HBM 池阶段位于 08 号示例，
-DRAM 池阶段位于 07 号示例；其单实体双池后继 09_single_dual_die_card_dual_pool 现为
+DRAM 池阶段位于 07 号示例；其单实体双池后继 09_310p_single_card_dual_pool 现为
 Python 版（只校验跨段路径，池内方向见 07/08 号）。
 
 ## 九、后续 TODO（V2 候选改进）

@@ -22,7 +22,7 @@ def arguments():
     parser.add_argument("--modes", nargs="+", choices=MODES)
     parser.add_argument("--backend", choices=("acl", "bm", "all"), default="all")
     parser.add_argument("--log-dir", type=Path, required=True)
-    parser.add_argument("--injector", type=Path, help="使用 bm_pool_fallback 的分配失败注入库验证 TP2 普通 DDR")
+    parser.add_argument("--injector", type=Path, help="使用 310p_pool_fallback 的分配失败注入库验证 TP2 普通 DDR")
     args = parser.parse_args()
     if args.modes and args.backend != "all" and any(not mode.startswith(args.backend) for mode in args.modes):
         parser.error("--modes 需要属于所选 backend")

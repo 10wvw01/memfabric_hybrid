@@ -56,7 +56,7 @@ def _rank_main(rank: int, joined: mp.Barrier, written: mp.Barrier):
     dram.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
-    print(f"[rank{rank}] 07_single_dual_die_card_dram_pool phase ok")
+    print(f"[rank{rank}] 07_310p_single_card_dram_pool phase ok")
 
 
 def _phase_check(handle, own_gva, peer_gva, tag, rank, written):
@@ -90,7 +90,7 @@ def main():
     for p in procs:
         p.join()
     assert all(p.exitcode == 0 for p in procs), "rank process failed"
-    print("07_single_dual_die_card_dram_pool ok")
+    print("07_310p_single_card_dram_pool ok")
 
 
 if __name__ == "__main__":

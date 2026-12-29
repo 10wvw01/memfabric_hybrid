@@ -1,4 +1,4 @@
-# 07_single_dual_die_card_dram_pool：310P Duo 单卡双 die 2-rank DRAM 池（HOST_SHM）
+# 07_310p_single_card_dram_pool：310P Duo 单卡双 die 2-rank DRAM 池（HOST_SHM）
 
 ## 场景
 
@@ -41,16 +41,16 @@ Atlas 300I Duo（Ascend310P3）单卡双 die（dev0/dev1）上组建 2-rank DRAM
 ```bash
 # 需先构建并安装 memfabric_hybrid wheel(含 310P 支持), 且需 torch(host 侧缓冲)
 pip3 install <wheel 路径>/memfabric_hybrid-*.whl torch
-python3 07_single_dual_die_card_dram_pool.py
-# 期望输出: "07_single_dual_die_card_dram_pool ok"
+python3 07_310p_single_card_dram_pool.py
+# 期望输出: "07_310p_single_card_dram_pool ok"
 ```
 
 ## Q&A
 
 - **Q：HBM 池场景在哪里？**
-  A：见 `examples/memory_pool/01_basic/08_single_dual_die_card_hbm_pool`
+  A：见 `examples/memory_pool/01_basic/08_310p_single_card_hbm_pool`
   （HBM 池 host 侧 H2G/G2H/G2G + device 侧 L2G/G2L 全方向闭环）；
-  单实体同时管理 HBM+DRAM 的双池场景见 `examples/memory_pool/01_basic/09_single_dual_die_card_dual_pool`。
+  单实体同时管理 HBM+DRAM 的双池场景见 `examples/memory_pool/01_basic/09_310p_single_card_dual_pool`。
 - **Q：join 后为什么还要同步一次才开始拷贝？**
   A：join 为动态成员语义——先 join 的 rank 在组内只有一个成员时立即返回，
     peer 的内存在其 join 完成后才完成 import/映射（对称池地址按算术即时可见，但映射就绪需对端 join）。

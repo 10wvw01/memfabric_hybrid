@@ -13,9 +13,9 @@
 在仓库根目录，加载当前CANN环境后执行：
 
     bash script/build_and_pack_run.sh --build_mode RELEASE --build_python OFF --xpu_type NPU
-    cmake -S test/integration/bm_pool_fallback -B build/bm_pool_fallback \
+    cmake -S test/integration/bm/310p_pool_fallback -B build/310p-pool-fallback \
       -DMF_OUTPUT="$PWD/output" -DCANN_HOME="$ASCEND_HOME_PATH"
-    cmake --build build/bm_pool_fallback -j8
+    cmake --build build/310p-pool-fallback -j8
 
 ## 运行
 
@@ -24,10 +24,10 @@
     export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
     export LD_LIBRARY_PATH="$PWD/output/smem/lib64:$PWD/output/hybm/lib64:$LD_LIBRARY_PATH"
     export LD_LIBRARY_PATH="$PWD/output/acc_links/lib64:$PWD/output/acc_offload/lib64:$LD_LIBRARY_PATH"
-    python3 test/integration/bm_pool_fallback/test_pool_fallback.py \
-      --binary build/bm_pool_fallback/pool_worker \
-      --injector build/bm_pool_fallback/libp2p_oom_injector.so \
-      --log-dir /workspace/my-logs-dir/bm_pool_fallback -v
+    python3 test/integration/bm/310p_pool_fallback/test_pool_fallback.py \
+      --binary build/310p-pool-fallback/pool_worker \
+      --injector build/310p-pool-fallback/libp2p_oom_injector.so \
+      --log-dir /workspace/my-logs-dir/310p-pool-fallback -v
 
 可在命令末尾追加PoolFallbackTest.test_same_card_injected_fallback等用例名运行单项。
 日志写入--log-dir指定目录。测试失败返回非零。

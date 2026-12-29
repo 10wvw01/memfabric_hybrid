@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.12)
-project(bm_pool_fallback LANGUAGES C CXX)
+project(310p_pool_fallback LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(MF_OUTPUT "" CACHE PATH "MemFabric output directory")
 set(CANN_HOME "$ENV{ASCEND_HOME_PATH}" CACHE PATH "CANN installation directory")

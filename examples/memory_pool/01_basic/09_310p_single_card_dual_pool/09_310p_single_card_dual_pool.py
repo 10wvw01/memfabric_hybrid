@@ -58,7 +58,7 @@ def _rank_main(rank: int, joined: mp.Barrier, verified: mp.Barrier):
     pool.destroy()
     bm.uninitialize(dev)
     mf.uninitialize()
-    print(f"[rank{rank}] 09_single_dual_die_card_dual_pool phase ok")
+    print(f"[rank{rank}] 09_310p_single_card_dual_pool phase ok")
 
 
 def _cross_pool_phase(handle, own_hbm_gva, peer_dram_gva, rank):
@@ -101,7 +101,7 @@ def main():
         p.join()
     if any(p.exitcode != 0 for p in procs):
         raise RuntimeError("rank process failed")
-    print("09_single_dual_die_card_dual_pool ok")
+    print("09_310p_single_card_dual_pool ok")
 
 
 if __name__ == "__main__":

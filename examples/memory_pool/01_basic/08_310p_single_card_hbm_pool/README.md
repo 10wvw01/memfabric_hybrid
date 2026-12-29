@@ -1,4 +1,4 @@
-# 08_single_dual_die_card_hbm_pool
+# 08_310p_single_card_hbm_pool
 
 ## 场景
 Atlas 300I Duo（Ascend 310P3）单张双 die 卡（dev0/dev1）组建 2-rank HBM 大池，host 侧与 device 侧发起的跨 rank 读写闭环。
@@ -40,11 +40,11 @@ Atlas 300I Duo（Ascend 310P3）单张双 die 卡（dev0/dev1）组建 2-rank HB
 依赖：已安装 **`memfabric_hybrid`**、torch、torch_npu。
 
 ```bash
-cd examples/memory_pool/01_basic/08_single_dual_die_card_hbm_pool
-python3 08_single_dual_die_card_hbm_pool.py
+cd examples/memory_pool/01_basic/08_310p_single_card_hbm_pool
+python3 08_310p_single_card_hbm_pool.py
 ```
 
-成功时打印 `08_single_dual_die_card_hbm_pool ok`。
+成功时打印 `08_310p_single_card_hbm_pool ok`。
 
 ## Q&A
 
@@ -66,8 +66,8 @@ python3 08_single_dual_die_card_hbm_pool.py
   A：可以。`create2` 同时传 HBM 与 DRAM 容量并选择 `SDMA`，每个 rank 只 `join` 一次，
   通过同一句柄按 `BmMemType.DEVICE/HOST` 分别查询两段地址；共享 DRAM 段由 `HybmHostShmSegment`
   映射并以 `HostDataOpHostShm` 搬运。双池单实体的完整演示见
-  `examples/memory_pool/01_basic/09_single_dual_die_card_dual_pool`；`HOST_SHM` 只支持纯 DRAM 池，
+  `examples/memory_pool/01_basic/09_310p_single_card_dual_pool`；`HOST_SHM` 只支持纯 DRAM 池，
   须为独立 entity（见 07 号示例）。本示例与 07 号按池类型拆分演示。
 - **Q：DRAM HOST_SHM 池场景在哪里？**
-  A：见 `examples/memory_pool/01_basic/07_single_dual_die_card_dram_pool`（H2GH/GH2H 跨 rank 校验）；
-  单机多张双 die 卡的 4-rank 扩展见 `../../02_scale_out/03_single_node_multi_dual_die_card_hbm`。
+  A：见 `examples/memory_pool/01_basic/07_310p_single_card_dram_pool`（H2GH/GH2H 跨 rank 校验）；
+  单机多张双 die 卡的 4-rank 扩展见 `../../02_scale_out/03_310p_single_node_multi_card_hbm`。

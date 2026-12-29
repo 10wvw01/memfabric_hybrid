@@ -1,13 +1,13 @@
-# 03_single_node_multi_dual_die_card_hbm
+# 03_310p_single_node_multi_card_hbm
 
 ## 场景
 单机两张 Atlas 300I Duo（dev0/dev1=card0，dev2/dev3=card1）组建 4-rank HBM 大池，跨卡全对端轮转验证数据通路。
 
 ## 目标
-在单卡双 die 场景（`../../01_basic/08_single_dual_die_card_hbm_pool`）基础上扩展到跨卡拓扑，验证跨卡 peer import、P2P 映射与全对端 L2G/G2L 读写是否工作正常。
+在单卡双 die 场景（`../../01_basic/08_310p_single_card_hbm_pool`）基础上扩展到跨卡拓扑，验证跨卡 peer import、P2P 映射与全对端 L2G/G2L 读写是否工作正常。
 
 ## 使用能力
-- 同 [08_single_dual_die_card_hbm_pool](../../01_basic/08_single_dual_die_card_hbm_pool/README.md)
+- 同 [08_310p_single_card_hbm_pool](../../01_basic/08_310p_single_card_hbm_pool/README.md)
 
 ## 规模建议
 - world_size=4（固定，dev0/dev1=card0，dev2/dev3=card1）
@@ -28,11 +28,11 @@
 依赖：已安装 **`memfabric_hybrid`**、torch、torch_npu。
 
 ```bash
-cd examples/memory_pool/02_scale_out/03_single_node_multi_dual_die_card_hbm
-python3 03_single_node_multi_dual_die_card_hbm.py
+cd examples/memory_pool/02_scale_out/03_310p_single_node_multi_card_hbm
+python3 03_310p_single_node_multi_card_hbm.py
 ```
 
-成功时打印 `03_single_node_multi_dual_die_card_hbm ok`。
+成功时打印 `03_310p_single_node_multi_card_hbm ok`。
 
 ## Q&A
 

@@ -26,5 +26,6 @@ put/get/signal/quiet 请求）相关的集成用例。
 |---|---|
 | sdma_stability | SDMA 收发长稳压测、AICPU kernel 运行期间设备同步、退出码回归 |
 
-不经过 AICPU 编排 kernel 的用例（TRANS 直拷、BM 主机直拷等）保留在上级目录。
+不经过 AICPU 编排 kernel 的用例不在本目录：TRANS 直拷位于 `test/python/trans/`，
+BM 主机直拷与设备内存回退位于 `../bm/`。
 各用例的设备、拓扑、构建与运行要求见对应子目录 README。

@@ -27,6 +27,7 @@ fusion_result.json
 test*
 !test*.c
 !benchmark/bm_310p/test_exit_status.py
+!test/integration/bm/310p_pool_fallback/test_pool_fallback.py
 minitest*
 !minitest*.c
 build_ut/

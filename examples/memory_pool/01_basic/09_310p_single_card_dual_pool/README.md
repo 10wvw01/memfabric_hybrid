@@ -1,4 +1,4 @@
-# 09_single_dual_die_card_dual_pool：310P Duo 单卡双 die 2-rank HBM+DRAM 双池跨段拷贝
+# 09_310p_single_card_dual_pool：310P Duo 单卡双 die 2-rank HBM+DRAM 双池跨段拷贝
 
 ## 场景
 
@@ -46,8 +46,8 @@ Atlas 300I Duo（Ascend310P3）上，两个 rank 分别使用同一张卡的两�
 ```bash
 # 在仓库根目录执行，先安装包含 310P 支持的 memfabric_hybrid wheel 和 torch
 export ASCEND_RT_VISIBLE_DEVICES=0,1  # 按实际情况选择同卡的两个空闲 die
-python3 examples/memory_pool/01_basic/09_single_dual_die_card_dual_pool/09_single_dual_die_card_dual_pool.py
-# 期望输出 "09_single_dual_die_card_dual_pool ok"
+python3 examples/memory_pool/01_basic/09_310p_single_card_dual_pool/09_310p_single_card_dual_pool.py
+# 期望输出 "09_310p_single_card_dual_pool ok"
 ```
 
 ## Q&A
