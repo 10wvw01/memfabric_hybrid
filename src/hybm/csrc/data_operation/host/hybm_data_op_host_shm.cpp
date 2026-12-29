@@ -40,7 +40,7 @@ void HostDataOpHostShm::UnInitialize() noexcept
     inited_ = false;
 }
 
-bool HostDataOpHostShm::IsSupportedDirection(hybm_data_copy_direction direction) const noexcept
+bool HostDataOpHostShm::IsSupportedDirection(hybm_data_copy_direction direction) noexcept
 {
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:
@@ -69,11 +69,23 @@ Result HostDataOpHostShm::CopyHostToDevice(void *destVA, const void *srcVA, uint
     return VendorApi::Api()->Memcpy(destVA, length, srcVA, length, ACL_MEMCPY_HOST_TO_DEVICE);
 }
 
+// 310P 共享内存使用同步拷贝，无法直接排入调用者的流。
+static Result WaitForExternalStream(const ExtOptions &options) noexcept
+{
+    if (options.stream == nullptr || VendorApi::Api()->GetSocName() != ASCEND_310P) {
+        return BM_OK;
+    }
+    auto ret = VendorApi::Api()->SynchronizeStream(options.stream);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("HostShm stream synchronization failed, stream:" << options.stream << " ret:" << ret);
+    }
+    return ret;
+}
+
 Result HostDataOpHostShm::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
-    (void)options;
     if (!IsSupportedDirection(direction)) {
         BM_LOG_ERROR("data copy invalid direction for host shm: " << direction);
         return BM_INVALID_PARAM;
@@ -83,7 +95,10 @@ Result HostDataOpHostShm::DataCopy(hybm_copy_params &params, hybm_data_copy_dire
         return transformRet;
     }
 
-    Result ret;
+    auto ret = WaitForExternalStream(options);
+    if (ret != BM_OK) {
+        return ret;
+    }
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:
         case HYBM_GLOBAL_HOST_TO_LOCAL_HOST:
@@ -243,7 +258,11 @@ Result HostDataOpHostShm::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
         TP_TRACE_END(TP_HYBM_HOST_SHM_BATCH, 1);
         return transformRet;
     }
-    Result ret;
+    auto ret = WaitForExternalStream(options);
+    if (ret != BM_OK) {
+        TP_TRACE_END(TP_HYBM_HOST_SHM_BATCH, 1);
+        return ret;
+    }
     TP_TRACE_BEGIN(TP_HYBM_HOST_SHM_COPY);
     switch (direction) {
         case HYBM_LOCAL_HOST_TO_GLOBAL_HOST:

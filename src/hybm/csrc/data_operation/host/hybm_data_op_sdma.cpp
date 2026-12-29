@@ -241,7 +241,12 @@ Result BatchMemcpyHostDevice(void **destAddrs, void **srcAddrs, const uint64_t *
 }
 } // namespace
 
-HostDataOpSDMA::HostDataOpSDMA() noexcept {};
+HostDataOpSDMA::HostDataOpSDMA(uint32_t rankId) noexcept
+{
+    if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P) {
+        sdmaHwts_.emplace(rankId);
+    }
+}
 
 HostDataOpSDMA::~HostDataOpSDMA()
 {
@@ -250,6 +255,11 @@ HostDataOpSDMA::~HostDataOpSDMA()
 
 Result HostDataOpSDMA::Initialize() noexcept
 {
+    if (sdmaHwts_) {
+        auto ret = sdmaHwts_->Initialize();
+        inited_ = ret == BM_OK;
+        return ret;
+    }
     if (inited_) {
         return BM_OK;
     }
@@ -289,6 +299,10 @@ Result HostDataOpSDMA::Initialize() noexcept
 
 void HostDataOpSDMA::UnInitialize() noexcept
 {
+    if (sdmaHwts_) {
+        inited_ = false;
+        return sdmaHwts_->UnInitialize();
+    }
     if (!inited_ && paramSpace_ == nullptr && aicpuEngine_ == nullptr) {
         return;
     }
@@ -310,6 +324,9 @@ Result HostDataOpSDMA::DataCopy(hybm_copy_params &params, hybm_data_copy_directi
                                 const ExtOptions &options) noexcept
 {
     BM_ASSERT_LOG_AND_RETURN(inited_, "inited_ = " << inited_, BM_NOT_INITIALIZED);
+    if (sdmaHwts_) {
+        return sdmaHwts_->Submit(params, direction, options);
+    }
 
     if (options.flags & ASYNC_COPY_FLAG || options.stream != nullptr) {
         return DataCopyAsync(params, direction, options);
@@ -457,6 +474,11 @@ Result HostDataOpSDMA::CopyGD2LH(void *hostAddr, const void *gvaAddr, size_t cou
 Result HostDataOpSDMA::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    if (sdmaHwts_) {
+        auto ret = sdmaHwts_->Submit(params, direction, options);
+        // 异步接口的正返回值保留给等待 ID，不能把 HAL 的正错误码当作提交成功。
+        return ret > 0 ? BM_DL_FUNCTION_FAILED : ret;
+    }
     Result ret;
     auto transformRet = TryTransformVa(params.src, params.dest, direction);
     if (transformRet != BM_OK) {
@@ -573,6 +595,9 @@ uint64_t HostDataOpSDMA::TransformImportedGva(uint64_t gva) noexcept
 
 Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 {
+    if (sdmaHwts_) {
+        return sdmaHwts_->Wait();
+    }
     auto directRet = aivDirectSdma_.Wait();
     if (directRet != BM_OK)
         return directRet;
@@ -583,6 +608,9 @@ Result HostDataOpSDMA::Wait(int32_t waitId) noexcept
 
 void HostDataOpSDMA::CleanUp() noexcept
 {
+    if (sdmaHwts_) {
+        return;
+    }
     aivDirectSdma_.Close();
     HybmStreamManager::DestroyAllThreadHybmStream();
     if (aicpuEngine_ != nullptr) {
@@ -975,6 +1003,10 @@ Result HostDataOpSDMA::BatchCopyG2G(hybm_batch_copy_params &params, const ExtOpt
 Result HostDataOpSDMA::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                      const ExtOptions &options) noexcept
 {
+    // HWTS 需要原始 GVA 判断所属 rank 和切片，必须在批量转换地址前提交。
+    if (sdmaHwts_) {
+        return sdmaHwts_->Submit(params, direction, options);
+    }
     auto ret = 0;
     for (uint32_t i = 0; i < params.batchSize; i++) {
         auto transformRet = TryTransformVa(params.sources[i], params.destinations[i], direction);

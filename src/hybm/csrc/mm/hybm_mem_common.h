@@ -69,6 +69,7 @@ struct MemSegmentOptions {
     hybm_scene scene = HYBM_SCENE_DEFAULT; // 场景，兼作 VA 区段选择
     hybm_deployment_mode deploymentMode = HYBM_DEPLOYMENT_MODE_IN_PROCESS;
     NodeIdentity identity{};
+    bool allowShmGrowth{false};
 };
 
 inline hybm_cluster_role_type ResolveHostComboRole(hybm_cluster_role_type role, uint64_t localSize)

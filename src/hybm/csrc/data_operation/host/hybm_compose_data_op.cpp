@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "hybm_logger.h"
+#include "hybm_data_op_host_shm.h"
 #include "hybm_data_op_factory.h"
 #include "vendor/ascend/acl_rt_def.h"
 #include "mf_env_define.h"
@@ -26,9 +27,21 @@
 
 namespace ock {
 namespace mf {
+// 仅双池需要按全局端的内存类型限制算子。共享 DRAM 的 GVA 可直接作为本地 HVA。
+DataOperatorPtr HostComposeDataOp::ResolveDualPoolOperator(hybm_data_copy_direction &direction) const noexcept
+{
+    if (direction == HYBM_GLOBAL_HOST_TO_GLOBAL_DEVICE) {
+        direction = HYBM_LOCAL_HOST_TO_GLOBAL_DEVICE;
+    } else if (direction == HYBM_GLOBAL_DEVICE_TO_GLOBAL_HOST) {
+        direction = HYBM_GLOBAL_DEVICE_TO_LOCAL_HOST;
+    }
+    return HostDataOpHostShm::IsSupportedDirection(direction) ? hostShmDataOperator_ : sdmaDataOperator_;
+}
+
 HostComposeDataOp::HostComposeDataOp(hybm_options options, transport::TransManagerPtr tm,
-                                     HybmEntityTagInfoPtr tag) noexcept
-    : options_{std::move(options)}, transport_{std::move(tm)}, entityTagInfo_{std::move(tag)}
+                                     HybmEntityTagInfoPtr tag, bool localDualPool) noexcept
+    : options_{std::move(options)}, localDualPool_(localDualPool), transport_{std::move(tm)},
+      entityTagInfo_{std::move(tag)}
 {}
 
 HostComposeDataOp::~HostComposeDataOp() noexcept {}
@@ -204,6 +217,11 @@ void HostComposeDataOp::CleanUp() noexcept
 Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_direction direction,
                                    const ExtOptions &options) noexcept
 {
+    if (localDualPool_) {
+        auto op = ResolveDualPoolOperator(direction);
+        BM_ASSERT_LOG_AND_RETURN(op != nullptr, "Missing dual pool operator, direction:" << direction, BM_ERROR);
+        return op->DataCopy(params, direction, options);
+    }
     auto availableOps = GetPrioritedDataOperators(options);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy from rank " << options.srcRankId << " to rank " << options.destRankId
@@ -235,6 +253,11 @@ Result HostComposeDataOp::DataCopy(hybm_copy_params &params, hybm_data_copy_dire
 Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
+    if (localDualPool_) {
+        auto op = ResolveDualPoolOperator(direction);
+        BM_ASSERT_LOG_AND_RETURN(op != nullptr, "Missing dual pool operator, direction:" << direction, BM_ERROR);
+        return op->BatchDataCopy(params, direction, options);
+    }
     if (options.groupMap.empty()) {
         BM_LOG_ERROR("multi-rank batch copy has empty groupMap, batchSize: " << params.batchSize);
         return BM_INVALID_PARAM;
@@ -343,6 +366,11 @@ Result HostComposeDataOp::BatchDataCopyByGroup(hybm_batch_copy_params &params, h
 Result HostComposeDataOp::DataCopyAsync(hybm_copy_params &params, hybm_data_copy_direction direction,
                                         const ExtOptions &options) noexcept
 {
+    if (localDualPool_) {
+        auto op = ResolveDualPoolOperator(direction);
+        BM_ASSERT_LOG_AND_RETURN(op != nullptr, "Missing dual pool operator, direction:" << direction, BM_ERROR);
+        return op->DataCopyAsync(params, direction, options);
+    }
     auto availableOps = GetPrioritedDataOperators(options);
     if (availableOps.empty()) {
         BM_LOG_ERROR("data copy async from rank " << options.srcRankId << " to rank " << options.destRankId
