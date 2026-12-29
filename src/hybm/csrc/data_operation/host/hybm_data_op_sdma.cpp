@@ -241,6 +241,8 @@ Result BatchMemcpyHostDevice(void **destAddrs, void **srcAddrs, const uint64_t *
 }
 } // namespace
 
+HostDataOpSDMA::HostDataOpSDMA() noexcept = default;
+
 HostDataOpSDMA::HostDataOpSDMA(uint32_t rankId) noexcept
 {
     if (VendorApi::Api()->GetSocName() == AscendSocType::ASCEND_310P) {
