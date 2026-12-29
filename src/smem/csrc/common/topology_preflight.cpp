@@ -22,7 +22,6 @@
 namespace ock {
 namespace smem {
 
-static constexpr uint32_t P2P_SLOTS_PER_CARD = 8U;
 static const std::string TOPO_PREFIX = "TOPO_";
 
 Result PublishTopologyRecord(StorePtr &store, uint32_t rankId, uint32_t devId, const std::string &logTag)
@@ -118,9 +117,9 @@ Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, u
     bool feasible = true;
     for (const auto &card : ranksPerCard) {
         uint32_t required = card.second * (static_cast<uint32_t>(rankTopos.size()) - card.second);
-        if (required > P2P_SLOTS_PER_CARD) {
+        if (required > mf::P2P_SLOTS_PER_CARD) {
             SM_LOG_ERROR("[" << logTag << "] P2P slot budget exceeded: cardId:" << card.first
-                             << " ranks:" << card.second << " required:" << required << " limit:" << P2P_SLOTS_PER_CARD
+                             << " ranks:" << card.second << " required:" << required << " limit:" << mf::P2P_SLOTS_PER_CARD
                              << " rank:" << rankId << " worldSize:" << rankSize);
             feasible = false;
         }
@@ -131,7 +130,7 @@ Result CheckTopologyP2PSlots(StorePtr &store, uint32_t rankId, uint32_t devId, u
     }
 
     SM_LOG_INFO("[" << logTag << "] topology preflight PASS: rank:" << rankId << " worldSize:" << rankSize
-                    << " cross-card slots per card all <= " << P2P_SLOTS_PER_CARD);
+                    << " cross-card slots per card all <= " << mf::P2P_SLOTS_PER_CARD);
     return SM_OK;
 }
 

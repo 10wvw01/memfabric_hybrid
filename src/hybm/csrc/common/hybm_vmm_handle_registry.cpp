@@ -62,6 +62,11 @@ int32_t VmmHandleRegistry::ExportShareableHandle(void *addr, uint64_t *shareable
         BM_LOG_ERROR("VMM导出状态无效 address:" << addr);
         return BM_DL_FUNCTION_FAILED;
     }
+    // The send and receive entities share one export for the lifetime of the allocation.
+    if (entry.useHal && entry.sharedHandle != 0) {
+        *shareableHandle = entry.sharedHandle;
+        return BM_OK;
+    }
     uint64_t shared = 0;
     Result ret;
     if (entry.useHal) {
@@ -85,6 +90,7 @@ int32_t VmmHandleRegistry::ExportShareableHandle(void *addr, uint64_t *shareable
         BM_LOG_ERROR("VMM共享句柄导出失败 address:" << addr << " HAL:" << entry.useHal << " ret:" << ret);
         return BM_DL_FUNCTION_FAILED;
     }
+    entry.sharedHandle = shared;
     *shareableHandle = shared;
     BM_LOG_INFO("VMM共享句柄导出 address:" << addr << " HAL:" << entry.useHal << " handle:" << shared);
     return BM_OK;

@@ -104,10 +104,11 @@ HYBM_API int32_t hybm_init(uint16_t deviceId, uint64_t flags)
 
     ret = hybm_init_hbm_gva(deviceId, flags, g_baseAddr, VendorApi::Api()->GetSocName(), &g_allocHandle);
     if (ret != BM_OK) {
+        // 首次初始化失败：initialized 仍为 0，hybm_uninit 不会执行，必须在此归还本次绑定的设备
         VendorApi::Api()->ResetOwnedDevices();
         ptracer_uninit();
         DlApi::CleanupLibrary();
-        BM_LOG_ERROR("hybm initialization failed, deviceId: " << deviceId << " flags: 0x" << std::hex << flags
+        BM_LOG_ERROR("hybm_init_hbm_gva failed, deviceId: " << deviceId << " flags: 0x" << std::hex << flags
                                                             << " ret: " << ret);
         return BM_ERROR;
     }
