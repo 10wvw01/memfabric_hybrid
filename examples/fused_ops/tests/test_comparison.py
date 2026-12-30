@@ -66,3 +66,74 @@ def test_mixed_switch_is_explicit_and_limited_to_memfabric(case, tmp_path, monke
         with pytest.raises(SystemExit) as exc:
             arguments()
         assert exc.value.code == 2
+
+
+def test_cli_replay_requires_separate_mixed_batch_capture(tmp_path, monkeypatch):
+    reference = tmp_path / "base.json"
+    capture = tmp_path / "capture"
+    argv = [
+        "offline.py",
+        "fused-moe",
+        "--output",
+        str(tmp_path / "new.json"),
+        "--reference",
+        str(reference),
+        "--capture-moe",
+        str(capture),
+        "--moe-combine",
+        "ordered",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        arguments()
+    argv.extend(["--fuse-mixed", "--check-only"])
+    args = arguments()
+    assert args.capture_moe == capture and args.moe_combine == "ordered"
+    capture.mkdir()
+    with pytest.raises(SystemExit):
+        arguments()
+
+
+@pytest.mark.parametrize("mode", ["ordered", "ready", "hccl4"])
+def test_cli_requires_fused_moe_for_expert_combine(tmp_path, monkeypatch, mode):
+    argv = ["offline.py", "fused", "--moe-combine", mode, "--reference", "base", "--output", str(tmp_path / "result")]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        arguments()
+
+
+@pytest.mark.parametrize("mode", ["off", "ordered", "ready", "hccl4"])
+def test_isolated_moe_never_installs_projection_hooks(mode):
+    cfg = {"additional_config": {}}
+    enable_fusion(cfg, "fused-moe", moe_only=True, moe_combine=mode)
+    options = cfg["additional_config"]["memfabric_tp2"]
+    assert options["sites"] == ["moe"] and options["moe_combine"] == mode
+    proxy = mode != "hccl4"
+    assert options["backend"] == ("fused" if proxy else "hccl")
+    assert ("store_url" in options) == proxy
+    state = workers()
+    for rank in state:
+        rank.update(
+            backend=options["backend"],
+            status=[0] if proxy else [],
+            bound={"moe": 40},
+            calls={f"moe.{i}": 1 for i in range(40)},
+        )
+    verify_coverage(state, {}, "fused-moe", moe_only=True, moe_combine=mode)
+    state[0]["bound"]["gdn"] = 30
+    with pytest.raises(RuntimeError, match="projection"):
+        verify_coverage(state, {}, "fused-moe", moe_only=True, moe_combine=mode)
+    del state[0]["bound"]["gdn"]
+    state[1]["status"] = [] if proxy else [0]
+    with pytest.raises(RuntimeError, match="session"):
+        verify_coverage(state, {}, "fused-moe", moe_only=True, moe_combine=mode)
+
+
+@pytest.mark.parametrize("case", ["hccl", "mc2", "fused"])
+def test_moe_only_requires_moe_case(case, tmp_path, monkeypatch):
+    args = ["offline.py", case, "--output", str(tmp_path / "out.json"), "--moe-only"]
+    if case != "hccl":
+        args.extend(["--reference", "hccl.json"])
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit):
+        arguments()

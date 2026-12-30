@@ -18,7 +18,18 @@ def arguments():
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--fuse-mixed", action="store_true", help="Include verification rows in eligible mixed batches")
+    parser.add_argument("--moe-only", action="store_true", help="Keep both attention projections on native HCCL")
+    parser.add_argument("--moe-combine", choices=("off", "hccl4", "ordered", "ready"), default="off")
+    parser.add_argument("--capture-moe", type=Path, help="Save both rank inputs at layer 17, only during checks")
     args = parser.parse_args()
+    if args.capture_moe and (not args.check_only or not args.fuse_mixed or args.moe_combine == "off"):
+        parser.error("--capture-moe requires --check-only, --fuse-mixed and an active --moe-combine mode")
+    if args.capture_moe and args.capture_moe.exists():
+        parser.error("Choose a fresh directory for --capture-moe")
+    if args.moe_only and args.case != "fused-moe":
+        parser.error("--moe-only requires fused-moe")
+    if args.moe_combine != "off" and args.case != "fused-moe":
+        parser.error("--moe-combine requires fused-moe")
     if args.fuse_mixed and args.case not in ("fused", "fused-moe"):
         parser.error("--fuse-mixed requires fused or fused-moe")
     if (args.case != "hccl") != bool(args.reference):
@@ -28,13 +39,16 @@ def arguments():
     return args
 
 
-def enable_fusion(cfg, case):
+def enable_fusion(cfg, case, *, moe_only=False, moe_combine="off"):
     if case == "hccl":
         return
     options = {"enabled": True, "backend": "mc2" if case == "mc2" else "fused", "sites": ["full", "gdn"]}
     if case == "fused-moe":
-        options["sites"].append("moe")
-    if case != "mc2":
+        options["sites"] = ["moe"] if moe_only else ["full", "gdn", "moe"]
+        options["moe_combine"] = moe_combine
+        if moe_only and moe_combine == "hccl4":
+            options["backend"] = "hccl"
+    if options["backend"] == "fused":
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             options["store_url"] = f"tcp://127.0.0.1:{sock.getsockname()[1]}"
@@ -124,17 +138,22 @@ def measure(llm, inputs, params):
     }
 
 
-def verify_coverage(state, previous, case):
+def verify_coverage(state, previous, case, *, moe_only=False, moe_combine="off"):
     if len(state) != 2 or {r["rank"] for r in state} != {0, 1}:
         raise RuntimeError("Missing TP workers")
+    expected = "mc2" if case == "mc2" else "fused"
+    if moe_only and moe_combine == "hccl4":
+        expected = "hccl"
+    layers = {"full": 0 if moe_only else 10, "gdn": 0 if moe_only else 30, "moe": 40 if case == "fused-moe" else 0}
     for rank in state:
-        expected = "mc2" if case == "mc2" else "fused"
-        if rank["backend"] != expected or (expected == "fused" and not rank["status"]):
-            raise RuntimeError("Missing or incorrect projection backend")
+        if rank["backend"] != expected or bool(rank["status"]) != (expected == "fused"):
+            raise RuntimeError("Missing or incorrect backend or MemFabric session")
+        if moe_only and rank["bound"] != {"moe": 40}:
+            raise RuntimeError("Expected exactly 40 MoE layers and no projection replacements")
         if any(rank["status"]):
             raise RuntimeError(f"MemFabric device status {rank['status']}")
         old = previous.get(rank["rank"], {})
-        for site, count in (("full", 10), ("gdn", 30), ("moe", 40 if case == "fused-moe" else 0)):
+        for site, count in layers.items():
             active = sum(k.startswith(site + ".") and v > old.get(k, 0) for k, v in rank["calls"].items())
             if active != count:
                 raise RuntimeError(f"{site} active layers {active}/{count}")
@@ -153,23 +172,41 @@ def main():
             raise ValueError("Supply a completed, matching HCCL run")
         if not args.check_only and not all(n in ref["metrics"] for n in ("2048", "4096")):
             raise ValueError("Performance comparison requires a timed HCCL reference")
-        enable_fusion(cfg, args.case)
+        enable_fusion(cfg, args.case, moe_only=args.moe_only, moe_combine=args.moe_combine)
+        result["moe_only"] = args.moe_only
         result["fuse_mixed"] = args.fuse_mixed
+        result["moe_combine"] = args.moe_combine
         cfg["additional_config"]["memfabric_tp2"]["fuse_mixed"] = args.fuse_mixed
+    if args.capture_moe:
+        args.capture_moe.mkdir(parents=True)
     tokenizer = AutoTokenizer.from_pretrained(cfg["model"])
     llm = LLM(**cfg)
     previous = {}
+    combined = {}
 
     def snapshot(length):
         state = llm.collective_rpc("fusion_state", timeout=60)
-        verify_coverage(state, previous, args.case)
+        verify_coverage(state, previous, args.case, moe_only=args.moe_only, moe_combine=args.moe_combine)
         previous.update({r["rank"]: r["calls"] for r in state})
+        if args.moe_combine != "off":
+            for worker in state:
+                counts = worker["combined"]
+                before = combined.get(worker["rank"], {})
+                if worker["moe_combine"] != args.moe_combine or any(
+                    counts.get(f"moe.{i}", 0) <= before.get(f"moe.{i}", 0) for i in range(40)
+                ):
+                    raise RuntimeError(f"Missing MoE combine calls on rank {worker['rank']} for {length}")
+                combined[worker["rank"]] = counts
         result.setdefault("workers", {})[length] = state
 
     try:
         greedy = SamplingParams(temperature=0, seed=0, ignore_eos=True, max_tokens=16)
         for n in ("2048", "4096"):
+            if args.capture_moe:
+                llm.collective_rpc("capture_moe", args=(str(args.capture_moe.resolve()), int(n)), timeout=60)
             batch = generate(llm, prompts(tokenizer, int(n)), greedy)
+            if args.capture_moe and not all((args.capture_moe / f"moe-{n}-r{r}.pt").exists() for r in (0, 1)):
+                raise RuntimeError(f"Missing mixed MoE inputs for {n}")
             result["checks"][n] = batch["tokens"]
             if args.reference:
                 verify_tokens(ref["checks"][n], batch["tokens"], f"{args.case} {args.mode} {n} check")
