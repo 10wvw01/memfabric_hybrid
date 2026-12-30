@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 from vllm.config import CUDAGraphMode
-
 from vllm_ascend_adapter import tp2_ar as ar
 
 
@@ -60,12 +59,16 @@ def dummy_runtime():
     runtime.calls = Counter()
     runtime.skipped = Counter()
     runtime.mixed = Counter()
+    runtime.merged = Counter()
+    runtime.fuse_mixed = False
     runtime.moe_min_rows = ar.MIN_ROWS
     return runtime
 
 
-def test_padded_and_graph_decode_use_stock():
+@pytest.mark.parametrize("fuse_mixed", [False, True])
+def test_padded_and_graph_decode_use_stock(fuse_mixed):
     runtime = dummy_runtime()
+    runtime.fuse_mixed = fuse_mixed
     entry = SimpleNamespace(memfabric_ar_region=(8, 1928, 1928))
     ctx = SimpleNamespace(cudagraph_runtime_mode=CUDAGraphMode.NONE, attn_metadata={"attn": entry})
     with patch.object(ar, "get_forward_context", return_value=ctx):
@@ -75,6 +78,20 @@ def test_padded_and_graph_decode_use_stock():
         assert runtime.region(8) is None
         ctx.cudagraph_runtime_mode = CUDAGraphMode.FULL
         assert runtime.region(1928) is None
+
+
+@pytest.mark.parametrize("rows", [1928, 1936, 1944, 1952])
+@pytest.mark.parametrize("site", ["full.3", "gdn.0", "moe.0"])
+def test_fuse_mixed_only_after_prompt_validation(rows, site):
+    runtime = dummy_runtime()
+    prompt = (rows - 1920, rows)
+    assert runtime.fused_rows(site, prompt, rows) == prompt
+    runtime.fuse_mixed = True
+    assert runtime.fused_rows(site, prompt, rows) == (0, rows)
+    assert runtime.fused_rows(site, (0, 1920), 1928) == (0, 1928)
+    assert runtime.fused_rows(site, (0, 1920), 1921) == (0, 1920)
+    assert runtime.fused_rows(site, (0, 1920), 1920) == (0, 1920)
+    assert runtime.merged == {site: 2}
 
 
 def test_projection_mixed_rows_and_fallback():
@@ -109,6 +126,14 @@ def test_projection_mixed_rows_and_fallback():
     assert torch.all(layer.forward(x)[0] == 1)
     assert base.call_count == 3 and runtime.project_rows.call_count == 1
 
+    runtime.fuse_mixed = True
+    runtime.region.return_value = (8, 1032)
+    runtime.project_rows.side_effect = lambda x, w, y, a, b: y[a:b].copy_(x[a:b] + 2)
+    out, _ = layer.forward(x)
+    assert torch.all(out == 2) and base.call_count == 3
+    assert runtime.project_rows.call_args.args[-2:] == (0, 1040)
+    assert runtime.mixed["gdn.0"] == 2 and runtime.merged["gdn.0"] == 1
+
 
 def test_moe_tail_respects_prompt_order_and_falls_back_on_both_sides():
     runtime = dummy_runtime()
@@ -126,6 +151,21 @@ def test_moe_tail_respects_prompt_order_and_falls_back_on_both_sides():
     ref = x + gate * w + 2
     ref[2:8] += 2
     torch.testing.assert_close(y, ref, rtol=0, atol=0)
+
+
+def test_merged_moe_uses_one_collective_and_preserves_row_order():
+    runtime = dummy_runtime()
+    runtime.fuse_mixed = True
+    x = torch.arange(1928, dtype=torch.float16)[:, None].expand(1928, 16).contiguous()
+    w = torch.ones_like(x)
+    gate = torch.ones(1928, 1, dtype=torch.float16)
+    runtime.reduce_rows = Mock(side_effect=lambda a, b, g, y: y.copy_(a + b * g))
+    with patch.object(ar, "tensor_model_parallel_all_reduce") as native:
+        region = runtime.fused_rows("moe.0", (8, 1928), len(x))
+        out = runtime.moe_rows(region, x, w, gate)
+    native.assert_not_called()
+    runtime.reduce_rows.assert_called_once()
+    torch.testing.assert_close(out, x + 1, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("mixed", [False, True])

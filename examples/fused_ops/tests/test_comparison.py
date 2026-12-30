@@ -1,7 +1,9 @@
 """Keep the comparison limited to the same 40 projections in both accelerated runs."""
 
+import sys
+
 import pytest
-from offline import enable_fusion, verify_coverage, verify_tokens
+from offline import arguments, enable_fusion, verify_coverage, verify_tokens
 
 
 def test_three_backends_and_optional_moe():
@@ -48,3 +50,19 @@ def test_first_different_token_reports_one_based_request_and_position():
     verify_tokens(ref, ref, "check")
     with pytest.raises(ValueError, match="sample=2 request=2 token=1 expected_id=9 actual_id=11"):
         verify_tokens(ref, [[7, 8], [11, 12]], "sample=2")
+
+
+@pytest.mark.parametrize("case", ["hccl", "mc2", "fused", "fused-moe"])
+def test_mixed_switch_is_explicit_and_limited_to_memfabric(case, tmp_path, monkeypatch):
+    argv = ["offline.py", case, "--output", str(tmp_path / "out.json")]
+    if case != "hccl":
+        argv.extend(["--reference", str(tmp_path / "hccl.json")])
+    monkeypatch.setattr(sys, "argv", argv)
+    assert arguments().fuse_mixed is False
+    argv.append("--fuse-mixed")
+    if case in ("fused", "fused-moe"):
+        assert arguments().fuse_mixed is True
+    else:
+        with pytest.raises(SystemExit) as exc:
+            arguments()
+        assert exc.value.code == 2

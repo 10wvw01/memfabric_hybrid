@@ -1,6 +1,8 @@
 #pragma once
 #include "memfabric_matmul_all_reduce_inline_layout.h"
 
+constexpr uint32_t kPreparedRowsAlign = 64;
+
 struct MemfabricMoeAllReduceTilingData {
     uint64_t gva;
     uint64_t symm;

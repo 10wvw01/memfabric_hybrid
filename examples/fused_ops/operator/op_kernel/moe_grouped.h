@@ -12,7 +12,8 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
     constexpr uint32_t chunk = 4096;
     const uint32_t core = static_cast<uint32_t>(GetBlockIdx());
     const uint32_t parts = td.parts;
-    const uint32_t chunksPerCore = td.rows * kWidth / kCores / chunk;
+    const uint32_t totalChunks = td.rows * kWidth / chunk;
+    const uint32_t chunksPerCore = totalChunks / kCores;
     auto pool = reinterpret_cast<__gm__ uint8_t*>(td.gva);
     auto own = pool + td.symm * td.rank;
     auto peer = pool + td.symm * (1 - td.rank);
@@ -48,8 +49,10 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
             const uint32_t begin = p * chunksPerCore / parts;
             const uint32_t end = (p + 1) * chunksPerCore / parts;
             const uint32_t owner = kCores - 1 - p;
-            const uint32_t len = (end - begin) * chunk;
-            const uint32_t myChunk = kCores * begin + core * (end - begin);
+            // 每块对应两行。将最后不足八块的部分交给末包中的前几个核。
+            const uint32_t extra = p + 1 == parts ? totalChunks % kCores : 0;
+            const uint32_t len = (end - begin + (core < extra ? 1U : 0U)) * chunk;
+            const uint32_t myChunk = kCores * begin + core * (end - begin) + (core < extra ? core : extra);
             const uint32_t offset = myChunk * chunkBytes;
             const uint32_t tokenBase = myChunk * chunksToRows;
             if (phase) {
@@ -118,7 +121,7 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
             wait_value(own + flag, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::GdoneWaitTimeout);
             const uint32_t from = kCores * begin * chunkBytes;
             check(get_packet(ctx, peer + sendOff + from, y + from,
-                             kCores * len * sizeof(float16_t), kTp2GetAdd),
+                             (kCores * (end - begin) + extra) * chunkBytes, kTp2GetAdd),
                   status, ProtocolError::SignalDataFail);
         }
     }

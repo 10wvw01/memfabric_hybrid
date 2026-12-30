@@ -4,7 +4,7 @@
 #include "memfabric_matmul_all_reduce_tiling.h"
 
 // 两个局部积缓冲区交替使用，随后是通知和本地序号，最后一个区接收对端局部积。
-constexpr uint32_t kInlineRowsAlign = 64;
+constexpr uint32_t kInlineRowsAlign = 8;  // 兼容混合步中每条 DFlash 请求的 8 行验证输入
 constexpr uint32_t kInlineTileRows = 128;
 constexpr uint32_t kInlineCores = 8;
 constexpr uint32_t kInlineLanes = 2;

@@ -12,6 +12,7 @@ def summary(directory):
     for case, run in zip(files, runs, strict=True):
         if (
             not run["complete"]
+            or run.get("fuse_mixed", False)
             or run["case"] != case
             or run["mode"] != base["mode"]
             or run["config"] != base["config"]
