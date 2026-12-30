@@ -199,3 +199,203 @@ def test_mc2_only_receives_prompt(mixed):
     assert mc2.call_args.args[2] == "tp"
     assert bias is None and torch.all(out[start:] == 2) and torch.all(out[:start] == 1)
     assert runtime.calls["full.3"] == 1 and runtime.mixed["full.3"] == int(mixed)
+
+
+def combine_fixture():
+    rt = dummy_runtime()
+    rt.args = (1, 2, 3, 0)
+    rt.parts = 8
+    rt.moe_combine = "ordered"
+    n = 16
+    values = torch.zeros((n, ar.WIDTH), dtype=torch.half)
+    gate = torch.full((n, 1), 0.125, dtype=torch.half)
+    hidden = values.repeat(8, 1)
+    meta = SimpleNamespace(
+        topk_weights=torch.ones((n, 8), dtype=torch.half),
+        expanded_row_idx=torch.arange(n * 8, dtype=torch.int32),
+        restore_shape=values.shape,
+    )
+    return rt, values, gate, hidden, meta
+
+
+@pytest.mark.parametrize("mode,expected", [("ordered", 2), ("ready", 3)])
+def test_combine_replaces_unpermute_once_and_restores_the_dispatcher(mode, expected):
+    runtime, values, gate, hidden, meta = combine_fixture()
+    runtime.moe_combine = mode
+    original = Mock()
+    dispatcher = type("Dispatcher", (), {"token_combine": original})()
+
+    def run():
+        return dispatcher.token_combine(hidden_states=hidden, combine_metadata=meta)
+
+    with patch.object(ar.torch.ops.custom, "memfabric_moe_combine", create=True) as kernel:
+        out, used = runtime.combine_experts(dispatcher, run, values, gate)
+    original.assert_not_called()
+    kernel.assert_called_once_with(
+        hidden, values, gate, meta.expanded_row_idx, meta.topk_weights, out, *runtime.args, 8, expected, 0
+    )
+    assert used and dispatcher.token_combine is original and "token_combine" not in vars(dispatcher)
+
+
+@pytest.mark.parametrize("failure", ["bias", "index", "weights", "restore", "length", "outside", "matrix"])
+def test_combine_keeps_native_unpermute_for_unsupported_inputs(failure):
+    runtime, values, gate, hidden, meta = combine_fixture()
+    original = Mock()
+    dispatcher = SimpleNamespace(token_combine=original)
+    bias = 1 if failure == "bias" else None
+    if failure == "index":
+        meta.expanded_row_idx = meta.expanded_row_idx.long()
+    elif failure == "weights":
+        meta.topk_weights = meta.topk_weights[:, :4].contiguous()
+    elif failure == "restore":
+        meta.restore_shape = (1, *meta.restore_shape)
+    elif failure == "length":
+        meta.expanded_row_idx = meta.expanded_row_idx[:-1]
+    elif failure == "matrix":
+        hidden = hidden[:-1]
+
+    def run():
+        return dispatcher.token_combine(hidden, meta, bias)
+
+    with (
+        patch.object(ar.torch.ops.custom, "memfabric_moe_combine", create=True) as kernel,
+        patch.object(ar, "get_ident", side_effect=[1, 2 if failure == "outside" else 1]),
+    ):
+        out, used = runtime.combine_experts(dispatcher, run, values, gate)
+    kernel.assert_not_called()
+    original.assert_called_once_with(hidden, meta, bias)
+    assert not used and out is original.return_value and dispatcher.token_combine is original
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_dispatcher_restored_on_failed_kernel(bound):
+    runtime, values, gate, hidden, meta = combine_fixture()
+    original = Mock()
+    dispatcher = type("Dispatcher", (), {"token_combine": original})()
+    if bound:
+        dispatcher.token_combine = original
+
+    def run():
+        return dispatcher.token_combine(hidden, meta)
+
+    with (
+        patch.object(ar.torch.ops.custom, "memfabric_moe_combine", side_effect=RuntimeError("boom"), create=True),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        runtime.combine_experts(dispatcher, run, values, gate)
+    assert ("token_combine" in vars(dispatcher)) == bound
+    assert dispatcher.token_combine is original
+
+
+@pytest.mark.parametrize("region,merged", [(None, False), ((0, 1024), True), ((8, 1032), True)])
+def test_only_prefill_combined_output_skips_the_second_reduce(region, merged):
+    rt, values, gate, _, _ = combine_fixture()
+    rt.combined = Counter()
+    rt.fuse_mixed = True
+    x = torch.empty((1032 if region and region[0] else 1024, ar.WIDTH), dtype=torch.half)
+    rt.region = Mock(return_value=region)
+    # 验证已归约的输出直接进入下一步。构造非常规步长，防止它触发原有尾部的二次归约。
+    result = torch.empty((ar.WIDTH, len(x)), dtype=x.dtype).t()
+    rt.moe_inputs = Mock(return_value=(result, values, gate, True))
+    rt.moe_rows = Mock()
+    runner = fake_runner()
+    native = runner.forward
+    ctx = SimpleNamespace(flash_comm_v1_enabled=False, in_profile_run=False, moe_comm_type=ar.MoECommType.ALLGATHER)
+    rt.bind_moe(runner, 17)
+    with patch.object(ar, "_EXTRA_CTX", ctx):
+        out = runner.forward(x, None)
+    assert out is (result if merged else native.return_value)
+    assert native.call_count == int(not merged) and rt.combined["moe.17"] == int(merged)
+    assert rt.moe_inputs.call_count == int(merged)
+    runner._maybe_reduce_final_output.assert_not_called()
+    rt.moe_rows.assert_not_called()
+
+
+def fake_runner():
+    return SimpleNamespace(
+        forward=Mock(),
+        _shared_experts=SimpleNamespace(gate_up_proj=object(), expert_gate=object()),
+        is_internal_router=False,
+        multistream_overlap_shared_expert=False,
+        dynamic_eplb=False,
+        enable_shared_expert_dp=False,
+        routed_scaling_factor=1,
+        routed_output_transform=None,
+        routed_input_transform=None,
+        moe_config=SimpleNamespace(hidden_dim=ar.WIDTH),
+        _maybe_add_zero_expert_output=lambda out: out,
+        _maybe_reduce_final_output=Mock(),
+    )
+
+
+@pytest.mark.parametrize("n,count", [(1928, 4), (1024, 3), (2048, 8)])
+def test_chunked_hccl_uses_exact_offsets_and_waits_after_last_launch(n, count):
+    from vllm_ascend_adapter import moe_hccl
+
+    meta = torch.arange(n * 8, dtype=torch.int32)
+    probs = meta.view(n, 8)
+    shared = torch.arange(n, dtype=torch.int32)
+    out = torch.zeros_like(shared)
+    events = []
+    group = object()
+
+    def combine(down, local, gate, indices, topk, dest, *args):
+        assert dest.storage_offset() * 8 == indices.storage_offset() == topk.storage_offset()
+        assert dest.storage_offset() == gate.storage_offset() == local.storage_offset()
+        assert len(dest) == len(local) == len(topk) == len(gate) == len(indices) // 8 > 0
+        assert len(dest) % 8 == 0
+        assert args == (0, 0, 0, 0, 1, 0, 0)
+        dest.copy_(local + 1)
+        events.append("kernel")
+
+    def reduce(tensor, **kwargs):
+        assert kwargs == {"group": group, "async_op": True}
+        events.append("launch")
+        tensor.add_(2)
+        return SimpleNamespace(wait=lambda: events.append("wait"))
+
+    with (
+        patch.object(ar.torch.ops.custom, "memfabric_moe_combine", side_effect=combine, create=True),
+        patch.object(moe_hccl.dist, "all_reduce", side_effect=reduce),
+    ):
+        actual = moe_hccl.chunked_hccl(None, shared, shared, meta, probs, out, count, group)
+    torch.testing.assert_close(actual, shared + 3, rtol=0, atol=0)
+    assert events == ["kernel", "launch"] * count + ["wait"] * count
+
+
+def test_worker_captures_first_mixed_layer_once_and_never_overwrites(tmp_path):
+    worker = dummy_runtime()
+    worker.rank = 1
+    worker.moe_combine = "ordered"
+    worker.fuse_mixed = True
+    worker.capture_moe(tmp_path, 2048)
+    data = [torch.full((8, 2), i) for i in range(6)]
+    worker.capture(*data)
+    assert worker.capture is None
+    saved = torch.load(tmp_path / "moe-2048-r1.pt", weights_only=True)
+    assert saved["layer"] == 17 and saved["rank"] == 1 and saved["input"] == 2048
+    for name, value in zip(("down", "shared", "gate", "inverse", "probs", "out"), data, strict=True):
+        assert torch.equal(saved[name], value)
+    worker.capture_moe(tmp_path, 2048)
+    with pytest.raises(FileExistsError):
+        worker.capture(*data)
+
+
+def test_isolated_hccl_fallback_does_not_use_a_memfabric_session():
+    rt = dummy_runtime()
+    rt.backend = "hccl"
+    rt.session = None
+    rt.region = Mock(return_value=(0, 1024))
+    x = torch.zeros((1024, ar.WIDTH), dtype=torch.half)
+    gate = torch.ones((1024, 1), dtype=x.dtype)
+    rt.moe_inputs = Mock(return_value=(x, x, gate, False))
+    rt.moe_rows = Mock()
+    runner = fake_runner()
+    ctx = SimpleNamespace(flash_comm_v1_enabled=False, in_profile_run=False, moe_comm_type=ar.MoECommType.ALLGATHER)
+    rt.bind_moe(runner, 0)
+    with patch.object(ar, "_EXTRA_CTX", ctx):
+        result = runner.forward(x, None)
+    assert result is runner._maybe_reduce_final_output.return_value
+    runner._maybe_reduce_final_output.assert_called_once()
+    rt.moe_rows.assert_not_called()
+    assert rt.skipped["moe.0"] == 1 and rt.calls["moe.0"] == 0
