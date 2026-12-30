@@ -1,0 +1,11 @@
+/operator/build_out/
+/operator/torch_extension/build/
+/operator/torch_extension/**/*.so
+/kernel_meta/
+/results/
+__pycache__/
+.pytest_cache/
+!tests/
+!tests/*.py
+/fusion_result.json
+/operator/torch_extension/*.egg-info/

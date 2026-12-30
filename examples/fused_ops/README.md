@@ -1,0 +1,133 @@
+# 310P3 双 die 上的 Qwen3.6 35B Prefill 融合
+
+本示例面向单机单卡双 die、TP=2、Qwen3.6-35B-A3B-w8a8 和 DFlash。固定比较 MatMul + HCCL、CANN MC² 和 MemFabric 三条投影路径。离线测试固定提交 10 条请求，在线测试用于补充观察调度和排队的影响。
+
+## 主方案的算子与接入目录
+
+| 算子 | Host 注册和分块参数 | 设备入口 |
+|---|---|---|
+| MatMul + AllReduce | [Host](operator/op_host/memfabric_matmul_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_matmul_all_reduce.cpp) |
+| MoE Mul + Add + AllReduce | [Host](operator/op_host/memfabric_moe_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_moe_all_reduce.cpp) |
+
+两个算子共用 [Python 扩展](operator/torch_extension/memfabric_fused_ops/) 和 [vLLM-Ascend 适配器](vllm_ascend_adapter/)。
+升级已有工作目录时，请从干净的构建目录重新执行下文的构建命令，并在新终端加载环境。
+直接调用扩展时使用 `from memfabric_fused_ops import SmemSession`。离线和在线测试参数保持不变。
+
+## 三组对照使用相同的投影层
+
+| 命令参数 | 目标投影的执行方式 | MoE 和 Decode |
+|---|---|---|
+| `hccl` | 保留原版 vLLM-Ascend 的行并行投影和 HCCL AllReduce | 原路径 |
+| `mc2` | `torch_npu.npu_mm_all_reduce_base`，使用 vLLM 的 TP 通信域 | 原路径 |
+| `fused` | MemFabric 分包 GET ADD，使用主线 SDK 的默认 SDMA 服务 | 原路径 |
+
+三组覆盖同一模型的 10 个完整注意力输出投影和 30 个线性注意力输出投影。两个融合组使用相同的 prompt 区间。HCCL 基线保留原始批次，因而端到端对比包含混合批次切分和结果拼接的开销。单算子回放只测相同的 prompt 行。
+
+可额外使用 `fused-moe` 启用 40 层 MoE 尾部融合。它沿用原先同时启用三处融合的方式，单独保存结果，排除在上述投影对比之外。
+
+## 融合范围与数据依赖
+
+| 位置 | 层数 | 每个 rank 的局部计算 | 两端最终输出 |
+|---|---:|---|---|
+| Full Attention 的 `self_attn.o_proj` | 10 | FP16 输入乘本端权重的转置 | 两端局部积之和 |
+| GDN 的 `linear_attn.out_proj` | 30 | 同上 | 两端局部积之和 |
+| MoE 专家输出合并（可选） | 40 | `routed + gate * shared`，每行广播一个门控值 | 两端局部结果之和 |
+
+- `operator/` 包含 Ascend C kernel、tiling、PyTorch 扩展和共享池会话。投影输入和输出均为 [M, 2048]，每端的 FP16 权重为 [2048, 2048]，MemFabric 使用 NZ，MC² 的二维接口使用 ND。模型预热后分别准备权重，避免在每次调用时重复转换。MemFabric 的 8 个 AICore 分成 4 对，每对计算 128 行，两个核各负责一半输出列。M 不超过 2048 时每两个行块组成一包，否则每四个行块组成一包。尾包按剩余行数发送。
+- 两端都将本地结果写入交替复用的对称源区及独立的输出张量。每包就绪后通知对端，确认本包两端都就绪后发起 GET ADD，将对端数据累加到本端输出。各核等待负责的请求完成，后续算子才可读取输出。MoE 尾部用核内 Vector 做乘加，默认分 8 组。两种算子均无需额外的独立 Vector 核。
+- `vllm_ascend_adapter/` 通过 `PrefillWorker` 在模型预热后安装适配，无需修改 vLLM-Ascend 源码。HCCL 对照使用同一个 Worker 选择设备，关闭融合。适配器按每条请求已计算的 token 数、prompt 长度和本步调度数定位连续 prompt。整步最多 4096 行，prompt 需为 1024 至 4096 行且按 64 行对齐。例如先有 8 行投机验证再有 1920 行 prompt，仅后 1920 行融合，前 8 行走原路径，结果按原顺序写回。纯 Decode、分散的 prompt、形状不满足要求或图捕获时沿用原路径。
+- [旧实现](legacy/) 仅保留算法源码，使用旧版 SDMA 接口，不参与构建。
+
+## 构建 SDK 和算子
+
+在 aarch64 主机上加载配套的 CANN 9.1、ATB 和 Python 环境。需要 CMake、C++ 编译器、PyTorch、torch_npu、pytest、支持 DFlash 的 vLLM 及 [GDD_ESCC/vllm-ascend](https://gitcode.com/GDD_ESCC/vllm-ascend) 的 `trunk_for_escc_v24.0`。先确保原版 vLLM 可加载主模型和草稿模型。以下命令从 MemFabric 仓库根目录开始。
+
+```bash
+bash script/build_and_pack_run.sh --build_python OFF
+cd examples/fused_ops
+export MIXFABRIC_SDK_OUT="$(realpath ../../output)"
+bash build.sh
+source ./env.sh
+export MODEL=/path/to/Qwen3.6-35B-A3B-w8a8
+export DRAFT=/path/to/Qwen3.6-35B-A3B-DFlash
+export DEVICES=0,1
+mkdir -p results
+```
+
+选同一张空闲卡上的两个设备，保持设备编号可见，避免再用环境变量重映射。每个新终端都要加载相同环境。示例使用本次构建的主机库、设备头文件和 AICPU kernel。确认原版 vLLM-Ascend 的全局投影融合与 MoE 融合开关保持关闭，以便由示例按层选择。不要混用旧的 SDK 或旧算子包。MemFabric 采用主线的 SDMA 服务和默认队列配置。会话中的算子在同一条计算流上顺序发射。测量使用计算流同步，避免等待其他流上的常驻任务。
+
+## 配置融合算子的信号等待上限
+
+投影和 MoE 在核内等待本地进度或对端 READY 时，每轮最多检查信号 2²² 次。信号满足后立即继续计算。设置环境变量 `MF_FUSED_WAIT_WINDOWS` 可以限制每次等待的轮数，默认 64，范围为 1 到 256。请在启动所有 rank 前统一设置，修改后重启进程以重新生成 tiling。310P 的实际轮询耗时随负载变化，轮数不能直接换算为秒。增大上限可以容忍更长的单侧阻塞，也会延迟对端失联时的报错。此设置只影响融合算子内部的信号等待，SDK 的 SDMA 队列和 quiet 沿用各自的限制。
+
+首轮超出预算时，每个核保存本会话的第一次长等待，然后继续检查原信号，避免重复累加。耗尽全部轮数后再检查一次信号，若仍未满足则记录终止信息并触发 Trap。流同步完成后可调用 `session.wait_diagnostics()`，离线 worker 快照也包含同名字段。每条记录包含 rank、核号、算子、执行序号 epoch、信号在本端对称区中的字节偏移、期望值、采样值和轮数。155 表示等待对端通知，157 表示等待本地计算进度，105 表示等待本地搬运完成。仅有 `terminal=false` 记录时还需结合最终状态判断执行结果。发生 Trap 后设备上下文可能无法继续读回记录。
+
+使用以下命令分别让一个 rank 晚进入投影和 MoE，核对归约结果和长等待记录。该验证包含人为延迟，单独运行。
+
+```bash
+MF_FUSED_WAIT_WINDOWS=8 python tests/check_ops.py --devices "$DEVICES" --check-wait
+```
+
+## 三组单算子正确性和性能测试
+
+```bash
+python -m pytest -q tests
+python tests/check_ops.py --devices "$DEVICES"
+python benchmark/projection.py --devices "$DEVICES" --output results/projection.json
+```
+
+默认构造可精确表示的 FP16 数据，测试 1024、1920、2048、3968 和 4096 行。三组共享相同的输入和权重数值。在计时前核对输出并各预热 3 次，随后轮换执行顺序采样 5 轮，每个 NPU Event 区间连续执行 20 次。每轮先将区间时间除以 20，再取较慢 rank 的时间，最后取五轮平均。输出 JSON 保存每端样本、平均耗时（微秒）和耗时降幅。创建通信域、权重准备、同步会合和输出校验在计时区间外。
+
+可选 `--capture DIR` 回放已保存的真实混合批次。目录下需要 `{length}-{site}-mix-r{rank}.pt`，其中 length 为 2048 或 4096，site 为 `full.3` 或 `gdn.0`，rank 为 0 或 1。每个文件用 `torch.save` 保存字典，含 `name`、`length`、`rank`、`region`（prompt 首行、结束行，左闭右开）与 `inputs`（本端激活和未转置的逻辑权重）。混合步只回放连续的 prompt 区间，实际行数随结果输出。
+
+## 离线推理与 TTFT 对比
+
+以下命令使用三个独立进程依次运行同一模式，每个进程同时覆盖 2K 和 4K。完整测试包含正确性检查。若仅验证功能，三条推理命令都加 `--check-only`，跳过最后的计时汇总命令。输出文件必须使用新路径。
+
+```bash
+(
+  set -e
+  for mode in eager graph; do
+    dir="results/$mode"
+    python benchmark/offline.py hccl --mode "$mode" --devices "$DEVICES" --output "$dir/hccl.json"
+    for case in mc2 fused; do
+      python benchmark/offline.py "$case" --mode "$mode" --devices "$DEVICES" \
+        --reference "$dir/hccl.json" --output "$dir/$case.json"
+    done
+  done
+  python benchmark/compare.py results/eager results/graph
+)
+```
+
+两个 rank 都要实际调用目标层。每种长度先进行一次贪心输出检查，之后单独预热 3 轮并采样 5 轮。所有请求固定贪心生成 16 个 token，计时样本也逐条核对。结果汇总前检查模型参数、执行模式、输出及层覆盖，按输入长度和组别打印首条、平均、末条 TTFT 及相对 HCCL 的降幅。既有的不同采样策略或替换范围的文件请重新采集。
+
+| 参数 | 两种模式的共同值 |
+|---|---|
+| 输入 / 输出 | 每条 2048 或 4096 个输入 token，输出 16 个，忽略 EOS |
+| 调度 | 每批 10 条，最多 10 条序列，每步预算 2048 token，最大长度 8192 |
+| 缓存 | 启用分块 Prefill，关闭前缀缓存和异步调度，KV 缓存 3 GiB，Mamba 状态 FP32 |
+| 投机推理 | DFlash 提议 7 个 token，草稿 TP=2 |
+
+Eager 全程即时执行。图模式设置 `FULL_DECODE_ONLY`，捕获尺寸为 80，Prefill 仍即时执行。4096 个输入 token 会跨步处理，单次投影行数由调度决定。
+
+- `metrics` 按输入长度保存数据。每轮使用 vLLM 的 `first_token_latency` 转为毫秒。`first_ms`、`mean_ms`、`last_ms` 分别对输入顺序的首条、整批平均和末条跨轮求均值。首末条按提交位置区分。耗时降幅 `drop_pct = 100 × (1 − 融合平均 TTFT / HCCL 平均 TTFT)`。
+- `samples` 保留每轮的逐请求 TTFT、输出 token 和整批生成耗时。整批耗时包括后续生成，不能用于直接推算通信时间。仅做正确性检查的文件不能用作计时参考。
+- `workers` 中的 `bound` 记录已安装层数，`calls`、`mixed` 和 `skipped` 为进程累计计数。相邻快照之差对应这段调用，计时阶段的计数含预热。若更换权重、依赖、设备、推理参数或采样方式，请重新采集对照。
+
+## 在线补充测试
+
+在服务端运行下列命令。使用 `--dry-run` 可以只打印启动参数。一次启动一个服务，依次选择 `hccl`、`mc2` 和 `fused`，测试完成后关闭前一个服务再切换。图模式加 `--mode graph`。
+
+```bash
+python benchmark/online.py fused --devices "$DEVICES"
+```
+
+在加载相同模型变量的另一个终端执行客户端命令，每次使用不同的输出文件名。50 条为请求总数，同时最多 10 条在途，调度批量由服务端决定。
+
+```bash
+vllm bench serve --backend vllm --endpoint /v1/completions \
+  --model qwen36 --tokenizer "$MODEL" --dataset-name random \
+  --random-input-len 4096 --random-output-len 16 --num-prompts 50 \
+  --max-concurrency 10 --ignore-eos --save-result \
+  --result-dir results --result-filename online-fused.json
+```
