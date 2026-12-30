@@ -155,6 +155,10 @@ struct HybmDeviceMeta {
     uint64_t physSize;          /* 段物理大小(=建池 localSize; 设备侧邮箱保留区定位) */
     uint64_t reserved[10];      // 对齐保留槽, 总尺寸 128B 不变
 };
+static_assert(sizeof(HybmDeviceMeta) == HYBM_DEVICE_PRE_META_SIZE, "device metadata size changed");
+static_assert(offsetof(HybmDeviceMeta, qpInfoAddress) == 24, "qpInfoAddress offset changed");
+static_assert(offsetof(HybmDeviceMeta, sdmaWorkSpace) == 32, "sdmaWorkSpace offset changed");
+static_assert(offsetof(HybmDeviceMeta, physSize) == 40, "physSize offset changed");
 
 typedef struct {
     std::vector<void *> localAddrs;
