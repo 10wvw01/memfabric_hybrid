@@ -86,10 +86,13 @@ __aicore__ inline bool get_packet(const smem_shm_sdma_ctx_t& ctx, GM_ADDR src, G
                                     accumulate ? SMEM_SHM_SDMA_OP_ADD_FP16 : SMEM_SHM_SDMA_OP_COPY);
 }
 
-__aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td, GM_ADDR x, GM_ADDR w, GM_ADDR y)
+template <uint32_t lanesPerTile>
+__aicore__ inline void matmul_tiles(const MemfabricMatmulAllReduceTilingData& td, GM_ADDR x, GM_ADDR w, GM_ADDR y)
 {
+    constexpr uint32_t tilesPerRound = kCores / lanesPerTile;
+    static_assert(kCores % lanesPerTile == 0, "invalid projection group");
     constexpr uint32_t tileM = kInlineTileRows;
-    constexpr uint32_t laneN = kWidth / kInlineLanes;
+    constexpr uint32_t laneN = kWidth / lanesPerTile;
     constexpr uint32_t tileBytes = tileM * kRowBytes;
     constexpr uint32_t chunk = 4096;
     constexpr uint32_t baseN = 256;
@@ -101,21 +104,21 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
     constexpr uint32_t mmBytes = TOTAL_UB_SIZE - reservedBytes - stageBytes;
     static_assert(kInlineRowsAlign * laneN % chunk == 0, "ragged vector tail");
     const uint32_t core = static_cast<uint32_t>(GetBlockIdx());
-    const uint32_t lane = core % kInlineLanes;
-    const uint32_t pair = core / kInlineLanes;
+    const uint32_t lane = core % lanesPerTile;
+    const uint32_t tileInRound = core / lanesPerTile;
     const uint32_t tiles = (td.rows + tileM - 1) / tileM;
     const uint32_t packetTiles = tp2_projection_tiles(td.rows);
-    // 短输入分成两个四核组，每组每轮处理 256 行。长输入由八个核一起处理 512 行。
-    const uint32_t groupSize = packetTiles * kInlineLanes;
+    // 每包的行块数取决于总行数，每块的输出列数由同组各核平分。
+    const uint32_t groupSize = packetTiles * lanesPerTile;
     const uint32_t firstCore = core - core % groupSize;
-    const uint32_t firstPair = firstCore / kInlineLanes;
-    const uint32_t rounds = (tiles + kInlinePairs - 1 - firstPair) / kInlinePairs;
+    const uint32_t firstTile = firstCore / lanesPerTile;
+    const uint32_t rounds = (tiles + tilesPerRound - 1 - firstTile) / tilesPerRound;
     // 长输入在发起 GET 两轮之后由提交核公布完成标志。最后两轮仍在消费时确认。
-    // 短输入每组最多四轮，维持消费前确认。
+    // 两个独立四核组的布局在消费前确认。
     constexpr uint32_t readyLag = 2;
     const uint32_t ownedRound = firstCore + groupSize - 1 - core;
     const bool early = groupSize == kCores && ownedRound + readyLag < rounds;
-    const bool partialRound = groupSize == kCores && tiles % kInlinePairs != 0;
+    const bool partialRound = groupSize == kCores && tiles % tilesPerRound != 0;
     auto pool = reinterpret_cast<__gm__ uint8_t*>(td.gva);
     auto own = pool + td.symm * td.rank;
     auto peer = pool + td.symm * (1 - td.rank);
@@ -126,8 +129,7 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
     // 本端须收到 e+1 的通知才能结束 e+1，因此进入 e+2 时对端已读完 e。
     const uint64_t sendOff = (epoch & 1) * kDataBytes;
     const uint64_t flagsOff = kCtrlOff + (epoch & 1) * kInlineFlagsBytes;
-    // 长输入的 GET 直接写入本轮输出。Vector 先读回同一段，再覆盖为最终结果。
-    // 不同轮对应不同的连续行段。共享底层存储时沿用独立接收区。
+    // 不同轮写入不同行段。共享底层存储时使用独立接收区，待输入读取完成后再完成向量加法。
     const uint64_t yAddr = reinterpret_cast<uint64_t>(y);
     const uint64_t xAddr = reinterpret_cast<uint64_t>(x);
     const uint64_t wAddr = reinterpret_cast<uint64_t>(w);
@@ -181,11 +183,11 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
     REGIST_MATMUL_OBJ(&pipe, GetSysWorkSpacePtr(), mm, &runtime);
     mm.SetLocalWorkspace(mmBuf.Get<uint8_t>());
     GlobalTensor<float16_t> weightGm;
-    // FRACTAL_NZ 的每个 N 分块含 16 列。转置权重按 N 维分给一对核。
+    // FRACTAL_NZ 的每个 N 分块含 16 列。转置权重按 N 维分给同组各核。
     weightGm.SetGlobalBuffer(reinterpret_cast<__gm__ float16_t*>(w) + lane * laneN * 16, kWidth * laneN);
     for (uint32_t round = 0; round < rounds; ++round) {
-        const uint32_t index = round * kInlinePairs + pair;
-        const uint32_t start = round * kInlinePairs + firstPair;
+        const uint32_t index = round * tilesPerRound + tileInRound;
+        const uint32_t start = round * tilesPerRound + firstTile;
         const uint32_t owner = firstCore + groupSize - 1 - round;
         const uint64_t position = epoch * kCores + round + 1;
         if (index < tiles) {
@@ -236,7 +238,7 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
         if (core != owner) continue;
         // 只等待有效 tile 的列分块。尾包可能由本轮没有矩阵乘任务的核提交。
         const uint32_t stop = tiles < start + packetTiles ? tiles : start + packetTiles;
-        const uint32_t limit = firstCore + (stop - start) * kInlineLanes;
+        const uint32_t limit = firstCore + (stop - start) * lanesPerTile;
         for (uint32_t other = firstCore; other < limit; ++other) {
             if (other == core) continue;
             wait_value(progress + other * kFlagSlotBytes, SMEM_SHM_CMP_GE, position, waitCtx,
@@ -272,7 +274,7 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
         const uint32_t slot = core - firstCore;
         if (slot < skip) continue;
         if (core != owner) wait_value(done, SMEM_SHM_CMP_EQ, epoch, waitCtx, ProtocolError::QuietFail);
-        const uint32_t pos = (round * kInlinePairs + firstPair) * tileM;
+        const uint32_t pos = (round * tilesPerRound + firstTile) * tileM;
         const uint32_t remain = td.rows - pos;
         const uint32_t rows = remain < packetTiles * tileM ? remain : packetTiles * tileM;
         const uint32_t parts = rows * kWidth / chunk;
@@ -301,6 +303,16 @@ __aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td
         }
     }
     PipeBarrier<PIPE_ALL>();
+}
+
+__aicore__ inline void fused_matmul(const MemfabricMatmulAllReduceTilingData& td, GM_ADDR x, GM_ADDR w, GM_ADDR y)
+{
+    if (tp2_near_2048_rows(td.rows)) {
+        // 每个 128 行块由四个核各算 512 列。两个行块一起发出，八轮内每核最多提交一包。
+        matmul_tiles<4>(td, x, w, y);
+    } else {
+        matmul_tiles<kInlineLanes>(td, x, w, y);
+    }
 }
 }  // namespace memfabric_fused_ops
 #endif

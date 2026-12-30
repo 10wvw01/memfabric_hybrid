@@ -4,6 +4,14 @@
 #include "memfabric_matmul_all_reduce_pipeline.h"
 
 namespace memfabric_fused_ops {
+__aicore__ inline uint32_t moe_packet_boundary(uint32_t i, uint32_t parts, uint32_t chunks, bool ramp)
+{
+    if (!ramp) return i * chunks / parts;
+    // 包大小按 1, 2, ..., parts 递增，首包尽早就绪，末包覆盖所有余下的完整块。
+    const uint32_t denom = parts * (parts + 1);
+    return (i * (i + 1) * chunks + denom / 2) / denom;
+}
+
 // x is the routed contribution, w the shared output before multiplication.
 // The caller supplies a separate output buffer used first as the SDMA destination.
 __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM_ADDR x, GM_ADDR w,
@@ -12,6 +20,7 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
     constexpr uint32_t chunk = 4096;
     const uint32_t core = static_cast<uint32_t>(GetBlockIdx());
     const uint32_t parts = td.parts;
+    const bool ramp = tp2_near_2048_rows(td.rows);
     const uint32_t totalChunks = td.rows * kWidth / chunk;
     const uint32_t chunksPerCore = totalChunks / kCores;
     auto pool = reinterpret_cast<__gm__ uint8_t*>(td.gva);
@@ -46,8 +55,8 @@ __aicore__ inline void grouped_moe(const MemfabricMoeAllReduceTilingData& td, GM
     constexpr uint32_t phases = kTp2GetAdd ? 1U : 2U;
     for (uint32_t phase = 0; phase < phases; ++phase) {
         for (uint32_t p = 0; p < parts; ++p) {
-            const uint32_t begin = p * chunksPerCore / parts;
-            const uint32_t end = (p + 1) * chunksPerCore / parts;
+            const uint32_t begin = moe_packet_boundary(p, parts, chunksPerCore, ramp);
+            const uint32_t end = moe_packet_boundary(p + 1, parts, chunksPerCore, ramp);
             const uint32_t owner = kCores - 1 - p;
             // 每块对应两行。将最后不足八块的部分交给末包中的前几个核。
             const uint32_t extra = p + 1 == parts ? totalChunks % kCores : 0;
