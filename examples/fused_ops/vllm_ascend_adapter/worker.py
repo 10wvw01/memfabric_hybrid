@@ -26,6 +26,9 @@ class PrefillWorker(NPUWorker310):
         runtime = getattr(self, "tp2_reduce", None)
         return runtime.snapshot() if runtime else {}
 
+    def capture_moe(self, directory, length):
+        self.tp2_reduce.capture_moe(directory, length)
+
     def shutdown(self):
         try:
             runtime = getattr(self, "tp2_reduce", None)

@@ -8,8 +8,9 @@
 |---|---|---|
 | MatMul + AllReduce | [Host](operator/op_host/memfabric_matmul_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_matmul_all_reduce.cpp) |
 | MoE Mul + Add + AllReduce | [Host](operator/op_host/memfabric_moe_all_reduce.cpp) | [Kernel](operator/op_kernel/memfabric_moe_all_reduce.cpp) |
+| MoE Token Unpermute + Mul + Add + AllReduce | [Host](operator/op_host/memfabric_moe_combine.cpp) | [Kernel](operator/op_kernel/memfabric_moe_combine.cpp) |
 
-两个算子共用 [Python 扩展](operator/torch_extension/memfabric_fused_ops/) 和 [vLLM-Ascend 适配器](vllm_ascend_adapter/)。
+三个算子共用 [Python 扩展](operator/torch_extension/memfabric_fused_ops/) 和 [vLLM-Ascend 适配器](vllm_ascend_adapter/)。
 升级已有工作目录时，请从干净的构建目录重新执行下文的构建命令，并在新终端加载环境。
 直接调用扩展时使用 `from memfabric_fused_ops import SmemSession`。离线和在线测试参数保持不变。
 
@@ -115,6 +116,70 @@ Eager 全程即时执行。图模式设置 `FULL_DECODE_ONLY`，捕获尺寸为 
 - `metrics` 按输入长度保存数据。每轮使用 vLLM 的 `first_token_latency` 转为毫秒。`first_ms`、`mean_ms`、`last_ms` 分别对输入顺序的首条、整批平均和末条跨轮求均值。首末条按提交位置区分。耗时降幅 `drop_pct = 100 × (1 − 融合平均 TTFT / HCCL 平均 TTFT)`。
 - `samples` 保留每轮的逐请求 TTFT、输出 token 和整批生成耗时。整批耗时包括后续生成，不能用于直接推算通信时间。仅做正确性检查的文件不能用作计时参考。
 - `workers` 中的 `bound` 记录已安装层数，`calls`、`mixed` 和 `skipped` 为进程累计计数。相邻快照之差对应这段调用，计时阶段的计数含预热。若更换权重、依赖、设备、推理参数或采样方式，请重新采集对照。
+
+## 将 MoE 融合范围扩展到 Token Unpermute
+
+离线 `fused-moe` 用 `--moe-combine` 指定专家输出的合并方式。三条 Attention、GDN 和 MoE 路径共用同一份调度信息。独立 Decode、图捕获和填充步继续用框架原路径。开启 `--fuse-mixed` 后，含 prompt 且满足行数条件的混合步可以合并验证行。关闭该开关时，扩展内核只接收完整的 prompt 步，混合步仍走已有的 MoE 尾部处理。
+
+| 模式 | 专家输出与通信 |
+|---|---|
+| `off`（默认） | 框架执行 Token Unpermute，MemFabric 合并门控乘加与 AllReduce |
+| `hccl4` | 将同样的本地计算分成四批，在计算流依次执行，通信流收到各批输出后调用 HCCL AllReduce |
+| `ordered` | 8 个 AICore 共同计算一个包，轮值核收到对端同一包的 READY 后发起单边 GET ADD |
+| `ready` | 轮值核短暂检查对端信号。若当前包还不能取，继续计算后续 token，每隔几行检查一次，退出内核前等齐所有包 |
+
+要单独衡量 MoE 的收益，给 `fused-moe` 加上 `--moe-only`。两种 Attention 的投影和归约保留框架原路径。此时 `--moe-combine hccl4` 只加载本地计算内核，所有通信都走 HCCL，两个 rank 均不启动 MemFabric 会话。可用同一份 HCCL 结果分别对比 `hccl4` 与 `ordered`。不加 `--moe-only` 时，两个投影仍使用 MemFabric。
+
+对于 M 个 token、每个 token 选择 8 个专家的情况，两个 rank 各有一份形状为 `[8M, 2048]` 的专家分组矩阵乘输出。扩展路径保留专家路由、两次分组矩阵乘、共享专家投影和 sigmoid。先算出共享分支，让路由分支合并时可以直接读取。根据逆索引依次读出 8 行，按原来的顺序用 FP32 累加路由概率乘专家输出，舍入到 FP16，再加上 FP16 的门控乘积。每个 rank 都产生形状为 `[M, 2048]` 的 FP16 结果。
+
+```text
+rank 0 / rank 1
+    shared [M,2048] × gate [M,1] ────────────────┐
+    expert [8M,2048] + index [8M] + prob [M,8]  │
+           └─ gather → FP32 sum → FP16 ──────── Add
+                                                 ├─ 本地 y，作为 GET ADD 的初值
+                                                 └─ 对称区副本，供对端读取
+
+计算核    [包 0] [包 1] [包 2] ... [包 7]       等待本核队列完成
+通信      READY0 → GET ADD 0 ──────┐
+                 READY1 → GET ADD 1 ────┐
+                                         └─ 所有包完成后返回 y
+```
+
+这里的通信由参与计算的 AICore 提交，实际跨 die 读取和累加使用 SDMA。轮值核先确认本包所有核的写入完成，再通知对端。两个 rank 只读取对端的副本，避免读取已经被加过一次的结果。两块发送区按执行序号交替复用，调用方应让同一会话的操作按单流顺序执行。新内核返回后跳过原有尾部的第二次归约。`combined` 按模型层号统计扩展路径的命中次数，`calls` 包含原有尾部处理。
+
+### 用相同的混合步比较各路径
+
+先按上文生成相同设备和配置的 `hccl.json`。采集命令只做正确性检查，分别保存 2K、4K 首次混合步中从零计数的第 17 层输入与结果。目录由命令新建。模型计时请另起进程，去掉 `--capture-moe` 和 `--check-only`，为每种模式指定不同的 `--output`。
+
+```bash
+root="$PWD"
+mode=eager
+dir="$root/results/$mode"
+cap="$dir/moe-inputs"
+python benchmark/offline.py fused-moe --mode "$mode" --devices "$DEVICES" \
+  --reference "$dir/hccl.json" --output "$dir/moe-check.json" \
+  --fuse-mixed --moe-combine ordered --check-only --capture-moe "$cap"
+
+IFS=, read -r first second <<< "$DEVICES"
+run=(python "$root/benchmark/moe_combine.py" --devices "$first" "$second" --capture "$cap")
+"${run[@]}"
+mkdir "$dir/moe-profile"
+(
+  set -e
+  cd "$dir/moe-profile"
+  "${run[@]}" --profile
+  for rank in r0 r1; do
+    prof=$(find "$rank" -type d -name 'PROF_*' -print -quit)
+    msprof --export=on --type=text --output="$(realpath "$prof")"
+  done
+  python "$root/benchmark/moe_device_times.py" .
+)
+```
+
+`--cases` 接受用空格分隔的路径名。默认回放 A（框架原算子和 HCCL）、T（原 MemFabric 尾部）、B（本地合并后做整块 HCCL）、C2/C4/C8（分块 HCCL）、D80（先全部计算再通信）、E80（核内逐包 GET ADD）、R80（按就绪状态尝试 GET ADD）。D/E/R 后两位分别为分包数 1 到 8 和包长策略 0 等分、1 递增、2 递减。可在新目录单独运行 `--cases "native local A B C2 C3 C4 C5 C6 C7 C8"`，此时没有 MemFabric 会话和 Proxy。native 和 local 仅测原有和合并后的本地计算。
+
+每组预热 3 次，采集 5 次。每次取同一 rank 从第一个设备任务开始到最后一个设备任务结束的时间，再取两个 rank 中较长的时间。`samples.csv` 保留逐次任务跨度、HCCL 时间和重叠量。`summary.json` 汇总平均值、中位数和样本标准差，单位均为微秒。分块 HCCL 的归约时间与本地计算可能重叠。MemFabric 内核的任务跨度已经包含等待和收尾。整网 TTFT 使用框架的首 token 指标。
 
 ## 在线补充测试
 
