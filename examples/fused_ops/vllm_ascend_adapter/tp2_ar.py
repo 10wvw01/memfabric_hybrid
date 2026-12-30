@@ -2,6 +2,7 @@
 
 from collections import Counter
 from functools import wraps
+from threading import get_ident
 
 import torch
 import torch_npu
@@ -73,6 +74,13 @@ class TP2Reduce:
         self.backend = options.get("backend", "fused")
         self.session = None
         self.sites = frozenset(options.get("sites", SITES))
+        self.moe_combine = options.get("moe_combine", "off")
+        self.combined = Counter()
+        self.capture = None
+        if self.moe_combine not in ("off", "hccl4", "ordered", "ready") or (
+            self.moe_combine != "off" and ("moe" not in self.sites or self.backend == "mc2")
+        ):
+            raise ValueError("moe_combine requires the MoE site and accepts off, hccl4, ordered, or ready")
         self.parts = int(options.get("parts", 8))
         self.moe_min_rows = int(options.get("moe_min_rows", MIN_ROWS))
         self.calls = Counter()
@@ -85,10 +93,11 @@ class TP2Reduce:
         config = worker.vllm_config
         parallel = config.parallel_config
         if (
-            self.backend not in ("mc2", "fused")
+            self.backend not in ("mc2", "fused", "hccl")
+            or (self.backend == "hccl" and (self.sites != {"moe"} or self.moe_combine != "hccl4"))
             or (self.backend == "mc2" and "moe" in self.sites)
             or not isinstance(self.fuse_mixed, bool)
-            or (self.fuse_mixed and self.backend != "fused")
+            or (self.fuse_mixed and self.backend == "mc2")
             or not self.sites
             or not self.sites.issubset(SITES)
             or not 1 <= self.parts <= 8
@@ -135,6 +144,9 @@ class TP2Reduce:
         if self.fuse_mixed and MIXED_ALIGN % KERNEL_ROWS_ALIGN:
             raise RuntimeError("Rebuild the fused operators with support for 8-row mixed batches")
 
+        # 独立对照只加载本地计算内核。投影和分块归约均走 HCCL，无需启动 SDMA Proxy。
+        if self.backend == "hccl":
+            return
         dev = int(worker.local_rank)
         self.session = SmemSession(dev, self.rank, 2, store_url=options.get("store_url"), pool_bytes=POOL_BYTES)
         s = self.session
@@ -183,6 +195,8 @@ class TP2Reduce:
             "skipped": dict(self.skipped),
             "status": self.session.status.cpu().tolist() if self.session is not None else [],
             "wait_diagnostics": self.session.wait_diagnostics() if self.session is not None else [],
+            "moe_combine": self.moe_combine,
+            "combined": dict(self.combined),
             "parts": self.parts,
             "moe_min_rows": self.moe_min_rows,
         }
@@ -241,6 +255,107 @@ class TP2Reduce:
     def reduce_rows(self, routed, shared, gate, y, *, prepared=False, parts=None):
         torch.ops.custom.memfabric_moe_all_reduce(routed, shared, gate, y, *self.args, parts or self.parts, prepared)
 
+    def capture_moe(self, directory, length):
+        """Save the first mixed step of layer 17 during a separate correctness run."""
+        from pathlib import Path
+
+        if self.moe_combine == "off" or not self.fuse_mixed:
+            raise ValueError("MoE capture requires whole mixed batches with expert combine enabled")
+        target = Path(directory) / f"moe-{length}-r{self.rank}.pt"
+
+        def save(down, shared, gate, inverse, probs, out):
+            tensors = {"down": down, "shared": shared, "gate": gate, "inverse": inverse, "probs": probs, "out": out}
+            saved = {key: value.cpu() for key, value in tensors.items()}
+            with target.open("xb") as f:
+                torch.save(dict(input=length, rank=self.rank, layer=17, **saved), f)
+            self.capture = None
+
+        self.capture = save
+
+    def combine_experts(self, dispatcher, run, values, gate, capture=None):
+        """在原有专家计算完成后使用逆索引，保持原有路由和专家 GMM。"""
+        original = dispatcher.token_combine
+        bound = "token_combine" in vars(dispatcher)
+        owner = get_ident()
+        used = False
+        n = len(values)
+
+        def combine(hidden_states, combine_metadata, bias=None):
+            nonlocal used
+            if get_ident() != owner or used or bias is not None:
+                return original(hidden_states, combine_metadata, bias)
+            inverse = combine_metadata.expanded_row_idx
+            probs = combine_metadata.topk_weights
+            if (
+                tuple(combine_metadata.restore_shape) != (n, WIDTH)
+                or not tensor_ok(hidden_states, n * 8)
+                or not tensor_ok(probs, n, 8)
+                or inverse.dtype != torch.int32
+                or inverse.numel() != n * 8
+                or not inverse.is_contiguous()
+            ):
+                return original(hidden_states, combine_metadata, bias)
+            out = torch.empty_like(values)
+            if self.moe_combine == "hccl4":
+                from vllm.distributed import get_tp_group
+
+                from .moe_hccl import chunked_hccl
+
+                chunked_hccl(hidden_states, values, gate, inverse, probs, out, 4, get_tp_group().device_group)
+            else:
+                mode = 2 if self.moe_combine == "ordered" else 3
+                torch.ops.custom.memfabric_moe_combine(
+                    hidden_states, values, gate, inverse, probs, out, *self.args, self.parts, mode, 0
+                )
+            if capture is not None:
+                capture(hidden_states, values, gate, inverse, probs, out)
+            used = True
+            return out
+
+        # 同步 TP2 前向中的 dispatcher 为多个层共用。异常和正常退出都要恢复实例的原始属性。
+        dispatcher.token_combine = combine
+        try:
+            return run(), used
+        finally:
+            if bound:
+                dispatcher.token_combine = original
+            else:
+                del dispatcher.token_combine
+
+    def moe_inputs(self, runner, hidden_states, router_logits, region, name):
+        n = len(hidden_states)
+        whole = region == (0, n) or (self.fuse_mixed and n % MIXED_ALIGN == 0)
+        early = self.moe_combine != "off" and whole
+        shared = runner._shared_experts
+
+        def route():
+            return runner.no_shared_forward_impl(hidden_states, router_logits)
+
+        with runner._sequence_parallel_context():
+            if not early:
+                routed = route()
+            hidden = shared.act_fn(runner._shared_experts_part1(hidden_states))
+            values, _ = shared.down_proj(hidden)
+            logits, _ = shared.expert_gate(hidden_states)
+            gate = torch.sigmoid(logits)
+            used = False
+            if early:
+                from vllm_ascend._310p.fused_moe.token_dispatcher import (
+                    TokenDispatcherWithAllGather310,
+                )
+
+                dispatcher = getattr(_EXTRA_CTX.moe_comm_method, "token_dispatcher", None)
+                if (
+                    type(dispatcher) is TokenDispatcherWithAllGather310
+                    and tensor_ok(values, n)
+                    and tensor_ok(gate, n, 1)
+                ):
+                    capture = self.capture if name == "moe.17" and region != (0, n) else None
+                    routed, used = self.combine_experts(dispatcher, route, values, gate, capture)
+                else:
+                    routed = route()
+        return routed, values, gate, used
+
     def bind_moe(self, runner, index):
         shared = runner._shared_experts
         if (
@@ -276,20 +391,20 @@ class TP2Reduce:
                 if n >= MIN_ROWS:
                     self.skipped[name] += 1
                 return original(hidden_states, router_logits, input_ids)
-            # Keep the original router, routed experts, shared FFN and sigmoid.
-            # Only gate * shared + routed followed by AllReduce is replaced.
-            with runner._sequence_parallel_context():
-                routed = runner.no_shared_forward_impl(hidden_states, router_logits)
-                hidden = shared.act_fn(runner._shared_experts_part1(hidden_states))
-                values, _ = shared.down_proj(hidden)
-                logits, _ = shared.expert_gate(hidden_states)
-                gate = torch.sigmoid(logits)
-            if not (tensor_ok(routed, n) and tensor_ok(values, n) and tensor_ok(gate, n, 1)):
+            routed, values, gate, combined = self.moe_inputs(runner, hidden_states, router_logits, region, name)
+            if not combined and (
+                self.backend == "hccl" or not (tensor_ok(routed, n) and tensor_ok(values, n) and tensor_ok(gate, n, 1))
+            ):
                 self.skipped[name] += 1
                 result = runner._maybe_reduce_final_output(gate * values + routed, WIDTH)
             else:
                 rows = self.fused_rows(name, region, n)
-                result = self.moe_rows(rows, routed, values, gate)
+                if combined:
+                    # 新内核已完成跨 die 求和，输出可以直接进入模型的后续计算。
+                    result = routed
+                    self.combined[name] += 1
+                else:
+                    result = self.moe_rows(rows, routed, values, gate)
                 self.calls[name] += 1
                 if region != (0, n):
                     self.mixed[name] += 1

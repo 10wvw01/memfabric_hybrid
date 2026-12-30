@@ -186,3 +186,4 @@ TORCH_LIBRARY_IMPL(custom, Meta, m)
     m.impl("npu_memfabric_matmul_all_reduce", &custom::npu_memfabric_matmul_all_reduce_meta);
 }
 #include "moe_all_reduce.h"
+#include "moe_combine.h"
