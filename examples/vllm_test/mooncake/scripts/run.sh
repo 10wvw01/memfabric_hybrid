@@ -351,6 +351,10 @@ step_vllm_test() {
         return 0
     fi
     log "========== 运行 vLLM 集成测试 =========="
+    # step_test 导出的 MF_* 变量只给 PD 传输测试用。若被继承到本步骤，测试脚本里的
+    # setdefault 默认值不生效：继承 MF_HBM_SIZE=0 时 MooncakeStore 的 DRAM 段
+    # SDMA 可达性检查失败，store 初始化失败，vllm_kv_offload_mf 场景启动报错。
+    unset MF_STORE_URL MF_DRAM_SIZE MF_HBM_SIZE MF_OP_TYPE MF_PD_OP_TYPE MF_LOG_LEVEL
     local demo="${TEST_ROOT}/cases/python/mooncake/integration/vllm_integration_test.py"
     if [[ ! -f "$demo" ]]; then
         err "vLLM 测试脚本不存在: $demo"
@@ -438,6 +442,9 @@ step_ttft_test() {
         return 0
     fi
     log "========== 运行 TTFT 基准测试 =========="
+    # 与 step_vllm_test 相同：清掉 step_test 泄漏的 MF_* 变量，让测试脚本
+    # 按自身默认值设置（TTFT 的 store_hit/offload 场景同样要求 MF_HBM_SIZE 非零）。
+    unset MF_STORE_URL MF_DRAM_SIZE MF_HBM_SIZE MF_OP_TYPE MF_PD_OP_TYPE MF_LOG_LEVEL
     local demo="${TEST_ROOT}/cases/python/mooncake/integration/vllm_ttft_test.py"
     if [[ ! -f "$demo" ]]; then
         err "TTFT 测试脚本不存在: $demo"
