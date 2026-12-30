@@ -62,21 +62,27 @@ def check(rank, devices, pg, store, check_wait):
 
         weight = data(2048)
         packed = torch_npu.npu_format_cast(weight, 29)
-        for n in (4096, 3968, 2048, 1920, 1024, 1920):
+        for n in (4096, 3976, 3968, 2048, 1984, 1920, 1928, 1936, 1944, 1952, 1032, 1024, 1920):
             x, shared, gate = data(n), data(n), data(n, 1) * 0.25
             ref = torch.nn.functional.linear(x, packed)
             dist.all_reduce(ref)
             mc2 = torch_npu.npu_mm_all_reduce_base(x, weight.t(), comm)
             torch.testing.assert_close(mc2, ref, atol=0, rtol=0)
-            actual = session.launch(x, packed, n)
+            # 用首尾保护行检查非整块的输出边界。
+            guarded = torch.full((n + 2, 2048), 31, dtype=x.dtype, device=target)
+            actual = session.launch(x, packed, n, out=guarded[1:-1])
             torch.testing.assert_close(actual, ref, atol=0, rtol=0)
+            torch.testing.assert_close(guarded[0], torch.full_like(guarded[0], 31), rtol=0, atol=0)
+            torch.testing.assert_close(guarded[-1], torch.full_like(guarded[-1], 31), rtol=0, atol=0)
             ref = x + gate * shared
             dist.all_reduce(ref)
-            result = torch.empty_like(x)
+            result = guarded[1:-1]
             torch.ops.custom.memfabric_moe_all_reduce(
                 x, shared, gate, result, session.gva, session.symm, session.status.data_ptr(), rank, 8, False
             )
             torch.testing.assert_close(result, ref, atol=0, rtol=0)
+            torch.testing.assert_close(guarded[0], torch.full_like(guarded[0], 31), rtol=0, atol=0)
+            torch.testing.assert_close(guarded[-1], torch.full_like(guarded[-1], 31), rtol=0, atol=0)
             if any(session.status.cpu().tolist()):
                 raise RuntimeError(f"device error rank={rank} rows={n}")
             print(f"rank={rank} rows={n} MC2, projection and MoE exact", flush=True)

@@ -14,12 +14,13 @@ WIDTH = 2048
 MIN_ROWS = 1024
 MAX_ROWS = 4096
 ROWS_ALIGN = 64
+MIXED_ALIGN = 8
 SITES = ("full", "gdn", "moe")
 POOL_BYTES = 96 << 20
 
 
 def prompt_region(scheduled, computed, lengths):
-    """Find the actual contiguous prompt interval. Keep all verification rows on HCCL."""
+    """Find the contiguous prompt interval and unpadded length before choosing a reduction path."""
     begin = end = None
     offset = 0
     for count, done, length in zip(scheduled, computed, lengths, strict=True):
@@ -76,6 +77,8 @@ class TP2Reduce:
         self.moe_min_rows = int(options.get("moe_min_rows", MIN_ROWS))
         self.calls = Counter()
         self.mixed = Counter()
+        self.merged = Counter()
+        self.fuse_mixed = options.get("fuse_mixed", False)
         self.skipped = Counter()
         self.bound = Counter()
         self.metadata_key = None
@@ -84,6 +87,8 @@ class TP2Reduce:
         if (
             self.backend not in ("mc2", "fused")
             or (self.backend == "mc2" and "moe" in self.sites)
+            or not isinstance(self.fuse_mixed, bool)
+            or (self.fuse_mixed and self.backend != "fused")
             or not self.sites
             or not self.sites.issubset(SITES)
             or not 1 <= self.parts <= 8
@@ -125,7 +130,10 @@ class TP2Reduce:
             self.comm = group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
             return
 
-        from memfabric_fused_ops import SmemSession
+        from memfabric_fused_ops import KERNEL_ROWS_ALIGN, SmemSession
+
+        if self.fuse_mixed and MIXED_ALIGN % KERNEL_ROWS_ALIGN:
+            raise RuntimeError("Rebuild the fused operators with support for 8-row mixed batches")
 
         dev = int(worker.local_rank)
         self.session = SmemSession(dev, self.rank, 2, store_url=options.get("store_url"), pool_bytes=POOL_BYTES)
@@ -155,6 +163,13 @@ class TP2Reduce:
             return None
         return region[:2]
 
+    def fused_rows(self, name, region, rows):
+        # region 已检查有效的 prompt 区间、图模式和填充。只有显式开启时才合并验证行。
+        if self.fuse_mixed and region != (0, rows) and rows % MIXED_ALIGN == 0:
+            self.merged[name] += 1
+            return 0, rows
+        return region
+
     def snapshot(self):
         torch.npu.current_stream().synchronize()
         return {
@@ -163,6 +178,8 @@ class TP2Reduce:
             "bound": dict(self.bound),
             "calls": dict(self.calls),
             "mixed": dict(self.mixed),
+            "fuse_mixed": self.fuse_mixed,
+            "merged": dict(self.merged),
             "skipped": dict(self.skipped),
             "status": self.session.status.cpu().tolist() if self.session is not None else [],
             "wait_diagnostics": self.session.wait_diagnostics() if self.session is not None else [],
@@ -195,7 +212,7 @@ class TP2Reduce:
                 if len(input_) >= MIN_ROWS:
                     self.skipped[name] += 1
                 return original(input_, **kwargs)
-            start, end = region
+            start, end = self.fused_rows(name, region, len(input_))
             if self.backend == "mc2" and start == 0 and end == len(input_):
                 output = torch_npu.npu_mm_all_reduce_base(input_, weight.t(), self.comm)
             else:
@@ -205,6 +222,7 @@ class TP2Reduce:
                 for a, b in ((0, start), (end, len(input_))):
                     if a < b:
                         output[a:b].copy_(original(input_[a:b])[0])
+            if region != (0, len(input_)):
                 self.mixed[name] += 1
             self.calls[name] += 1
             return output, None
@@ -270,7 +288,8 @@ class TP2Reduce:
                 self.skipped[name] += 1
                 result = runner._maybe_reduce_final_output(gate * values + routed, WIDTH)
             else:
-                result = self.moe_rows(region, routed, values, gate)
+                rows = self.fused_rows(name, region, n)
+                result = self.moe_rows(rows, routed, values, gate)
                 self.calls[name] += 1
                 if region != (0, n):
                     self.mixed[name] += 1

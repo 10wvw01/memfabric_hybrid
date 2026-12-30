@@ -1,6 +1,15 @@
 #pragma once
 #include "memfabric_matmul_all_reduce_inline_layout.h"
 
+// 2048 token 的调度预算下，最后一个 128 行块经常只剩部分有效行。
+#ifdef __CCE_AICORE__
+__aicore__
+#endif
+constexpr bool tp2_near_2048_rows(uint32_t rows)
+{
+    return rows >= kInlineShortRows - kInlineTileRows && rows <= kInlineShortRows;
+}
+
 // A packet sends one readiness notification and one GET on the paired protocol.
 #ifdef __CCE_AICORE__
 __aicore__

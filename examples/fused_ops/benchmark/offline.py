@@ -17,7 +17,10 @@ def arguments():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--fuse-mixed", action="store_true", help="Include verification rows in eligible mixed batches")
     args = parser.parse_args()
+    if args.fuse_mixed and args.case not in ("fused", "fused-moe"):
+        parser.error("--fuse-mixed requires fused or fused-moe")
     if (args.case != "hccl") != bool(args.reference):
         parser.error("All non-HCCL runs require --reference pointing to HCCL JSON")
     if args.output.exists():
@@ -151,6 +154,8 @@ def main():
         if not args.check_only and not all(n in ref["metrics"] for n in ("2048", "4096")):
             raise ValueError("Performance comparison requires a timed HCCL reference")
         enable_fusion(cfg, args.case)
+        result["fuse_mixed"] = args.fuse_mixed
+        cfg["additional_config"]["memfabric_tp2"]["fuse_mixed"] = args.fuse_mixed
     tokenizer = AutoTokenizer.from_pretrained(cfg["model"])
     llm = LLM(**cfg)
     previous = {}

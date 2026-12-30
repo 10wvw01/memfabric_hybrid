@@ -19,7 +19,8 @@ ge::graphStatus TileTail(gert::TilingContext* context)
     tiling->parts = *attrs->GetInt(5);
     tiling->prepared = *attrs->GetInt(6);
     if (!tiling->gva || tiling->symm < kTailFloor || !tiling->status || tiling->rank > 1 ||
-        tiling->rows < 1024 || tiling->rows > kMaxRows || tiling->rows % 64 ||
+        tiling->rows < 1024 || tiling->rows > kMaxRows ||
+        tiling->rows % (tiling->prepared ? kPreparedRowsAlign : kInlineRowsAlign) ||
         tiling->parts == 0 || tiling->parts > 8 || tiling->prepared > 1) return ge::GRAPH_FAILED;
     if (!ReadWaitWindows(tiling->waitWindows)) return ge::GRAPH_FAILED;
     context->SetBlockDim(kInlineCores);

@@ -13,7 +13,8 @@ void reduceTail(const at::Tensor& routed, const at::Tensor& shared, const at::Te
         TORCH_CHECK(t.device() == routed.device() && t.scalar_type() == at::kHalf &&
                     t.is_contiguous(), "Expected contiguous FP16 MoE tail tensors on a single die");
     }
-    TORCH_CHECK(rows >= 1024 && rows <= kMaxRows && rows % 64 == 0 && parts >= 1 && parts <= 8 &&
+    TORCH_CHECK(rows >= 1024 && rows <= kMaxRows &&
+                rows % (prepared ? kPreparedRowsAlign : kInlineRowsAlign) == 0 && parts >= 1 && parts <= 8 &&
                 rank >= 0 && rank < 2 && gva && status && symm >= static_cast<int64_t>(kTailFloor),
                 "Invalid MoE tail geometry");
     const int64_t ready = prepared;
