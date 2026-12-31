@@ -20,7 +20,6 @@
 #include "hybm_networks_common.h"
 #include "hybm_gva.h"
 #include "hybm_device_topology.h"
-#include "hybm_vmm_handle_registry.h"
 #include "hybm_va_manager.h"
 
 namespace ock {
@@ -1010,7 +1009,7 @@ Result AsymmetricMemSegment::UserMemExportName(const void *ptr, uint64_t len, ch
     const bool is310P = VendorApi::Api()->GetSocName() == ASCEND_310P;
     if (is310P) {
         uint64_t shared = 0;
-        auto ret = VmmHandleRegistry::ExportShareableHandle(const_cast<void *>(ptr), &shared, len);
+        auto ret = HybmVaManager::GetInstance().ExportVmmHandle(ptr, &shared, len);
         if (ret == BM_OK) {
             name[0] = USER_HBM_NAME_TYPE_VMM;
             std::memcpy(name + 1, &shared, sizeof(shared));

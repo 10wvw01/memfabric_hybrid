@@ -23,6 +23,7 @@
 #include "hybm_va_manager.h"
 #include "hybm_numa_util.h"
 #include "hybm_gva.h"
+#include "vendor/ascend/dl_hal_api.h"
 
 using namespace ock::mf;
 

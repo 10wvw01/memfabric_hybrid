@@ -24,7 +24,6 @@
 #include "hybm_ptracer.h"
 #include "hybm_common_include.h"
 #include "mf_env_define.h"
-#include "hybm_vmm_handle_registry.h"
 #include "hybm_gva.h"
 #include "hybm_mem_segment.h"
 #include "hybm_version.h"
@@ -318,7 +317,7 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
         if (AllocateHalVmm(driverDeviceId, size, nullptr, buffer, worldSize <= DIES_PER_CARD) != BM_OK) {
             return nullptr;
         }
-        VmmHandleRegistry::RegisterHal(buffer, deviceId);
+        HybmVaManager::GetInstance().RegisterHalVmm(buffer, deviceId);
         BM_LOG_INFO("310P HAL TRANS buffer ready user:" << deviceId << " driver:" << driverDeviceId
                                                         << " address:" << buffer.address << " size:" << buffer.size);
         return buffer.address;
@@ -390,7 +389,7 @@ HYBM_API void *hybm_alloc_vmm_buffer(uint32_t deviceId, uint32_t worldSize, size
         }
     }
 
-    VmmHandleRegistry::Register(va, handle, deviceId);
+    HybmVaManager::GetInstance().RegisterAclVmm(va, handle, deviceId);
 
     BM_LOG_INFO("hybm_alloc_vmm_buffer success, deviceId:" << deviceId << " va:" << va << " size:" << alignedSize
                                                            << " handle:" << handle);
@@ -404,7 +403,7 @@ HYBM_API void hybm_free_vmm_buffer(void *addr, size_t size)
         return;
     }
 
-    auto ret = VmmHandleRegistry::Release(addr);
+    auto ret = HybmVaManager::GetInstance().ReleaseVmm(addr);
     if (ret != BM_OK) {
         BM_LOG_ERROR("VMM缓冲区释放失败 address:" << addr << " ret:" << ret);
     }
