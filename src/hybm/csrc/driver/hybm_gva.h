@@ -15,7 +15,7 @@
 
 #include <cstdint>
 #include "hybm_define.h"
-#include "vendor/ascend/dl_hal_api.h"
+#include "vendor/ascend/dl_hal_api_def.h"
 
 namespace ock {
 namespace mf {

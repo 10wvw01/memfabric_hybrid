@@ -2,6 +2,7 @@
 #include <mockcpp/mockcpp.hpp>
 #include <limits>
 #include <vector>
+#include "vendor/ascend/dl_hal_api.h"
 #include "hybm_gva.h"
 #include "hybm.h"
 #include "hybm_common_include.h"
@@ -12,7 +13,7 @@
 
 #define private   public
 #define protected public
-#include "hybm_vmm_handle_registry.h"
+#include "hybm_va_manager.h"
 #undef private
 #undef protected
 
@@ -145,13 +146,15 @@ int32_t FakeMetaInit(uint16_t, uint64_t, uint64_t &base, AscendSocType, void **h
 
 class HybmHalVmmLifecycleTest : public testing::Test {
 protected:
+    HybmVaManager &manager = HybmVaManager::GetInstance();
+
     void SetUp() override
     {
         GlobalMockObject::reset();
         hal = {};
         testSoc = ASCEND_310P;
         MOCKER_CPP(&AscendApiImpl::GetSocName, AscendSocType(*)(AscendApiImpl *)).stubs().will(invoke(TestSoc));
-        VmmHandleRegistry::map_.clear();
+        manager.vmmAllocations_.clear();
         MOCKER_CPP(&AscendApiImpl::GetLogicDevIdByUserDevId, ock::mf::Result(*)(AscendApiImpl *, int32_t, int32_t *))
             .stubs()
             .will(invoke(Translate));
@@ -188,7 +191,7 @@ protected:
 
     void TearDown() override
     {
-        VmmHandleRegistry::map_.clear();
+        manager.vmmAllocations_.clear();
         GlobalMockObject::verify();
         GlobalMockObject::reset();
     }
@@ -196,7 +199,7 @@ protected:
     HalVmmBuffer Registered()
     {
         HalVmmBuffer buffer{reinterpret_cast<void *>(ADDRESS), HANDLE, HYBM_LARGE_PAGE_SIZE, true};
-        VmmHandleRegistry::RegisterHal(buffer, 0);
+        manager.RegisterHalVmm(buffer, 0);
         return buffer;
     }
 };
@@ -292,32 +295,32 @@ TEST_F(HybmHalVmmLifecycleTest, ReleaseFailureRetriesFromOwnedStage)
 {
     auto buffer = Registered();
     hal.release = BM_ERROR;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_ERROR);
-    EXPECT_EQ(VmmHandleRegistry::map_.size(), 1U);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_ERROR);
+    EXPECT_EQ(manager.vmmAllocations_.size(), 1U);
     hal.release = BM_OK;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_OK);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_OK);
     EXPECT_EQ(hal.order, (std::vector<std::string>{"unmap", "release", "release", "free"}));
-    EXPECT_TRUE(VmmHandleRegistry::map_.empty());
+    EXPECT_TRUE(manager.vmmAllocations_.empty());
 }
 
 TEST_F(HybmHalVmmLifecycleTest, UnmapFailureKeepsPhysicalHandle)
 {
     auto buffer = Registered();
     hal.unmap = BM_ERROR;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_ERROR);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_ERROR);
     EXPECT_EQ(hal.order, (std::vector<std::string>{"unmap"}));
-    EXPECT_EQ(VmmHandleRegistry::map_.size(), 1U);
+    EXPECT_EQ(manager.vmmAllocations_.size(), 1U);
     hal.unmap = BM_OK;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_OK);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_OK);
 }
 
 TEST_F(HybmHalVmmLifecycleTest, AddressFreeFailureDoesNotReleaseHandleTwice)
 {
     auto buffer = Registered();
     hal.free = BM_ERROR;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_ERROR);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_ERROR);
     hal.free = BM_OK;
-    EXPECT_EQ(VmmHandleRegistry::Release(buffer.address), BM_OK);
+    EXPECT_EQ(manager.ReleaseVmm(buffer.address), BM_OK);
     EXPECT_EQ(hal.order, (std::vector<std::string>{"unmap", "release", "free", "free"}));
 }
 
@@ -325,7 +328,10 @@ TEST_F(HybmHalVmmLifecycleTest, ShareHandleUses64BitNoneAndSharingAttribute)
 {
     auto buffer = Registered();
     uint64_t shared = 0;
-    EXPECT_EQ(VmmHandleRegistry::ExportShareableHandle(buffer.address, &shared, buffer.size), BM_OK);
+    EXPECT_EQ(manager.ExportVmmHandle(buffer.address, &shared, buffer.size), BM_OK);
+    EXPECT_EQ(shared, SHARED);
+    shared = 0;
+    EXPECT_EQ(manager.ExportVmmHandle(buffer.address, &shared, buffer.size), BM_OK);
     EXPECT_EQ(shared, SHARED);
     EXPECT_EQ(hal.order, (std::vector<std::string>{"export", "attribute"}));
 }
@@ -335,8 +341,8 @@ TEST_F(HybmHalVmmLifecycleTest, ExportFailureIsDifferentFromUnregisteredAddress)
     auto buffer = Registered();
     uint64_t shared = 0;
     hal.exportHandle = BM_ERROR;
-    EXPECT_EQ(VmmHandleRegistry::ExportShareableHandle(buffer.address, &shared), BM_DL_FUNCTION_FAILED);
-    EXPECT_EQ(VmmHandleRegistry::ExportShareableHandle(reinterpret_cast<void *>(ADDRESS + 1), &shared), -1);
+    EXPECT_EQ(manager.ExportVmmHandle(buffer.address, &shared), BM_DL_FUNCTION_FAILED);
+    EXPECT_EQ(manager.ExportVmmHandle(reinterpret_cast<void *>(ADDRESS + 1), &shared), -1);
 }
 
 TEST_F(HybmHalVmmLifecycleTest, SharingAttributeFailureDoesNotPublishHandle)
@@ -344,7 +350,7 @@ TEST_F(HybmHalVmmLifecycleTest, SharingAttributeFailureDoesNotPublishHandle)
     auto buffer = Registered();
     uint64_t shared = 0;
     hal.attribute = BM_ERROR;
-    EXPECT_EQ(VmmHandleRegistry::ExportShareableHandle(buffer.address, &shared), BM_DL_FUNCTION_FAILED);
+    EXPECT_EQ(manager.ExportVmmHandle(buffer.address, &shared), BM_DL_FUNCTION_FAILED);
     EXPECT_EQ(shared, 0U);
 }
 
@@ -352,7 +358,7 @@ TEST_F(HybmHalVmmLifecycleTest, OversizedRegistrationStopsBeforeExport)
 {
     auto buffer = Registered();
     uint64_t shared = 0;
-    EXPECT_EQ(VmmHandleRegistry::ExportShareableHandle(buffer.address, &shared, buffer.size + 1),
+    EXPECT_EQ(manager.ExportVmmHandle(buffer.address, &shared, buffer.size + 1),
               BM_DL_FUNCTION_FAILED);
     EXPECT_TRUE(hal.order.empty());
 }
@@ -371,9 +377,9 @@ TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorSelectsHalFor310P)
     void *address = hybm_alloc_vmm_buffer(0, 4, 4096);
     ASSERT_NE(address, nullptr);
     EXPECT_EQ(hal.contexts, (std::vector<int32_t>{0}));
-    EXPECT_EQ(VmmHandleRegistry::map_.size(), 1U);
+    EXPECT_EQ(manager.vmmAllocations_.size(), 1U);
     hybm_free_vmm_buffer(address, 4096);
-    EXPECT_TRUE(VmmHandleRegistry::map_.empty());
+    EXPECT_TRUE(manager.vmmAllocations_.empty());
 }
 
 TEST_F(HybmHalVmmLifecycleTest, PublicBufferAllocatorStopsBeforeReserveWhenTranslationFails)
@@ -414,9 +420,9 @@ TEST_F(HybmHalVmmLifecycleTest, LegacyRegisteredBufferStillUsesAclRelease)
         .expects(once())
         .will(returnValue(BM_OK));
     MOCK_API(DlHalApi::HalMemRelease).expects(never());
-    VmmHandleRegistry::Register(reinterpret_cast<void *>(ADDRESS), reinterpret_cast<void *>(HANDLE), 0);
-    EXPECT_EQ(VmmHandleRegistry::Release(reinterpret_cast<void *>(ADDRESS)), BM_OK);
-    EXPECT_TRUE(VmmHandleRegistry::map_.empty());
+    manager.RegisterAclVmm(reinterpret_cast<void *>(ADDRESS), reinterpret_cast<void *>(HANDLE), 0);
+    EXPECT_EQ(manager.ReleaseVmm(reinterpret_cast<void *>(ADDRESS)), BM_OK);
+    EXPECT_TRUE(manager.vmmAllocations_.empty());
 }
 
 TEST_F(HybmHalVmmLifecycleTest, MetadataReleaseFailureCanRetryWithoutDoubleUnmap)
