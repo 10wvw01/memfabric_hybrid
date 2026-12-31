@@ -23,6 +23,7 @@
 #include <cstring>
 #include "hybm_common_include.h"
 #include "hybm_mem_common.h"
+#include "hybm_gva.h"
 #include "vendor/ascend/dl_hal_api_def.h"
 
 namespace ock {
@@ -381,6 +382,14 @@ public:
     Result AddHandle(const void *ptr, const ShareHandleStr &shareInfo);
     Result GetHandle(const void *ptr, ShareHandleStr &shareInfo) const;
 
+    void RegisterAclVmm(void *addr, void *handle, uint32_t deviceId);
+    void RegisterHalVmm(const HalVmmBuffer &buffer, uint32_t deviceId);
+    Result ReleaseVmm(void *addr);
+
+    // 查询、导出和释放共用同一把锁，导出过程中物理句柄保持有效。
+    // -1仅表示地址未注册；HAL已注册地址的导出失败返回BM_DL_FUNCTION_FAILED。
+    int32_t ExportVmmHandle(const void *addr, uint64_t *shareableHandle, size_t size = 0);
+
 private:
     // Caller must hold mutex_.
     AddrQueryResult QueryAddrLocked(const uint64_t va) const
@@ -441,6 +450,17 @@ private:
     AllocatedGvaInfo *FindAllocRecordLocked(uint64_t addr);
 
 private:
+    struct VmmAllocation {
+        HalVmmBuffer buffer;
+        uint32_t deviceId{0};
+        bool useHal{false};
+        uint64_t sharedHandle{0};
+    };
+
+    // TRANS 注销后仍可再次注册，首次导出的共享句柄保留到分配释放。
+    std::mutex vmmMutex_;
+    std::unordered_map<const void *, VmmAllocation> vmmAllocations_;
+
     mutable std::shared_mutex mutex_{};
     AscendSocType soc_ = AscendSocType::ASCEND_UNKNOWN;
 

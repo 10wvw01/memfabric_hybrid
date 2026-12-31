@@ -20,6 +20,7 @@
 #include "hybm_common_include.h"
 #include "hybm_conn_based_segment.h"
 #include "hybm_gva.h"
+#include "vendor/ascend/dl_hal_api.h"
 #include "hybm.h"
 #include "hybm_host_shm_segment.h"
 #include "hybm_types.h"
