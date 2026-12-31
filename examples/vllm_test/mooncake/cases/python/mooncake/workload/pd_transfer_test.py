@@ -25,6 +25,7 @@ Usage:
   python3 pd_transfer_test.py receiver <test_id> # run as receiver
   python3 pd_transfer_test.py sender <test_id>   # run as sender
 """
+
 import os, sys, time, json, subprocess, numpy as np
 
 D = "/tmp/mf_pd"
@@ -47,9 +48,16 @@ ENV = {
 }
 
 TESTS = [
-    "single_write", "batch_write", "single_read", "batch_read",
-    "async_write", "async_read", "large_buffer", "multi_segment",
-    "probe", "register_unregister",
+    "single_write",
+    "batch_write",
+    "single_read",
+    "batch_read",
+    "async_write",
+    "async_read",
+    "large_buffer",
+    "multi_segment",
+    "probe",
+    "register_unregister",
 ]
 
 
@@ -61,6 +69,7 @@ def senv(role):
 
 def iacl():
     import acl
+
     assert acl.init() == 0
     assert acl.rt.set_device(0) == 0
     return acl
@@ -119,10 +128,12 @@ def done_ok(ok=True):
 # Receiver
 # ---------------------------------------------------------------------------
 
+
 def receiver(tid):
     senv("Decode")
     acl = iacl()
     from mooncake.engine import TransferEngine as E
+
     e = E()
     assert e.initialize("127.0.0.1", "P2PHANDSHAKE", "mf", "") == 0
     port = e.get_rpc_port()
@@ -273,10 +284,12 @@ def _r_regunreg(e, acl, tgt):
 # Sender
 # ---------------------------------------------------------------------------
 
+
 def sender(tid):
     senv("Prefill")
     acl = iacl()
     from mooncake.engine import TransferEngine as E
+
     e = E()
     assert e.initialize("127.0.0.1", "P2PHANDSHAKE", "mf", "") == 0
     port = e.get_rpc_port()
@@ -326,7 +339,7 @@ def _s_write(e, acl, tgt, n, sz, single, async_mode):
     if single:
         t0 = time.time()
         assert e.transfer_sync_write(rt, int(src), dst, total) == 0, "write failed"
-        print(f"[S] sync write {total}B in {(time.time()-t0)*1000:.2f}ms")
+        print(f"[S] sync write {total}B in {(time.time() - t0) * 1000:.2f}ms")
     elif async_mode:
         sp, dp = [], []
         for i in range(n):
@@ -352,7 +365,7 @@ def _s_write(e, acl, tgt, n, sz, single, async_mode):
             dp.append(dst + i * sz)
         t0 = time.time()
         assert e.batch_transfer_sync_write(rt, sp, dp, [sz] * n) == 0, "batch write failed"
-        print(f"[S] batch write {n}x{sz}B in {(time.time()-t0)*1000:.2f}ms")
+        print(f"[S] batch write {n}x{sz}B in {(time.time() - t0) * 1000:.2f}ms")
     done_ok(True)
     time.sleep(3)
     acl.rt.free(src)
@@ -374,7 +387,7 @@ def _s_read(e, acl, tgt, n, sz, single, async_mode):
     if single:
         t0 = time.time()
         assert e.transfer_sync_read(rt, int(dst), rsrc, total) == 0, "read failed"
-        print(f"[S] sync read {total}B in {(time.time()-t0)*1000:.2f}ms")
+        print(f"[S] sync read {total}B in {(time.time() - t0) * 1000:.2f}ms")
     elif async_mode:
         sp, dp = [], []
         for i in range(n):
@@ -396,7 +409,7 @@ def _s_read(e, acl, tgt, n, sz, single, async_mode):
             dp.append(int(dst) + i * sz)
         t0 = time.time()
         assert e.batch_transfer_sync_read(rt, dp, sp, [sz] * n) == 0, "batch read failed"
-        print(f"[S] batch read {n}x{sz}B in {(time.time()-t0)*1000:.2f}ms")
+        print(f"[S] batch read {n}x{sz}B in {(time.time() - t0) * 1000:.2f}ms")
     ok = True
     for i in range(n):
         off = i * sz
@@ -427,7 +440,7 @@ def _s_multi_seg(e, acl, tgt):
     rt, dps, isz = info["tgt"], info["ptrs"], info["sz"]
     t0 = time.time()
     assert e.batch_transfer_sync_write(rt, [int(p) for p in srcs], dps, [isz] * N3) == 0, "write failed"
-    print(f"[S] multi-seg write {N3}x{sz}B in {(time.time()-t0)*1000:.2f}ms")
+    print(f"[S] multi-seg write {N3}x{sz}B in {(time.time() - t0) * 1000:.2f}ms")
     done_ok(True)
     time.sleep(3)
     for p in srcs:
@@ -482,8 +495,9 @@ def _s_regunreg(e, acl, tgt):
 # Runner
 # ---------------------------------------------------------------------------
 
+
 def run_test(tid):
-    print(f"\n{'='*70}\n TEST: {tid}\n{'='*70}")
+    print(f"\n{'=' * 70}\n TEST: {tid}\n{'=' * 70}")
     for f in [RECV_READY, SEND_READY, RECV_INFO, DONE]:
         if os.path.exists(f):
             os.remove(f)
@@ -491,24 +505,32 @@ def run_test(tid):
     env = os.environ.copy()
     memfabric_out = os.environ.get("MEMFABRIC_OUTPUT", "/home/l30023043/memfabric_hybrid/output")
     mooncake_build = os.environ.get("MOONCAKE_BUILD", "/home/l30023043/mooncake/build")
-    env["LD_LIBRARY_PATH"] = ":".join([
-        f"{memfabric_out}/aarch64-linux/lib64",
-        f"{memfabric_out}/smem/lib64",
-        f"{memfabric_out}/hybm/lib64",
-        f"{memfabric_out}/acc_links/lib64",
-        f"{memfabric_out}/acc_offload/lib64",
-        f"{mooncake_build}/mooncake-common",
-        f"{mooncake_build}/mooncake-transfer-engine/src/transport/mf_transport",
-    ]) + ":" + env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = (
+        ":".join(
+            [
+                f"{memfabric_out}/aarch64-linux/lib64",
+                f"{memfabric_out}/smem/lib64",
+                f"{memfabric_out}/hybm/lib64",
+                f"{memfabric_out}/acc_links/lib64",
+                f"{memfabric_out}/acc_offload/lib64",
+                f"{mooncake_build}/mooncake-common",
+                f"{mooncake_build}/mooncake-transfer-engine/src/transport/mf_transport",
+            ]
+        )
+        + ":"
+        + env.get("LD_LIBRARY_PATH", "")
+    )
     env["PYTHONPATH"] = f"{mooncake_build}/mooncake_pkg:" + env.get("PYTHONPATH", "")
     env["GLOG_logtostderr"] = "1"
     env["GLOG_minloglevel"] = "2"
     script = os.path.abspath(__file__)
-    ps = subprocess.Popen([sys.executable, script, "sender", tid],
-                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    ps = subprocess.Popen(
+        [sys.executable, script, "sender", tid], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
     time.sleep(5)
-    pr = subprocess.Popen([sys.executable, script, "receiver", tid],
-                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    pr = subprocess.Popen(
+        [sys.executable, script, "receiver", tid], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
     t0 = time.time()
     while True:
         if time.time() - t0 > 180:
@@ -542,11 +564,11 @@ def run_all():
     for tid in TESTS:
         results[tid] = run_test(tid)
         time.sleep(2)
-    print(f"\n{'='*70}\n RESULTS\n{'='*70}")
+    print(f"\n{'=' * 70}\n RESULTS\n{'=' * 70}")
     p = sum(1 for v in results.values() if v)
     for tid, ok in results.items():
         print(f"  {tid:30s} {'PASS' if ok else 'FAIL'}")
-    print(f"\n  {p}/{len(results)} passed\n{'='*70}")
+    print(f"\n  {p}/{len(results)} passed\n{'=' * 70}")
     return 0 if p == len(results) else 1
 
 
