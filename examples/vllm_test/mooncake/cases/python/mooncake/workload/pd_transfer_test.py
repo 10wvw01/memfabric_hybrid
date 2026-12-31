@@ -186,7 +186,9 @@ def _r_write(e, acl, tgt, n, sz):
     for i in range(n):
         off = i * sz
         act = ad2h(acl, int(dst) + off, sz)
-        exp = np.arange(off, off + sz, dtype=np.uint8)
+        # numpy 2.x 下 arange 起点超出 uint8 范围会直接报错（numpy 1.x 不报错、
+        # 溢出值自动回绕），这里显式按 256 回绕，保持与发送端 arange(0, total) 的数据一致
+        exp = (np.arange(off, off + sz) % 256).astype(np.uint8)
         if not np.array_equal(exp, act):
             print(f"[R] buf {i} mismatch")
             ok = False
@@ -414,7 +416,9 @@ def _s_read(e, acl, tgt, n, sz, single, async_mode):
     for i in range(n):
         off = i * sz
         act = ad2h(acl, int(dst) + off, sz)
-        exp = np.arange(off, off + sz, dtype=np.uint8)
+        # numpy 2.x 下 arange 起点超出 uint8 范围会直接报错（numpy 1.x 不报错、
+        # 溢出值自动回绕），这里显式按 256 回绕，保持与发送端 arange(0, total) 的数据一致
+        exp = (np.arange(off, off + sz) % 256).astype(np.uint8)
         if not np.array_equal(exp, act):
             print(f"[S] read buf {i} mismatch")
             ok = False
